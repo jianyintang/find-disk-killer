@@ -4,7 +4,7 @@ public enum AgentStorageProvider: String, CaseIterable, Codable, Hashable, Ident
     case codex
     case claude
     case openCode
-    case gemini, ollama, lmStudio, huggingFace
+    case gemini, pi, ollama, lmStudio, huggingFace
 
     public var productName: String {
         switch self {
@@ -12,14 +12,18 @@ public enum AgentStorageProvider: String, CaseIterable, Codable, Hashable, Ident
         case .claude: "Claude"
         case .openCode: "OpenCode"
         case .gemini: "Gemini CLI"
+        case .pi: "pi"
         case .ollama: "Ollama"
         case .lmStudio: "LM Studio"
         case .huggingFace: "Hugging Face"
         }
     }
 
+    public var usesTranscriptTrash: Bool { self == .pi || self == .gemini }
+
+    public var supportsBatchCleanup: Bool { supportsConversationCleanup && !usesTranscriptTrash }
     public var supportsConversationCleanup: Bool {
-        self == .codex || self == .claude || self == .openCode
+        usesTranscriptTrash || self == .codex || self == .claude || self == .openCode
     }
 
     public var id: String { rawValue }

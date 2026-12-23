@@ -66,14 +66,22 @@ extension StorageProjectTool {
         case .python: "Python"
         }
     }
-    var artwork: StorageSourceID? {
+    var artwork: ToolBrand {
         switch self {
         case .cargo: .rust
+        case .maven: .maven
+        case .node: .node
+        case .pods: .cocoapods
+        case .swift: .swift
         case .xcode: .xcode
-        case .python: .pip
         case .gradle: .gradle
-        case .pods: .cocoaPods
-        default: nil
+        case .cmake: .cmake
+        case .next: .next
+        case .nuxt: .nuxt
+        case .turbo: .turborepo
+        case .javascript: .javascript
+        case .git: .git
+        case .python: .python
         }
     }
     var purpose: String {
@@ -233,6 +241,8 @@ struct SpaceRow: Identifiable, Sendable {
     var source: StorageSourceID?
     var request: StorageCleanupRequest?
     var artworkID: StorageSourceID?
+    var brand: ToolBrand?
+    var applicationIdentifier: String?
     var usage: SpaceUsage?
     var previous = false
     var nested = false
@@ -315,7 +325,8 @@ struct SpaceProjection: Sendable {
                 if usage.family != nil && children.first?.coveragePurpose != nil { subtitle += "  ·  " + L10n.text("仅分析") }
                 values.append(SpaceRow(id: "usage-" + usage.key, name: usage.title, subtitle: subtitle,
                                        symbol: "folder", bytes: children.reduce(0) { $0 + (previous || fresh.contains($1.root) ? $1.bytes : 0) },
-                                       children: children, artworkID: usage.tool?.artwork, usage: usage, previous: previous))
+                                       children: children, brand: usage.tool?.artwork ?? ToolBrand.cache(children.first?.coveragePurpose),
+                                       usage: usage, previous: previous))
             }
         }
         try Task.checkCancellation()
@@ -359,8 +370,11 @@ struct SpaceProjection: Sendable {
             title = (item.coveragePurpose == .testRuns && path.lastPathComponent == "runs") || (nested && item.tool != nil)
                 ? parent.lastPathComponent : path.lastPathComponent
         }
+        let bundleID = ToolBrand.applicationDataIdentifier(item, home: StorageReadScope.home.path)
+        let brand = item.tool?.artwork ?? ToolBrand.cache(item.coveragePurpose) ?? bundleID.flatMap(ToolBrand.application)
         return SpaceRow(id: item.id, name: title, subtitle: item.kind.title, symbol: item.kind.symbol,
-                        bytes: item.bytes, item: item, previous: previous, nested: nested)
+                        bytes: item.bytes, item: item, brand: brand, applicationIdentifier: bundleID,
+                        previous: previous, nested: nested)
     }
 }
 

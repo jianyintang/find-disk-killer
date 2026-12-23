@@ -165,6 +165,7 @@ public struct AgentDataLocationDiscovery {
             candidates.append(contentsOf: desktopCandidates(home: home))
         }
         let roots: [(AgentStorageProvider, AgentStorageSourceKind, String)] = [
+            (.pi, .localChats, ".pi/agent/sessions"),
             (.gemini, .localChats, ".gemini/tmp"), (.gemini, .modelLibrary, ".gemini/history"),
             (.ollama, .modelLibrary, ".ollama/models"),
             (.lmStudio, .modelLibrary, ".lmstudio/models"), (.lmStudio, .modelLibrary, ".cache/lm-studio/models"),
@@ -213,6 +214,7 @@ public struct AgentDataLocationDiscovery {
         guard fileManager.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
               isDirectory.boolValue else { return nil }
         if let provider = LocalChatReader.provider(at: resolved) { return provider }
+        if LocalChatReader.provider(at: resolved.appending(path: "sessions")) == .pi { return .pi }
         if fileManager.fileExists(atPath: resolved.appending(path: "state_5.sqlite").path)
             || fileManager.fileExists(atPath: resolved.appending(path: "sessions").path) {
             return .codex
@@ -248,6 +250,10 @@ public struct AgentDataLocationDiscovery {
                 "claude.environment.CLAUDE_CONFIG_DIR", .claude, .claudeCode, "Claude Code",
                 url, .environmentVariable, "CLAUDE_CONFIG_DIR"
             ))
+        }
+        if let agent = environmentURL(named: "PI_CODING_AGENT_DIR", home: home), agent.path != "/" {
+            result.append(candidate("pi.environment.PI_CODING_AGENT_DIR", .pi, .localChats, "pi",
+                                    agent.appending(path: "sessions"), .environmentVariable, "PI_CODING_AGENT_DIR"))
         }
         for (key, provider) in [("OLLAMA_MODELS", AgentStorageProvider.ollama), ("HF_HOME", .huggingFace), ("HF_HUB_CACHE", .huggingFace)] {
             if let url = environmentURL(named: key, home: home), url.path != "/", url.path != home.path,
@@ -400,20 +406,21 @@ public struct AgentDataLocationDiscovery {
             case .claude:
                 kind = .claudeCode
                 displayName = "Claude Code"
-            case .gemini, .ollama, .lmStudio, .huggingFace:
+            case .pi, .gemini, .ollama, .lmStudio, .huggingFace:
                 kind = .localChats
                 displayName = provider.productName
             case .openCode:
                 kind = .openCode
                 displayName = "OpenCode"
             }
-            let configured = configuredURL(url).path
+            let location = provider == .pi && url.lastPathComponent != "sessions" ? url.appending(path: "sessions") : url
+            let configured = configuredURL(location).path
             return candidate(
                 "\(provider.rawValue).custom.\(stablePathHash(configured))",
                 provider,
                 kind,
                 displayName,
-                url,
+                location,
                 .userAdded,
                 nil
             )

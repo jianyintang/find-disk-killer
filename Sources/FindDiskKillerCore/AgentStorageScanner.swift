@@ -961,7 +961,8 @@ private struct AgentStorageScanEngine {
                         return true
                     }
                     if chat.parentID != nil { pending.append(chat); return true }
-                    if let prior = roots[chat.id], prior.projectHash != chat.projectHash {
+                    if let prior = roots[chat.id], provider == .pi || prior.projectHash != chat.projectHash
+                        || prior.url.deletingLastPathComponent() != chat.url.deletingLastPathComponent() {
                         malformed += 1
                         return true
                     }
@@ -4038,6 +4039,20 @@ private struct CodexDatabaseSnapshot: Sendable {
     let issueCount: Int
 }
 
+public enum OpenCodeSessionSchema: Sendable {
+    case legacy, current
+    fileprivate var sessions: String { self == .current ? "session_v2" : "session" }
+    fileprivate var messages: String { self == .current ? "session_message" : "message" }
+    fileprivate var parts: String { self == .current ? "session_part" : "part" }
+
+    public static func verified(_ family: AgentStorageThreadFamily, absent: Bool = false) -> Self? {
+        guard let path = family.path, let source = family.sourcePath,
+              URL(fileURLWithPath: source).appending(path: "opencode.db").path == path,
+              LocalTranscriptScope.isCanonical(path) else { return nil }
+        return try? ReadOnlyAgentSQLite(path: path).verifySession(family, absent: absent)
+    }
+}
+
 private struct OpenCodeSessionRecord: Sendable {
     let id: String
     let parentID: String?
@@ -4063,7 +4078,37 @@ private struct SessionDatabaseEstimate: Sendable {
     let totalRowCount: Int
 }
 
+// A closed WAL database can have no sidecars. A normal SQLite open may try to create
+// them even on a read-only connection. Use a single-file snapshot only in that case.
+private struct ClosedOpenCodeDatabase {
+    let path: String
+    let signature: FileStatSignature
+    let identity: FileIdentity
+
+    init?(path: String, value: stat) {
+        guard URL(fileURLWithPath: path).lastPathComponent == "opencode.db" else { return nil }
+        self.path = path
+        signature = FileStatSignature(value)
+        identity = FileIdentity(device: UInt64(value.st_dev), inode: UInt64(value.st_ino))
+        guard unchanged else { return nil }
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var mode: UInt8 = 0
+        guard pread(fd, &mode, 1, 18) == 1, mode == 2 else { return nil }
+    }
+
+    var unchanged: Bool {
+        var value = stat()
+        guard lstat(path, &value) == 0, value.st_mode & S_IFMT == S_IFREG,
+              identity == FileIdentity(device: UInt64(value.st_dev), inode: UInt64(value.st_ino)),
+              signature == FileStatSignature(value) else { return false }
+        return ["-wal", "-shm", "-journal"].allSatisfy { lstat(path + $0, &value) != 0 && errno == ENOENT }
+    }
+}
+
 private final class ReadOnlyAgentSQLite {
+    private let closedDatabase: ClosedOpenCodeDatabase?
     private var handle: OpaquePointer?
     private let interruptRegistry: AgentSQLiteInterruptRegistry
 
@@ -4085,8 +4130,11 @@ private final class ReadOnlyAgentSQLite {
             throw AgentSQLiteError.openFailed("\(path): file identity changed before opening")
         }
         var pointer: OpaquePointer?
+        closedDatabase = ClosedOpenCodeDatabase(path: path, value: fileStat)
+        let fileName = closedDatabase == nil ? path : URL(fileURLWithPath: path).absoluteString + "?immutable=1"
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
-        let result = sqlite3_open_v2(path, &pointer, flags, nil)
+            | (closedDatabase == nil ? 0 : SQLITE_OPEN_URI)
+        let result = sqlite3_open_v2(fileName, &pointer, flags, nil)
         guard result == SQLITE_OK, let pointer else {
             let message = pointer.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite error \(result)"
             if let pointer { sqlite3_close_v2(pointer) }
@@ -4209,22 +4257,79 @@ private final class ReadOnlyAgentSQLite {
         return rows
     }
 
+    fileprivate func openCodeSchema() throws -> OpenCodeSessionSchema {
+        // Migrated installations may retain the entire retired projection. A deleted v2
+        // session must never reappear from its obsolete v1 row.
+        if !(try columnNames(table: "session_v2")).isEmpty { return .current }
+        guard !(try columnNames(table: "session")).isEmpty else { throw AgentSQLiteError.unsupportedSchema("session") }
+        return .legacy
+    }
+
+    fileprivate func verifySession(_ family: AgentStorageThreadFamily, absent: Bool) throws -> OpenCodeSessionSchema? {
+        guard let handle, family.provider == .openCode, family.sourceKind == .openCode else { return nil }
+        let schema = try openCodeSchema()
+        let table = schema.sessions
+        let columns = try columnNames(table: table)
+        let busy = columns.isSuperset(of: ["time_busy", "time_idle"]) ? "COALESCE(time_busy,0) > COALESCE(time_idle,0)" : "0"
+        let sql = """
+        WITH RECURSIVE tree(id) AS (
+            SELECT id FROM \(table) WHERE id = ?1
+            UNION SELECT s.id FROM \(table) s JOIN tree t ON s.parent_id = t.id
+        )
+        SELECT id, parent_id, time_updated, directory, \(busy) FROM \(table) WHERE id IN tree
+        """
+        var raw: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &raw, nil) == SQLITE_OK, let statement = raw else { return nil }
+        defer { sqlite3_finalize(statement) }
+        let children = Dictionary(grouping: family.subagents, by: \.nativeID)
+        let ids = [family.nativeThreadID] + family.subagents.map(\.nativeID)
+        guard ids.allSatisfy({ $0.hasPrefix("ses_") && $0.utf8.count <= 256 && $0.allSatisfy {
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-")
+        } }) else { return nil }
+        let millis: (Date) -> Double = { ($0.timeIntervalSince1970 * 1000).rounded() }
+        var latest: Int64 = 0
+        var seen = Set<String>()
+        for id in absent ? ids : [family.nativeThreadID] {
+            sqlite3_reset(statement)
+            guard sqlite3_bind_text(statement, 1, id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK else { return nil }
+            while true {
+                let code = sqlite3_step(statement)
+                if code == SQLITE_DONE { break }
+                guard !absent, code == SQLITE_ROW, sqlite3_column_int(statement, 4) == 0 else { return nil }
+                let key = sqliteText(statement, 0), parent = sqliteText(statement, 1)
+                let time = sqlite3_column_int64(statement, 2)
+                guard seen.insert(key).inserted else { return nil }
+                if key == family.nativeThreadID {
+                    guard parent.isEmpty, sqliteText(statement, 3) == family.projectPath else { return nil }
+                } else {
+                    guard let node = children[key]?.first, node.parentID == parent, millis(node.updatedAt) == Double(time) else { return nil }
+                }
+                latest = max(latest, time)
+            }
+        }
+        guard closedDatabase?.unchanged != false else { return nil }
+        return absent || (seen == Set(ids) && Double(latest) == millis(family.updatedAt)) ? schema : nil
+    }
+
     func openCodeSnapshot(progress: (Int) -> Void = { _ in }) throws -> OpenCodeDatabaseSnapshot {
         guard let handle else { throw AgentSQLiteError.queryFailed }
-        let sessionColumns = try columnNames(table: "session")
-        let messageColumns = try columnNames(table: "message")
-        let partColumns = try columnNames(table: "part")
-        guard Set([
-            "id", "project_id", "parent_id", "title", "directory", "time_updated",
-            "time_archived", "metadata"
-        ])
-            .isSubset(of: sessionColumns),
+        let schema = try openCodeSchema()
+        let sessionColumns = try columnNames(table: schema.sessions)
+        let messageColumns = try columnNames(table: schema.messages)
+        let partColumns = try columnNames(table: schema.parts)
+        guard Set(["id", "project_id", "parent_id", "title", "directory", "time_updated", "time_archived"])
+                .isSubset(of: sessionColumns),
               Set(["id", "session_id", "data"]).isSubset(of: messageColumns),
-              Set(["id", "message_id", "session_id", "data"]).isSubset(of: partColumns)
-        else {
-            throw AgentSQLiteError.unsupportedSchema("session/message/part")
+              Set(["message_id", "session_id", "data"]).isSubset(of: partColumns)
+        else { throw AgentSQLiteError.unsupportedSchema("session/message/part") }
+        // SQLite length(TEXT) counts characters. Measure stored UTF-8 bytes, including non-Latin titles.
+        func bytes(_ fields: [String]) -> String {
+            fields.map { "COALESCE(length(CAST(\($0) AS BLOB)),0)" }.joined(separator: " + ")
         }
-
+        let sessionBytes = bytes(["id", "project_id", "parent_id", "title", "directory", "metadata", "summary_diffs",
+                                  "revert", "permission", "model", "agent"].filter(sessionColumns.contains).map { "s." + $0 })
+        let messageBytes = bytes(["id", "session_id", "data"])
+        let partBytes = bytes(["id", "message_id", "session_id", "data", "call_id"].filter(partColumns.contains))
         try execute("BEGIN DEFERRED TRANSACTION")
         var committed = false
         defer {
@@ -4232,23 +4337,13 @@ private final class ReadOnlyAgentSQLite {
         }
         let sql = """
         WITH message_bytes AS (
-            SELECT session_id,
-                   SUM(length(id) + length(session_id) + length(data)) AS bytes
-            FROM message
-            GROUP BY session_id
+            SELECT session_id, SUM(\(messageBytes)) AS bytes FROM \(schema.messages) GROUP BY session_id
         ), part_bytes AS (
-            SELECT session_id,
-                   SUM(length(id) + length(message_id) + length(session_id) + length(data)) AS bytes
-            FROM part
-            GROUP BY session_id
+            SELECT session_id, SUM(\(partBytes)) AS bytes FROM \(schema.parts) GROUP BY session_id
         )
-        SELECT s.id, s.parent_id, s.title, s.directory, s.time_updated,
-               s.time_archived,
-               length(s.id) + length(s.project_id) + length(s.title) + length(s.directory)
-                   + COALESCE(length(s.metadata), 0)
-                   + COALESCE(message_bytes.bytes, 0)
-                   + COALESCE(part_bytes.bytes, 0)
-        FROM session AS s
+        SELECT s.id, s.parent_id, s.title, s.directory, s.time_updated, s.time_archived,
+               \(sessionBytes) + COALESCE(message_bytes.bytes, 0) + COALESCE(part_bytes.bytes, 0)
+        FROM \(schema.sessions) AS s
         LEFT JOIN message_bytes ON message_bytes.session_id = s.id
         LEFT JOIN part_bytes ON part_bytes.session_id = s.id
         ORDER BY s.time_updated DESC, s.id
@@ -4294,6 +4389,7 @@ private final class ReadOnlyAgentSQLite {
         progress(rowCount)
         try execute("COMMIT")
         committed = true
+        guard closedDatabase?.unchanged != false else { throw AgentSQLiteError.temporarilyBusy }
         return OpenCodeDatabaseSnapshot(
             records: records,
             issueCount: issueCount,

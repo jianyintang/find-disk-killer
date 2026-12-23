@@ -1204,7 +1204,7 @@ func storageMapStoppedInitialAnalysisRemainsRestartableWithoutReturningToDiscove
     let source = try storageMapViewSource()
     let row = try #require(
         source.split(separator: "private struct StorageSourceWorkbenchRow", maxSplits: 1).last?
-            .split(separator: "private struct StorageSourceBrandIcon", maxSplits: 1).first
+            .split(separator: "private struct StorageSafeCleanupView", maxSplits: 1).first
     )
 
     #expect(row.contains("Button(action: requestOpen)"))
@@ -1223,7 +1223,7 @@ func storageMapStoppedInitialAnalysisRemainsRestartableWithoutReturningToDiscove
     let source = try storageMapViewSource()
     let row = try #require(
         source.split(separator: "private struct StorageSourceWorkbenchRow", maxSplits: 1).last?
-            .split(separator: "private struct StorageSourceBrandIcon", maxSplits: 1).first
+            .split(separator: "private struct StorageSafeCleanupView", maxSplits: 1).first
     )
     let volume = try #require(
         source.split(separator: "private struct StorageVolumeComposition", maxSplits: 1).last?

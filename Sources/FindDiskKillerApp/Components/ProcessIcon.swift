@@ -79,8 +79,8 @@ private final class ProcessIconCache {
 
     private func brandResourceURL(_ brand: ProcessBrand) -> URL? {
         let resourceName = switch brand {
-        case .codex: "codex-openai"
-        case .claude: "claude-code"
+        case .codex: ToolBrand.codex.rawValue
+        case .claude: ToolBrand.claude.rawValue
         }
         return AppResourceBundle.value.url(forResource: resourceName, withExtension: "png")
     }
@@ -106,7 +106,7 @@ private struct ProcessIconRequest: Sendable {
         }
         if brandIsVerified, let brandResourceURL,
            let data = try? Data(contentsOf: brandResourceURL, options: .mappedIfSafe) {
-            return Self.decode(data: data, isTemplate: true)
+            return Self.decode(data: data, isTemplate: brand == .codex)
         }
         return nil
     }

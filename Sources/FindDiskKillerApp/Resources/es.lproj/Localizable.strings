@@ -1663,3 +1663,9 @@
 "无法定位，请检查文件或访问权限" = "No se pudo localizar el elemento. Comprueba el archivo y los permisos.";
 "未找到可识别的本地对话来源" = "No se encontró un origen de chats locales compatible";
 "仅替换界面上的聊天标题，不更改本地数据。" = "Solo se sustituyen los títulos que se muestran. Los datos locales no cambian.";
+"移动未完成，请检查废纸篓并重新分析。" = "Traslado incompleto. Revisa la papelera y repite el análisis.";
+"正在核对对话和活动状态" = "Comprobando conversaciones y actividad";
+"已核对，可处理 %d 个对话" = "Conversaciones verificadas y listas: %d";
+"仅移动此对话及其子对话的记录。共享数据保留，清空废纸篓后才会释放空间。" = "Solo se trasladan esta conversación y sus conversaciones secundarias. Los datos compartidos se conservan. Vacía la papelera para liberar espacio.";
+"将同时永久删除所选对话的子对话。活动中或已变更的对话会跳过，此操作不可撤销。" = "También se eliminarán las conversaciones secundarias. Se omiten las activas o modificadas. Esta acción es irreversible.";
+"最近 5 分钟更新或仍在使用的对话将跳过。" = "Se omiten las conversaciones en uso o actualizadas en los últimos 5 minutos.";

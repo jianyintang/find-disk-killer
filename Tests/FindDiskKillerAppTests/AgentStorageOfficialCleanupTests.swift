@@ -820,3 +820,87 @@ private extension UInt64 {
         return sum.overflow ? .max : sum.partialValue
     }
 }
+
+
+@Test func piThreadDeletionKeepsForkAndSharedDataAndRejectsChangedFiles() async throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: home) }
+    let directory = home.appending(path: ".pi/agent/sessions/--demo--")
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let trash = home.appending(path: "mock-trash")
+    try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+    let first = UUID().uuidString, second = UUID().uuidString
+    func write(_ id: String) throws -> URL {
+        let file = directory.appending(path: "2026-01-01_\(id).jsonl")
+        let content = """
+        {"type":"session","version":3,"id":"\(id)","timestamp":"2026-01-01T10:00:00Z","cwd":"/tmp/demo","parentSession":"\(first)"}
+        {"type":"message","message":{"role":"user","content":[{"type":"text","text":"Hello"}]}}
+        {"type":"session_info","name":"My chat"}
+        """
+        try Data(content.utf8).write(to: file)
+        return file
+    }
+    let path = try write(first), fork = try write(second)
+    let shared = directory.appending(path: "unrelated.jsonl")
+    try Data("{}".utf8).write(to: shared)
+    try fm.createSymbolicLink(at: directory.appending(path: "alias.jsonl"), withDestinationURL: path)
+    let scanner = AgentStorageScanner(configuration: .init(homeDirectory: home, providers: [.pi]))
+    let result = try await scanner.scan()
+    #expect(result.families.count == 2)
+    #expect(result.coverage.reconciliationDelta == 0)
+    let family = try #require(result.families.first { $0.nativeThreadID == first })
+    #expect(family.title == "My chat" && family.project == "demo")
+    #expect(family.attributedBytes > 0 && family.artifactCount == 1)
+    #expect(LocalTranscriptScope.matches(family, home: home))
+    #expect(try await AgentStorageLsofActivityInspector().isActive(family: family, artifacts: family.cleanupArtifacts))
+    let adapter = LocalTranscriptTrashAdapter(home: home) { url in
+        let destination = trash.appending(path: url.lastPathComponent)
+        try FileManager.default.moveItem(at: url, to: destination)
+        return destination
+    }
+    #expect(await adapter.delete(family) == .succeeded)
+    #expect(!fm.fileExists(atPath: path.path))
+    #expect(fm.fileExists(atPath: fork.path) && fm.fileExists(atPath: shared.path))
+    let after = try await scanner.scan()
+    #expect(after.families.map(\.nativeThreadID) == [second])
+    let surviving = try #require(after.families.first)
+    _ = try write(second)
+    try FileHandle(forWritingTo: fork).truncate(atOffset: 4)
+    #expect(await adapter.delete(surviving) == .skipped("文件身份已变化"))
+    #expect(fm.fileExists(atPath: fork.path))
+}
+
+@Test func geminiThreadDeletionChecksChildrenAndRollsBackInterruptedMove() async throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: home) }
+    let id = UUID().uuidString
+    let chats = home.appending(path: ".gemini/tmp/demo/chats")
+    let childDir = chats.appending(path: id)
+    try fm.createDirectory(at: childDir, withIntermediateDirectories: true)
+    let main = chats.appending(path: "session-first-\(id.prefix(8)).json")
+    let resumed = chats.appending(path: "session-resume-\(id.prefix(8)).jsonl")
+    let child = childDir.appending(path: "child.jsonl")
+    let transcript = """
+    {"sessionId":"\(id)","projectHash":"abc","messages":[{"type":"user","content":"Hi"}]}
+    """
+    try Data(transcript.utf8).write(to: main)
+    try Data(transcript.utf8).write(to: resumed)
+    try Data(#"{"sessionId":"child","projectHash":"abc","kind":"subagent","messages":[{"type":"user","content":"Help"}]}"#.utf8).write(to: child)
+    let result = try await AgentStorageScanner(configuration: .init(homeDirectory: home, providers: [.gemini])).scan()
+    let family = try #require(result.families.first)
+    #expect(family.cleanupArtifacts.count == 3 && family.subagents.count == 1)
+    #expect(LocalTranscriptScope.matches(family, home: home))
+    let adapter = LocalTranscriptTrashAdapter(home: home) { url in
+        if url.path == family.path { throw CocoaError(.fileWriteUnknown) }
+        let target = home.appending(path: url.lastPathComponent)
+        try FileManager.default.moveItem(at: url, to: target)
+        return target
+    }
+    guard case .failed = await adapter.delete(family) else { Issue.record("Expected interrupted move"); return }
+    #expect([main, resumed, child].allSatisfy { fm.fileExists(atPath: $0.path) })
+    try Data().write(to: childDir.appending(path: "new.jsonl"))
+    #expect(!LocalTranscriptScope.matches(family, home: home))
+    #expect(await adapter.delete(family) == .skipped("文件身份已变化"))
+}

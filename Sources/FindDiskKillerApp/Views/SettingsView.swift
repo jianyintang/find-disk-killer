@@ -315,8 +315,7 @@ struct SettingsPage: View {
                                                     .truncationMode(.middle)
                                             }
                                         } icon: {
-                                            Image(systemName: agentStorageSourceSymbol(source))
-                                                .foregroundStyle(.secondary)
+                                            AgentStorageProviderIcon(provider: source.provider, size: 20)
                                         }
                                         Spacer(minLength: 8)
                                         VStack(alignment: .trailing, spacing: 2) {
@@ -694,10 +693,6 @@ struct SettingsPage: View {
 
     private func agentStoragePath(_ path: String) -> String {
         hidesAgentStoragePrivateDetails ? L10n.text("路径已隐藏") : path
-    }
-
-    private func agentStorageSourceSymbol(_ source: AgentStorageSource) -> String {
-        source.provider.chatSymbol
     }
 
     private var traceHelperCanBeRemoved: Bool {

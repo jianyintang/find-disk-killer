@@ -605,6 +605,10 @@ private struct SpaceResultRow: View {
                 HStack(spacing: 12) {
                     if let id = row.source ?? row.artworkID {
                         StorageSourceBrandIcon(sourceID: id, fallbackSymbol: row.symbol, size: 32)
+                    } else if let brand = row.brand {
+                        ToolBrandIcon(brand: brand, size: 32)
+                    } else if let identifier = row.applicationIdentifier {
+                        ApplicationDataIcon(identifier: identifier, size: 32)
                     } else {
                         let glyph = row.usage?.glyph ?? row.kind?.glyph ?? .folder
                         glyph.icon(22).foregroundStyle(active ? InstrumentInk.accent : InstrumentInk.secondary)

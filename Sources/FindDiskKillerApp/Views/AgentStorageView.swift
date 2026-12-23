@@ -1502,7 +1502,7 @@ struct AgentStorageView: View {
 
     @ViewBuilder
     private var scopeManagementControls: some View {
-        if scope == .chats, selectedProvider?.supportsConversationCleanup != false {
+        if scope == .chats, selectedProvider?.supportsBatchCleanup != false {
             cleanupSelectionControls
         }
     }
@@ -1708,7 +1708,7 @@ struct AgentStorageView: View {
         if let snapshot = model.snapshot {
             HStack(spacing: 18) {
                 ForEach(visibleProviderSummaries(snapshot)) { provider in
-                    AgentStorageProviderLabel(summary: provider)
+                    AgentStorageProviderSummaryLabel(summary: provider)
                 }
                 Spacer(minLength: 8)
                 providerScanStatus(snapshot)
@@ -1866,6 +1866,29 @@ struct AgentStorageView: View {
         }
     }
 
+    private func threadActions(_ row: AgentStorageChatRow) -> some View {
+        HStack(spacing: 5) {
+            AgentStorageTableDetailButton(
+                accessibilityIdentifier: "agent-storage-chat-detail-\(row.id)",
+                action: { activateDetail(id: row.id) }
+            )
+            if row.isFamily, row.provider.usesTranscriptTrash || row.provider == .openCode {
+                Button {
+                    guard cleanupSession == nil, let family = familyIndex[row.familyID] else { return }
+                    selection = row.id
+                    cleanupSession = AgentStorageCleanupSession(review: AgentStorageCleanupReview(families: [family]))
+                } label: {
+                    Image(systemName: "trash").frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(pendingCleanupSynchronizationIDs.contains(row.familyID))
+                .accessibilityIdentifier("agent-delete-thread-\(row.id)")
+                .accessibilityLabel(L10n.text("删除") + " · " + row.title)
+                .help(L10n.text(row.provider.usesTranscriptTrash ? "移到废纸篓" : "复核永久删除"))
+            }
+        }
+    }
+
     private var localConversationTable: some View {
         Table(visibleChatRows, selection: $selection, sortOrder: $chatSortOrder) {
             TableColumn(L10n.text("聊天"), value: \.title) { row in
@@ -1907,12 +1930,9 @@ struct AgentStorageView: View {
             }
             .width(min: 112, ideal: 136)
             TableColumn("") { row in
-                AgentStorageTableDetailButton(
-                    accessibilityIdentifier: "agent-storage-chat-detail-\(row.id)",
-                    action: { activateDetail(id: row.id) }
-                )
+                threadActions(row)
             }
-            .width(min: 82, ideal: 88, max: 96)
+            .width(min: 104, ideal: 116, max: 128)
         }
     }
 
@@ -1999,12 +2019,9 @@ struct AgentStorageView: View {
             }
             .width(min: 118, ideal: 140)
             TableColumn("") { row in
-                AgentStorageTableDetailButton(
-                    accessibilityIdentifier: "agent-storage-chat-detail-\(row.id)",
-                    action: { activateDetail(id: row.id) }
-                )
+                threadActions(row)
             }
-            .width(min: 82, ideal: 88, max: 96)
+            .width(min: 104, ideal: 116, max: 128)
         }
         .overlay(alignment: .topLeading) {
             AgentStoragePageSelectionCheckbox(
@@ -2019,7 +2036,7 @@ struct AgentStorageView: View {
 
     private var chatTable: some View {
         Group {
-            if selectedProvider?.supportsConversationCleanup == false {
+            if selectedProvider?.supportsBatchCleanup == false {
                 localConversationTable
             } else {
                 agentConversationTable
@@ -2036,7 +2053,7 @@ struct AgentStorageView: View {
         .onKeyPress(.space) {
             guard let selection,
                   let row = visibleChatRows.first(where: { $0.id == selection }),
-                  row.isFamily, row.provider.supportsConversationCleanup else { return .ignored }
+                  row.isFamily, row.provider.supportsBatchCleanup else { return .ignored }
             toggleCleanupSelection(row.familyID)
             return .handled
         }
@@ -3746,7 +3763,7 @@ private struct AgentStorageProviderOverviewRow: View {
         case .codex: Color(red: 0.08, green: 0.55, blue: 0.43)
         case .claude: Color(red: 0.82, green: 0.39, blue: 0.18)
         case .openCode: Color(red: 0.30, green: 0.42, blue: 0.82)
-        case .gemini, .ollama, .lmStudio, .huggingFace: InstrumentInk.accent
+        case .pi, .gemini, .ollama, .lmStudio, .huggingFace: InstrumentInk.accent
         }
     }
 
@@ -4556,7 +4573,7 @@ private struct AgentStorageProjectionProgress: View {
     }
 }
 
-private struct AgentStorageProviderLabel: View {
+private struct AgentStorageProviderSummaryLabel: View {
     let summary: AgentStorageProviderSummary
 
     var body: some View {
@@ -4673,79 +4690,24 @@ private extension AgentStorageSourceKind {
     }
 }
 
-@MainActor
 struct AgentStorageProviderIcon: View {
     let provider: AgentStorageProvider
     let size: CGFloat
-    private static let codexImage = loadImage(named: "codex-openai")
-    private static let claudeImage = loadImage(named: "claude-code")
-    private static let openCodeImage = loadImage(
-        named: "opencode",
-        fileExtension: "icns"
-    )
 
     var body: some View {
-        Group {
-            if let image = providerImage {
-                switch provider {
-                case .codex:
-                    Image(nsImage: image)
-                        .resizable()
-                        .renderingMode(.template)
-                        .foregroundStyle(.primary)
-                case .claude:
-                    Image(nsImage: image)
-                        .resizable()
-                        .renderingMode(.template)
-                        .foregroundStyle(Color(red: 0.82, green: 0.39, blue: 0.18))
-                case .openCode, .gemini, .ollama, .lmStudio, .huggingFace:
-                    Image(nsImage: image)
-                        .resizable()
-                        .renderingMode(.original)
-                }
-            } else {
-                Image(systemName: fallbackSymbol)
-                    .resizable()
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .scaledToFit()
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+        ToolBrandIcon(brand: .provider(provider), size: size)
     }
+}
 
-    private var providerImage: NSImage? {
-        switch provider {
-        case .codex: Self.codexImage
-        case .claude: Self.claudeImage
-        case .openCode: Self.openCodeImage
-        case .gemini, .ollama, .lmStudio, .huggingFace: nil
-        }
-    }
+struct AgentStorageProviderLabel: View {
+    let provider: AgentStorageProvider
+    var size: CGFloat = 18
 
-    private var fallbackSymbol: String {
-        provider.chatSymbol
-    }
-
-    private static func loadImage(
-        named name: String,
-        fileExtension: String = "png"
-    ) -> NSImage? {
-        guard let url = AppResourceBundle.value.url(forResource: name, withExtension: fileExtension) else {
-            return nil
-        }
-        return NSImage(contentsOf: url)
-    }
-
-    private static func applicationIcon(
-        bundleIdentifier: String,
-        fallbackPath: String
-    ) -> NSImage? {
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) {
-            return NSWorkspace.shared.icon(forFile: url.path)
-        }
-        guard FileManager.default.fileExists(atPath: fallbackPath) else { return nil }
-        return NSWorkspace.shared.icon(forFile: fallbackPath)
+    var body: some View {
+        HStack(spacing: 7) {
+            AgentStorageProviderIcon(provider: provider, size: size)
+            Text(verbatim: provider.displayName)
+        }.accessibilityElement(children: .combine)
     }
 }
 
@@ -4824,7 +4786,7 @@ private struct AgentStorageCleanupCompletedView: View {
             VStack(spacing: 6) {
                 Text(L10n.text("清理已完成"))
                     .font(.title2.weight(.semibold))
-                Label(completion.provider.displayName, systemImage: providerSymbol)
+                AgentStorageProviderLabel(provider: completion.provider)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -4891,9 +4853,6 @@ private struct AgentStorageCleanupCompletedView: View {
         }
     }
 
-    private var providerSymbol: String {
-        completion.provider.chatSymbol
-    }
 }
 
 /// The map already measured disk allocation. Conversation attribution is optional
@@ -6056,7 +6015,7 @@ private struct AgentStorageDetailView: View {
         switch provider {
         case .codex:
             return L10n.text("包含主聊天及递归子代理的独占文件，以及按 Codex 日志记录归入此聊天的数据库估算。")
-        case .gemini, .lmStudio, .huggingFace:
+        case .pi, .gemini, .lmStudio, .huggingFace:
             return L10n.text("只统计已验证的本地对话文件。模型与共享缓存单独计量。")
         case .claude, .openCode, .ollama:
             return L10n.text("包含主聊天及递归子代理的独占文件，以及按 Agent 会话记录归入此聊天的数据库估算。")
@@ -6571,18 +6530,6 @@ enum AgentStorageSizeFormatter {
 
 extension AgentStorageProvider {
     var displayName: String { productName }
-
-    var chatSymbol: String {
-        switch self {
-        case .gemini: "sparkle"
-        case .ollama: "cpu"
-        case .lmStudio: "waveform.path.ecg.rectangle"
-        case .huggingFace: "face.smiling"
-        case .codex: "terminal"
-        case .claude: "bubble.left.and.text.bubble.right"
-        case .openCode: "curlybraces"
-        }
-    }
 }
 
 private extension AgentStorageGlobalCategory {

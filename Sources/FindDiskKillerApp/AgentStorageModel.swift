@@ -529,7 +529,7 @@ final class AgentStorageModel {
     nonisolated static var defaultCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appending(path: "FindDiskKiller", directoryHint: .isDirectory)
-            .appending(path: "agent-storage-v2.json", directoryHint: .notDirectory)
+            .appending(path: "agent-storage-v3.json", directoryHint: .notDirectory)
     }
 
     nonisolated private static func loadSnapshot(from url: URL?) async -> AgentStorageSnapshot? {

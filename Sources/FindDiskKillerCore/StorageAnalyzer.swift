@@ -500,7 +500,7 @@ public actor StorageAnalyzer {
 
     private nonisolated static func isAgentStorageSource(_ sourceID: StorageSourceID) -> Bool {
         switch sourceID {
-        case .codex, .claude, .openCode, .gemini, .ollama, .lmStudio, .huggingFace: true
+        case .codex, .claude, .openCode, .pi, .gemini, .ollama, .lmStudio, .huggingFace: true
         default: false
         }
     }

@@ -25,87 +25,48 @@ struct OpenCodeCLIAdapter: AgentStorageCleanupCapabilityProviding {
         guard OpenCodeDataDirectory.environment(for: family.sourcePath) != nil else {
             return .unsupported("OpenCode 数据目录不是官方默认目录")
         }
+        if StorageReadScope.isReadOnly { return .ready } // Preview uses the scanned local data only.
         guard let executable = executableOverride ?? OpenCodeExecutableLocator.locate() else {
             return .unsupported("未找到 OpenCode 官方清理命令")
         }
         do {
-            let result = try await AgentCleanupProcess.run(
-                executable: executable,
-                arguments: ["--pure", "session", "delete", "--help"],
-                timeoutSeconds: 4
-            )
-            guard result.status == 0 else {
+            let help = try await AgentCleanupProcess.run(executable: executable,
+                arguments: ["session", "delete", "--help"], timeoutSeconds: 5)
+            guard help.status == 0, (help.stdout + help.stderr).contains("session delete") else {
                 return .unsupported("当前 OpenCode 不支持官方 session 删除")
             }
             return .ready
-        } catch {
-            return .unsupported(L10n.errorDescription(error))
-        }
+        } catch { return .unsupported(L10n.errorDescription(error)) }
     }
 
     func delete(_ family: AgentStorageThreadFamily) async -> AgentStorageCleanupOutcome {
-        guard family.sourceKind == .openCode,
-              let environment = OpenCodeDataDirectory.environment(for: family.sourcePath),
+        guard !StorageReadScope.isReadOnly, family.sourceKind == .openCode,
+              var environment = OpenCodeDataDirectory.environment(for: family.sourcePath),
               let executable = executableOverride ?? OpenCodeExecutableLocator.locate()
         else { return .failed("OpenCode 官方清理入口已不可用") }
-
-        let sessionIDs = family.subagents.map(\.nativeID) + [family.nativeThreadID]
-        var deletedIDs = Set<String>()
+        environment["OPENCODE_DISABLE_MODELS_FETCH"] = "1"
+        environment["OPENCODE_DISABLE_AUTOUPDATE"] = "1"
         do {
-            for sessionID in sessionIDs where deletedIDs.insert(sessionID).inserted {
-                let result = try await AgentCleanupProcess.run(
-                    executable: executable,
-                    arguments: ["--pure", "session", "delete", sessionID],
-                    environment: environment,
-                    timeoutSeconds: 20
-                )
-                guard result.status == 0 || Self.isAlreadyAbsent(result) else {
-                    return .failed(Self.failureMessage(from: result))
-                }
+            let help = try await AgentCleanupProcess.run(executable: executable,
+                arguments: ["session", "delete", "--help"], environment: environment, timeoutSeconds: 5)
+            let usage = help.stdout + help.stderr
+            guard help.status == 0, usage.contains("session delete"),
+                  let schema = OpenCodeSessionSchema.verified(family) else { return .skipped("文件身份已变化") }
+            let flag = schema == .current ? "--standalone" : "--pure"
+            guard usage.contains(flag) else { return .failed("当前 OpenCode 不支持官方 session 删除") }
+            // v2 recursively deletes descendants. Never issue a second delete for the same family.
+            let ids = schema == .current ? [family.nativeThreadID] :
+                family.subagents.sorted { $0.depth > $1.depth }.map(\.nativeID) + [family.nativeThreadID]
+            for id in ids {
+                let result = try await AgentCleanupProcess.run(executable: executable,
+                    arguments: [flag, "session", "delete", id], environment: environment, timeoutSeconds: 20)
+                guard result.status == 0 else { return .failed(Self.failureMessage(from: result)) }
             }
-            let remainingIDs = try await Self.remainingSessionIDs(
-                executable: executable,
-                environment: environment,
-                sessionIDs: Array(deletedIDs)
-            )
-            guard remainingIDs.isEmpty else {
+            guard OpenCodeSessionSchema.verified(family, absent: true) == schema else {
                 return .failed("OpenCode 未确认 session 已删除")
             }
             return .succeeded
-        } catch {
-            return .failed(L10n.errorDescription(error))
-        }
-    }
-
-    private static func remainingSessionIDs(
-        executable: String,
-        environment: [String: String],
-        sessionIDs: [String]
-    ) async throws -> Set<String> {
-        let quotedIDs = sessionIDs.map {
-            "'\($0.replacingOccurrences(of: "'", with: "''"))'"
-        }.joined(separator: ",")
-        let query = "SELECT id FROM session WHERE id IN (\(quotedIDs))"
-        let result = try await AgentCleanupProcess.run(
-            executable: executable,
-            arguments: ["--pure", "db", "--format", "json", query],
-            environment: environment,
-            timeoutSeconds: 8
-        )
-        guard result.status == 0,
-              let data = result.stdout.data(using: .utf8),
-              let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
-        else {
-            throw AgentStorageCleanupError.invalidProtocol
-        }
-        return Set(rows.compactMap { $0["id"] as? String })
-    }
-
-    private static func isAlreadyAbsent(_ result: AgentCleanupProcess.Result) -> Bool {
-        let output = (result.stdout + "\n" + result.stderr).lowercased()
-        return output.contains("session not found")
-            || output.contains("session does not exist")
-            || output.contains("not found")
+        } catch { return .failed(L10n.errorDescription(error)) }
     }
 
     private static func failureMessage(from result: AgentCleanupProcess.Result) -> String {
@@ -147,8 +108,11 @@ enum OpenCodeDataDirectory {
         let source = URL(fileURLWithPath: sourcePath).resolvingSymlinksInPath().standardizedFileURL
         guard source.lastPathComponent == "opencode" else { return nil }
         let dataHome = source.deletingLastPathComponent()
-        guard dataHome.lastPathComponent == "share",
-              dataHome.deletingLastPathComponent().lastPathComponent == ".local"
+        let configured = ProcessInfo.processInfo.environment["XDG_DATA_HOME"].map {
+            URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path
+        }
+        guard (dataHome.lastPathComponent == "share" && dataHome.deletingLastPathComponent().lastPathComponent == ".local")
+                || configured == dataHome.path
         else { return nil }
         return ["XDG_DATA_HOME": dataHome.path]
     }

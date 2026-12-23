@@ -104,6 +104,7 @@ enum AgentStorageCleanupValidator {
     }
 
     static func officialArtifacts(for family: AgentStorageThreadFamily) -> [AgentStorageCleanupArtifact] {
+        if family.provider.usesTranscriptTrash { return family.cleanupArtifacts }
         if family.provider == .openCode { return [] }
         let artifacts: [AgentStorageCleanupArtifact]
         if family.provider == .claude {
@@ -164,6 +165,7 @@ enum AgentStorageCleanupValidator {
                   return canonicalPath.hasPrefix(canonicalSource + "/")
               })
         else { return false }
+        if family.provider.usesTranscriptTrash { return family.sourceKind == .localChats }
         if family.provider == .claude {
             return canonicalMain.contains(family.nativeThreadID)
                 && family.projectPath?.hasPrefix("/") == true
@@ -186,6 +188,9 @@ enum AgentStorageCleanupValidator {
         _ family: AgentStorageThreadFamily,
         artifacts: [AgentStorageCleanupArtifact]
     ) -> Bool {
+        if family.provider.usesTranscriptTrash {
+            return artifacts == family.cleanupArtifacts && LocalTranscriptScope.matches(family)
+        }
         if family.provider == .openCode {
             guard family.sourceKind == .openCode,
                   let sourcePath = family.sourcePath,
@@ -234,6 +239,54 @@ enum AgentStorageCleanupValidator {
     }
 }
 
+struct LocalTranscriptTrashAdapter: AgentStorageCleanupCapabilityProviding {
+    let home: URL
+    let move: @Sendable (URL) throws -> URL
+
+    init(home: URL = StorageReadScope.home, move: @escaping @Sendable (URL) throws -> URL = { url in
+        var destination: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &destination)
+        guard let destination else { throw CocoaError(.fileWriteUnknown) }
+        return destination as URL
+    }) {
+        self.home = home
+        self.move = move
+    }
+
+    func availability(for family: AgentStorageThreadFamily) async -> AgentStorageCleanupAvailability {
+        family.provider.usesTranscriptTrash ? .ready : .changed
+    }
+
+    func delete(_ family: AgentStorageThreadFamily) async -> AgentStorageCleanupOutcome {
+        guard !StorageReadScope.isReadOnly, LocalTranscriptScope.matches(family, home: home),
+              family.cleanupArtifacts.allSatisfy(AgentStorageCleanupValidator.isStillEligible) else {
+            return .skipped("文件身份已变化")
+        }
+        // Move the main transcript last. Restore earlier moves on failure without replacing new files.
+        var moved: [(from: URL, to: URL)] = []
+        do {
+            for item in family.cleanupArtifacts.sorted(by: { $0.path != family.path && $1.path == family.path }) {
+                let source = URL(fileURLWithPath: item.path)
+                guard LocalTranscriptScope.isCanonical(item.path),
+                      AgentStorageCleanupValidator.isStillEligible(item) else { throw CocoaError(.fileReadUnknown) }
+                let destination = try move(source)
+                moved.append((source, destination))
+                var value = stat()
+                guard lstat(destination.path, &value) == 0, UInt64(value.st_ino) == item.inode,
+                      UInt64(value.st_dev) == item.device, lstat(source.path, &value) != 0, errno == ENOENT else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+            }
+            return .succeeded
+        } catch {
+            for item in moved.reversed() where LocalTranscriptScope.isCanonical(item.from.deletingLastPathComponent().path) {
+                try? FileManager.default.moveItem(at: item.to, to: item.from)
+            }
+            return .failed("移动未完成，请检查废纸篓并重新分析。")
+        }
+    }
+}
+
 private struct ReadOnlyChatAdapter: AgentStorageCleanupCapabilityProviding {
     func availability(for family: AgentStorageThreadFamily) async -> AgentStorageCleanupAvailability {
         .unsupported(L10n.text("仅分析"))
@@ -266,7 +319,14 @@ struct AgentStorageLsofActivityInspector: AgentStorageCleanupActivityInspecting 
         artifacts: [AgentStorageCleanupArtifact]
     ) async throws -> Bool {
         if family.provider == .openCode, let databasePath = family.path {
+            guard OpenCodeSessionSchema.verified(family) != nil else { return true }
             return try await hasOpenHandle(for: [databasePath])
+        }
+        if family.provider.usesTranscriptTrash {
+            if family.updatedAt > Date().addingTimeInterval(-300) || artifacts.contains(where: {
+                $0.modifiedSeconds > Int64(Date().timeIntervalSince1970) - 300
+            }) { return true }
+            return try await hasOpenHandle(for: artifacts.map(\.path))
         }
         if try await hasOpenWriter(for: artifacts) { return true }
         guard family.sourceKind == .claudeCode, let projectPath = family.projectPath else {
@@ -589,7 +649,8 @@ actor AgentStorageCleanupCoordinator {
         case .codex: codex
         case .claude: claude
         case .openCode: openCode
-        case .gemini, .ollama, .lmStudio, .huggingFace: ReadOnlyChatAdapter()
+        case .pi, .gemini: LocalTranscriptTrashAdapter()
+        case .ollama, .lmStudio, .huggingFace: ReadOnlyChatAdapter()
         }
     }
 
@@ -598,7 +659,7 @@ actor AgentStorageCleanupCoordinator {
     }
 
     private func allocatedBytesStillPresent(in targets: [AgentStorageCleanupTarget]) -> UInt64 {
-        targets.flatMap(\.immediateArtifacts).reduce(0) { total, artifact in
+        targets.filter { !$0.family.provider.usesTranscriptTrash }.flatMap(\.immediateArtifacts).reduce(0) { total, artifact in
             guard AgentStorageCleanupValidator.isStillEligible(artifact) else { return total }
             return total.addingClamped(artifact.allocatedBytes)
         }
@@ -660,6 +721,7 @@ final class AgentStorageCleanupSession: ObservableObject, Identifiable {
         }
     }
 
+    var movesToTrash: Bool { review.families.first?.provider.usesTranscriptTrash == true }
     var readyCount: Int { targets.count(where: { $0.availability == .ready }) }
     var checkedCount: Int { targets.count(where: { $0.availability != .checking }) }
     var immediateBytes: UInt64 {
@@ -711,7 +773,7 @@ final class AgentStorageCleanupSession: ObservableObject, Identifiable {
     }
 
     func execute() async {
-        guard phase == .ready, readyCount > 0 else { return }
+        guard !StorageReadScope.isReadOnly, phase == .ready, readyCount > 0 else { return }
         cancellationRequested = false
         phase = .deleting
         result = await coordinator.execute(
@@ -756,9 +818,10 @@ struct AgentStorageCleanupReviewView: View {
             }
             actions
         }
-        .frame(minWidth: 660, idealWidth: 720, minHeight: 560, idealHeight: 640)
+        .frame(minWidth: 660, idealWidth: 720, minHeight: session.targets.count == 1 ? 480 : 560,
+               idealHeight: session.targets.count == 1 ? 506 : 640)
         .background(Color(nsColor: .windowBackgroundColor))
-        .task { await session.prepare() }
+        .task(id: session.id) { await session.prepare() }
         .onChange(of: session.phase) { _, phase in
             if phase == .checking { didReportResult = false }
             guard phase == .finished,
@@ -778,7 +841,7 @@ struct AgentStorageCleanupReviewView: View {
                 .frame(width: 42, height: 42)
                 .background((session.phase == .finished ? Color.green : Color.red).opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.phase == .finished ? L10n.text("清理结果") : L10n.text("复核永久删除"))
+                Text(session.phase == .finished ? L10n.text("清理结果") : L10n.text(session.movesToTrash ? "移到废纸篓" : "复核永久删除"))
                     .font(.title3.weight(.semibold))
                 Text(headerSubtitle).font(.caption).foregroundStyle(.secondary)
             }
@@ -797,8 +860,8 @@ struct AgentStorageCleanupReviewView: View {
     private var headerSubtitle: String {
         switch session.phase {
         case .checking:
-            "\(L10n.text("正在核验官方能力与聊天活动状态")) · \(session.checkedCount)/\(session.targets.count)"
-        case .ready: L10n.format("%d 个聊天可安全提交给官方清理", session.readyCount)
+            "\(L10n.text("正在核对对话和活动状态")) · \(session.checkedCount)/\(session.targets.count)"
+        case .ready: L10n.format("已核对，可处理 %d 个对话", session.readyCount)
         case .deleting: L10n.text("正在串行提交；可取消尚未开始的聊天")
         case .finished: L10n.format("成功 %d · 跳过 %d · 失败 %d", session.result?.succeededCount ?? 0, session.result?.skippedCount ?? 0, session.result?.failedCount ?? 0)
         }
@@ -806,11 +869,16 @@ struct AgentStorageCleanupReviewView: View {
 
     private var metrics: some View {
         HStack(spacing: 0) {
-            metric("预计立即释放", metricValue(session.immediateBytes), "internaldrive")
+            metric(session.movesToTrash ? "移到废纸篓" : "预计立即释放", metricValue(session.immediateBytes),
+                   session.movesToTrash ? "trash" : "internaldrive")
             Divider().frame(height: 48)
-            metric("逻辑清理", metricValue(session.logicalBytes), "cylinder.split.1x2")
+            if session.movesToTrash {
+                metric("预计立即释放", 0, "internaldrive")
+            } else {
+                metric("逻辑清理", metricValue(session.logicalBytes), "cylinder.split.1x2")
+            }
             Divider().frame(height: 48)
-            metric("保留数据", metricValue(session.retainedBytes), "lock.shield")
+            metric("占用", session.review.totalBytes, "doc.on.doc")
         }
         .padding(.vertical, 14)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.62), in: RoundedRectangle(cornerRadius: 8))
@@ -835,8 +903,10 @@ struct AgentStorageCleanupReviewView: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 4) {
-                Text(L10n.text("由官方接口永久删除")).font(.callout.weight(.semibold))
-                Text(L10n.text("操作不可撤销。活动聊天或身份变化会立即跳过；官方执行器失败时会自动切换，不会改写数据库，也不会降级为手工删除文件。"))
+                Text(L10n.text(session.movesToTrash ? "移到废纸篓" : "由官方接口永久删除")).font(.callout.weight(.semibold))
+                Text(L10n.text(session.movesToTrash
+                    ? "仅移动此对话及其子对话的记录。共享数据保留，清空废纸篓后才会释放空间。"
+                    : "将同时永久删除所选对话的子对话。活动中或已变更的对话会跳过，此操作不可撤销。"))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -850,12 +920,7 @@ struct AgentStorageCleanupReviewView: View {
                 let providerTargets = session.targets.filter { $0.family.provider == provider }
                 if !providerTargets.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Label(
-                            provider.productName,
-                            systemImage: provider == .codex
-                                ? "terminal"
-                                : provider == .claude ? "bubble.left.and.text.bubble.right" : "curlybraces"
-                        )
+                        AgentStorageProviderLabel(provider: provider, size: 22)
                             .font(.headline)
                         ForEach(providerTargets) { target in targetRow(target) }
                     }
@@ -902,6 +967,9 @@ struct AgentStorageCleanupReviewView: View {
             }
             VStack(alignment: .trailing, spacing: 2) {
                 Text(statusText(target)).font(.caption.weight(.medium)).foregroundStyle(statusColor(target))
+                if !target.family.subagents.isEmpty {
+                    Text(L10n.text("子代理") + " · " + String(target.family.subagents.count)).font(.caption)
+                }
                 if target.immediateBytes > 0 {
                     Text(AgentStorageSizeFormatter.string(target.immediateBytes)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
@@ -914,7 +982,7 @@ struct AgentStorageCleanupReviewView: View {
     private func statusText(_ target: AgentStorageCleanupTarget) -> String {
         if let outcome = target.outcome {
             switch outcome {
-            case .succeeded: return L10n.text("已删除")
+            case .succeeded: return L10n.text(session.movesToTrash ? "已移到废纸篓" : "已删除")
             case .cancelled: return L10n.text("已取消")
             case .skipped(let reason): return L10n.text(reason)
             case .failed(let reason): return L10n.text(reason)
@@ -922,7 +990,7 @@ struct AgentStorageCleanupReviewView: View {
         }
         switch target.availability {
         case .checking: return L10n.text("核验中")
-        case .ready: return L10n.text("可安全删除")
+        case .ready: return L10n.text(StorageReadScope.isReadOnly ? "只读验收" : "可安全删除")
         case .active: return L10n.text("活动中，跳过")
         case .changed: return L10n.text("数据已变化，跳过")
         case .unsupported(let reason): return L10n.text(reason)
@@ -962,7 +1030,11 @@ struct AgentStorageCleanupReviewView: View {
 
     private var actions: some View {
         HStack(spacing: 10) {
-            if session.phase == .finished, let result = session.result {
+            if StorageReadScope.isReadOnly {
+                Text(L10n.text("只读验收")).font(.caption).foregroundStyle(.secondary)
+            } else if session.movesToTrash {
+                Text(L10n.text("最近 5 分钟更新或仍在使用的对话将跳过。")).font(.caption).foregroundStyle(.secondary)
+            } else if session.phase == .finished, let result = session.result {
                 Text(L10n.format("实际复核释放 %@", AgentStorageSizeFormatter.string(result.measuredReleasedBytes)))
                     .font(.caption).foregroundStyle(.secondary)
             } else {
@@ -1003,11 +1075,11 @@ struct AgentStorageCleanupReviewView: View {
                 Button {
                     Task { await session.execute() }
                 } label: {
-                    Label(L10n.text("永久删除"), systemImage: "trash")
+                    Label(L10n.text(session.movesToTrash ? "移到废纸篓" : "永久删除"), systemImage: "trash")
                 }
                 .buttonStyle(AppActionButtonStyle(kind: .destructive, size: .large))
-                .disabled(session.phase != .ready || session.readyCount == 0)
-                .keyboardShortcut(.defaultAction)
+                .disabled(StorageReadScope.isReadOnly || session.phase != .ready || session.readyCount == 0)
+                .accessibilityIdentifier("agent-confirm-thread-deletion")
             }
         }
         .padding(.horizontal, 20)

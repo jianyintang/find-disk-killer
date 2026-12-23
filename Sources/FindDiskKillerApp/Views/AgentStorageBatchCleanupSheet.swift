@@ -197,7 +197,7 @@ struct AgentStorageBatchCleanupSheet: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 16)
-            Label(context.provider.displayName, systemImage: providerSymbol)
+            AgentStorageProviderLabel(provider: context.provider)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 10)
@@ -759,9 +759,6 @@ struct AgentStorageBatchCleanupSheet: View {
         .frame(width: 140, alignment: .leading)
     }
 
-    private var providerSymbol: String {
-        context.provider.chatSymbol
-    }
 
     private var protectionSummary: String {
         L10n.format("最近 %d 天的聊天受到保护，不会出现在可选列表中。", timeRange.inactiveDays ?? 30)

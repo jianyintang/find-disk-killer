@@ -33,6 +33,7 @@ public enum StorageSourceCatalog {
         .init(id: .ollama, title: "Ollama", family: .aiTools, symbol: "cpu", cleanupCapability: .analysisOnly),
         .init(id: .lmStudio, title: "LM Studio", family: .aiTools, symbol: "cpu", cleanupCapability: .analysisOnly),
         .init(id: .huggingFace, title: "Hugging Face", family: .aiTools, symbol: "cpu", cleanupCapability: .analysisOnly),
+        .init(id: .pi, title: "pi", family: .aiTools, symbol: "terminal", cleanupCapability: .analysisOnly),
         .init(id: .gemini, title: "Gemini CLI", family: .aiTools, symbol: "sparkles", cleanupCapability: .analysisOnly),
         .init(id: .orbStack, title: "OrbStack", family: .containers, symbol: "cube", cleanupCapability: .analysisOnly),
         .init(id: .colima, title: "Colima / Lima", family: .containers, symbol: "cube", cleanupCapability: .analysisOnly),

@@ -1,5 +1,6 @@
 @testable import FindDiskKillerCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import FindDiskKillerApp
 
@@ -316,4 +317,81 @@ private final class FixtureTrash: FileManager, @unchecked Sendable {
     #expect(await executor.execute([request]).failedCount == 1)
     try fm.moveItem(at: trash.appending(path: "payload"), to: file)
     #expect(try Data(contentsOf: file) == data)
+}
+
+
+@Test func toolBrandCoverageUsesVerifiedIdentity() throws {
+    let nonBrand: Set<StorageSourceID> = [.mobileBackup, .folders, .toolCaches, .simulators]
+    for descriptor in StorageSourceCatalog.descriptors where !nonBrand.contains(descriptor.id) {
+        #expect(ToolBrand.source(descriptor.id) != nil, "Missing artwork for \(descriptor.title)")
+    }
+    let providers = AgentStorageProvider.allCases
+    #expect(Set(providers.map(ToolBrand.provider)).count == providers.count)
+    for provider in providers {
+        #expect(ToolBrand.source(provider.storageSourceID) == ToolBrand.provider(provider))
+    }
+    #expect(ToolBrand.provider(.pi) == .pi)
+    #expect(ToolBrand.provider(.gemini) == .gemini)
+    #expect(ToolBrand.provider(.openCode) == .openCode)
+    #expect(ToolBrand.cache(.playwrightBrowsers) == .playwright)
+    #expect(ToolBrand.cache(.packageStore) == .pnpm)
+    #expect(ToolBrand.cache(.testRuns) == nil)
+    #expect(Set(StorageProjectTool.allCases.map(\.artwork)).count == StorageProjectTool.allCases.count)
+    func bundleID(_ root: String) -> String? {
+        ToolBrand.applicationDataIdentifier(.init(path: root + "/com.tencent.xinWeChat", kind: .folder,
+                                                 volumeID: "volume", root: root, isFile: false), home: "/home")
+    }
+    #expect(bundleID("/home/Downloads") == nil)
+    #expect(bundleID("/home/Library/Containers").flatMap(ToolBrand.application) == .wechat)
+    #expect(ToolBrand.application("com.tencent.xinWeChat.extra") == nil)
+}
+
+@MainActor @Test func toolBrandResourcesDecodeAndRenderForBothAppearances() async throws {
+    for dark in [false, true] {
+        for brand in ToolBrand.allCases {
+            let name = brand.resource(dark: dark)
+            let asset = ToolArtwork.entry(name)
+            await asset.load()
+            let image = try #require(asset.image, "Missing \(name).png")
+            #expect(image.width >= 96 && image.height >= 64)
+            #expect(ToolArtwork.entry(name).image === image)
+            // Some SVG masks produce a valid but transparent PNG. Check actual ink coverage.
+            let side = 48
+            let mask = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                              bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(),
+                                              bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            mask.setFillColor(gray: 0, alpha: 1)
+            mask.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            let frame = CGRect(x: 0, y: 0, width: side, height: side)
+            mask.clip(to: frame, mask: image)
+            mask.setFillColor(gray: 1, alpha: 1)
+            mask.fill(frame)
+            let data = try #require(mask.data)
+            let pixels = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: side * side)
+            #expect(pixels.filter { $0 > 100 }.count > 40, "Empty artwork: \(name)")
+        }
+        guard let output = ProcessInfo.processInfo.environment["FDK_BRAND_RENDER_DIR"] else { continue }
+        let marks = ToolBrand.allCases
+        let content = VStack(spacing: 18) {
+            ForEach(Array(stride(from: 0, to: marks.count, by: 6)), id: \.self) { start in
+                HStack(spacing: 10) {
+                    ForEach(Array(marks.dropFirst(start).prefix(6)), id: \.self) { brand in
+                        VStack(spacing: 6) {
+                            HStack(spacing: 10) {
+                                ToolBrandIcon(brand: brand, size: 36)
+                                ToolBrandIcon(brand: brand, size: 18)
+                            }
+                            Text(verbatim: brand.rawValue).font(.system(size: 10))
+                        }.frame(width: 108)
+                    }
+                }
+            }
+        }.padding(24).background(dark ? Color(white: 0.13) : Color.white)
+            .environment(\.colorScheme, dark ? .dark : .light)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 2
+        let image = try #require(renderer.cgImage)
+        let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        try data.write(to: URL(fileURLWithPath: output).appending(path: dark ? "brands-dark.png" : "brands-light.png"))
+    }
 }

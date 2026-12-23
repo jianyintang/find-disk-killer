@@ -2110,7 +2110,10 @@ private enum FixtureDatabaseError: Error {
     #expect(snapshot.families.filter { $0.provider == .lmStudio }.map(\.title).sorted() == ["Local chat", "Untitled question"])
     #expect(snapshot.families.first { $0.provider == .huggingFace }?.title == "Question")
     #expect(snapshot.families.count == 5)
-    #expect(snapshot.families.allSatisfy { $0.cleanupArtifacts.isEmpty && $0.attributedBytes > 0 && $0.attributedBytes < 80000 })
+    #expect(snapshot.families.allSatisfy { $0.attributedBytes > 0 && $0.attributedBytes < 80000 })
+    #expect(snapshot.families.filter { $0.provider != .gemini }.allSatisfy { $0.cleanupArtifacts.isEmpty })
+    #expect(snapshot.families.filter { $0.provider == .gemini }.allSatisfy { $0.cleanupArtifacts.count == $0.artifactCount })
+    #expect(!snapshot.families.contains { LocalTranscriptScope.matches($0, home: home) })
     #expect(snapshot.coverage.reconciliationDelta == 0)
     #expect(snapshot.providers.first { $0.provider == .gemini }?.supportStatus == .partial)
 }
@@ -2172,4 +2175,73 @@ private enum FixtureDatabaseError: Error {
         #expect(summary.exclusiveBytes > 0)
     }
     #expect(result.coverage.reconciliationDelta == 0)
+}
+
+
+@Test func openCodeCurrentProjectionUsesUTF8BytesAndNeverResurrectsRetiredRows() async throws {
+    let home = makeTemporaryRoot()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let store = home.appending(path: ".local/share/opencode")
+    try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+    var connection: OpaquePointer?
+    #expect(sqlite3_open(store.appending(path: "opencode.db").path, &connection) == SQLITE_OK)
+    let db = try #require(connection)
+    defer { sqlite3_close_v2(db) }
+    try executeSQL(db, """
+        CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT, project_id TEXT, title TEXT, directory TEXT,
+                                time_updated INTEGER, time_archived INTEGER, time_busy INTEGER, time_idle INTEGER);
+        CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, data TEXT);
+        CREATE TABLE session_part(message_id TEXT, session_id TEXT, data TEXT);
+        INSERT INTO session_v2 VALUES ('ses_a',NULL,'p','聊天','/tmp',1000,NULL,NULL,NULL),
+                                      ('ses_b','ses_a','p',NULL,'/tmp',2000,NULL,NULL,NULL);
+        CREATE TABLE session AS SELECT * FROM session_v2;
+        INSERT INTO session_message VALUES ('m','ses_a','你好');
+        INSERT INTO session_part VALUES ('m','ses_b','abc');
+        """)
+    let scanner = AgentStorageScanner(configuration: .init(homeDirectory: home, providers: [.openCode]))
+    let snapshot = try await scanner.scan()
+    #expect(snapshot.families.count == 1)
+    let family = try #require(snapshot.families.first)
+    #expect(family.subagents.map(\.nativeID) == ["ses_b"])
+    #expect(family.databaseAttributedBytes == 52)
+    #expect(snapshot.coverage.reconciliationDelta == 0)
+    #expect(OpenCodeSessionSchema.verified(family) == .current)
+    try executeSQL(db, "UPDATE session_v2 SET time_busy=1111 WHERE id='ses_a'")
+    #expect(OpenCodeSessionSchema.verified(family) == nil)
+    try executeSQL(db, "UPDATE session_v2 SET time_idle=2222, time_updated=3000 WHERE id='ses_a'")
+    #expect(OpenCodeSessionSchema.verified(family) == nil)
+    try executeSQL(db, "DELETE FROM session_v2 WHERE id='ses_a'")
+    #expect(OpenCodeSessionSchema.verified(family, absent: true) == nil)
+    try executeSQL(db, "DELETE FROM session_v2")
+    #expect(OpenCodeSessionSchema.verified(family, absent: true) == .current)
+    let refreshed = try await scanner.scan()
+    #expect(refreshed.families.isEmpty)
+}
+
+
+@Test func closedOpenCodeWALReadsWithoutCreatingSidecars() async throws {
+    let home = makeTemporaryRoot()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let store = home.appending(path: ".local/share/opencode")
+    try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+    let dbURL = home.appending(path: "template.db")
+    var connection: OpaquePointer?
+    #expect(sqlite3_open(dbURL.path, &connection) == SQLITE_OK)
+    let db = try #require(connection)
+    try executeSQL(db, """
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT, project_id TEXT, title TEXT, directory TEXT,
+                                time_updated INTEGER, time_archived INTEGER);
+        CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, data TEXT);
+        CREATE TABLE session_part(message_id TEXT, session_id TEXT, data TEXT);
+        INSERT INTO session_v2 VALUES ('ses_test',NULL,'p','Title','/tmp',1000,NULL);
+        """)
+    #expect(sqlite3_wal_checkpoint_v2(db, nil, SQLITE_CHECKPOINT_TRUNCATE, nil, nil) == SQLITE_OK)
+    #expect(sqlite3_close_v2(db) == SQLITE_OK)
+    try FileManager.default.copyItem(at: dbURL, to: store.appending(path: "opencode.db"))
+    let snapshot = try await AgentStorageScanner(configuration: .init(homeDirectory: home, providers: [.openCode])).scan()
+    let family = try #require(snapshot.families.first)
+    #expect(OpenCodeSessionSchema.verified(family) == .current)
+    let after = try FileManager.default.contentsOfDirectory(atPath: store.path)
+    #expect(after == ["opencode.db"])
 }

@@ -1661,3 +1661,9 @@
 "无法定位，请检查文件或访问权限" = "Unable to locate the item. Check the file and permissions.";
 "未找到可识别的本地对话来源" = "No recognized local chat source found";
 "仅替换界面上的聊天标题，不更改本地数据。" = "Replace displayed chat titles only. Local data stays unchanged.";
+"移动未完成，请检查废纸篓并重新分析。" = "Move incomplete. Check the Trash and analyze again.";
+"正在核对对话和活动状态" = "Checking conversations and activity";
+"已核对，可处理 %d 个对话" = "Checked and ready to process %d conversations";
+"仅移动此对话及其子对话的记录。共享数据保留，清空废纸篓后才会释放空间。" = "Only this conversation and its child transcripts will move to the Trash. Shared data stays in place. Empty the Trash to free space.";
+"将同时永久删除所选对话的子对话。活动中或已变更的对话会跳过，此操作不可撤销。" = "Child conversations will also be permanently deleted. Active or changed conversations are skipped. This cannot be undone.";
+"最近 5 分钟更新或仍在使用的对话将跳过。" = "Conversations in use or updated in the last 5 minutes are skipped.";
