@@ -94,9 +94,11 @@ struct StorageMapView: View {
     @State private var scope: StorageMapScope = .all
     @State private var renderedScope: StorageMapScope = .all
     @State private var displayedSourceOrder: [StorageSourceID] = []
+    @State private var interactingWithDashboard = false
+    @State private var pendingReorder = false
     @State private var overviewCleanupIndex = StorageSafeCleanupIndex.empty
     @State private var scopeUpdateTask: Task<Void, Never>?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -178,7 +180,7 @@ struct StorageMapView: View {
                     )
                     .transition(.opacity)
                 case .analysis:
-                    if proxy.size.width >= 560 {
+                    if proxy.size.width >= 460 {
                         StorageMapDashboardView(
                             scope: $scope,
                             items: dashboardItems,
@@ -209,6 +211,11 @@ struct StorageMapView: View {
                             stopAnalysis: stopFullAnalysis,
                             openSafeCleanup: { route = .safeCleanup }
                         )
+                        .onHover { inside in
+                            interactingWithDashboard = inside
+                            if !inside && pendingReorder { synchronizeDisplayedOrder(animated: false) }
+                        }
+                        .onDisappear { interactingWithDashboard = false }
                         .transition(.opacity)
                     } else {
                         minimumWidthNotice
@@ -603,39 +610,21 @@ struct StorageMapView: View {
     }
 
     private var visibleItems: [StorageMapSourcePresentation] {
-        let items = model.candidates
-            .filter { renderedScope.includes($0.descriptor.family) }
-            .map(makePresentation)
-        let positions = Dictionary(
-            uniqueKeysWithValues: displayedSourceOrder.enumerated().map { ($1, $0) }
-        )
-        return items.sorted { lhs, rhs in
-            let lhsPosition = positions[lhs.id] ?? Int.max
-            let rhsPosition = positions[rhs.id] ?? Int.max
-            if lhsPosition != rhsPosition { return lhsPosition < rhsPosition }
-            return lhs.id.rawValue < rhs.id.rawValue
-        }
+        orderedCandidates.filter { renderedScope.includes($0.descriptor.family) }.map(makePresentation)
+    }
+
+    private var orderedCandidates: [StorageSourceCandidate] {
+        let candidates = Dictionary(uniqueKeysWithValues: model.candidates.map { ($0.id, $0) })
+        let order = StorageSourceDisplayOrdering.stabilized(current: displayedSourceOrder, available: model.candidates.map(\.id))
+        return order.compactMap { candidates[$0] }
     }
 
     private var dashboardItems: [StorageMapDashboardItem] {
-        let items = model.candidates
-            .filter { renderedScope.includes($0.descriptor.family) }
-            .map { candidate in
-                let result = model.snapshot?.result(for: candidate.id)
-                return StorageMapDashboardItem(
-                    candidate: candidate,
-                    activity: activityPresentation(candidate: candidate, result: result),
-                    displayBytes: model.presentationAllocatedBytes(for: candidate.id) ?? 0
-                )
-            }
-        let positions = Dictionary(
-            uniqueKeysWithValues: displayedSourceOrder.enumerated().map { ($1, $0) }
-        )
-        return items.sorted { lhs, rhs in
-            let lhsPosition = positions[lhs.id] ?? Int.max
-            let rhsPosition = positions[rhs.id] ?? Int.max
-            if lhsPosition != rhsPosition { return lhsPosition < rhsPosition }
-            return lhs.id.rawValue < rhs.id.rawValue
+        orderedCandidates.map { candidate in
+            let id = candidate.id
+            return StorageMapDashboardItem(candidate: candidate,
+                activity: activityPresentation(candidate: candidate, result: model.snapshot?.result(for: id)),
+                displayBytes: model.presentationAllocatedBytes(for: id) ?? 0)
         }
     }
 
@@ -651,7 +640,14 @@ struct StorageMapView: View {
             stabilizeDisplayedOrder()
             return
         }
-        let presentations = model.candidates.map(makePresentation)
+        if animated && interactingWithDashboard {
+            pendingReorder = true
+            return
+        }
+        pendingReorder = false
+        let presentations = model.candidates.map { candidate in
+            (id: candidate.id, candidate: candidate, displayBytes: model.presentationAllocatedBytes(for: candidate.id) ?? 0)
+        }
         let finalOrder = presentations.sorted { lhs, rhs in
             StorageSourceUsageOrdering.precedes(
                 lhsID: lhs.id,
@@ -664,7 +660,7 @@ struct StorageMapView: View {
         }.map(\.id)
         let update = { displayedSourceOrder = finalOrder }
         if animated {
-            withAnimation(.snappy(duration: 0.42, extraBounce: 0), update)
+            withAnimation(reduceMotion ? nil : InstrumentDesign.Motion.disclosure, update)
         } else {
             update()
         }
@@ -734,7 +730,7 @@ struct StorageMapView: View {
 private struct StorageMapDiscoveryView: View {
     let candidates: [StorageSourceCandidate]
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
@@ -1611,6 +1607,10 @@ private struct StorageSafeCleanupView: View {
         VStack(alignment: .trailing, spacing: 2) {
             Text(L10n.format("已选 %@", AgentStorageSizeFormatter.string(selectedBytes)))
                 .font(.callout.weight(.semibold).monospacedDigit())
+            let hidden = selectedIDs.subtracting(succeededRequestIDs).subtracting(visibleRequestIDs).count
+            if hidden > 0 {
+                Text(L10n.format("筛选外已选 %d 项", hidden)).foregroundStyle(.orange).font(.caption)
+            }
             Text(L10n.format("%d 个项目", selectedEntries.count))
                 .font(.caption)
                 .foregroundStyle(.secondary)

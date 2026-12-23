@@ -4,8 +4,10 @@ import SwiftUI
 struct ProcessesView: View {
     let store: MonitorStore
     @Binding var searchText: String
+    var findRequest = 0
     let processDetailWindows: ProcessDetailWindowCoordinator
     @Environment(\.openWindow) private var openWindow
+    @State private var focusTableRequest = 0
     @State private var selection: ProcessActivity.ID?
     @State private var processHoverCoordinator = ProcessHoverCoordinator()
 
@@ -13,12 +15,15 @@ struct ProcessesView: View {
         VStack(spacing: 0) {
             ProcessesPageHeader(
                 selectedRange: Bindable(store).selectedRange,
-                searchText: $searchText
+                searchText: $searchText,
+                findRequest: findRequest,
+                focusTable: { focusTableRequest &+= 1 }
             )
 
             LiveProcessesTable(
                 store: store,
                 searchText: searchText,
+                focusTableRequest: focusTableRequest,
                 selectedProcessID: selection,
                 hoverCoordinator: processHoverCoordinator,
                 onSelect: presentProcess
@@ -29,7 +34,7 @@ struct ProcessesView: View {
         }
     }
 
-    static func filter(_ processes: [ProcessActivity], query: String) -> [ProcessActivity] {
+    nonisolated static func filter(_ processes: [ProcessActivity], query: String) -> [ProcessActivity] {
         let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedQuery.isEmpty else { return processes }
         return processes.filter {
@@ -37,7 +42,7 @@ struct ProcessesView: View {
         }
     }
 
-    static func matches(name: String, executablePath: String, query: String) -> Bool {
+    nonisolated static func matches(name: String, executablePath: String, query: String) -> Bool {
         name.localizedCaseInsensitiveContains(query)
             || executablePath.localizedCaseInsensitiveContains(query)
     }
@@ -58,8 +63,11 @@ struct ProcessesView: View {
 }
 
 struct ProcessesPageHeader: View {
+    @FocusState private var searching: Bool
     @Binding var selectedRange: SampleRange
     @Binding var searchText: String
+    var findRequest = 0
+    var focusTable: () -> Void = {}
 
     var body: some View {
         InstrumentPageHeader("应用") {
@@ -80,12 +88,7 @@ struct ProcessesPageHeader: View {
     }
 
     private var rangeControl: some View {
-        GlassSegmentedControl("时间范围", selection: $selectedRange) {
-            ForEach(SampleRange.allCases) { range in
-                Text(range.localizedTitle).tag(range)
-            }
-        }
-        .accessibilityLabel(L10n.text("时间范围"))
+        SampleRangeControl(selection: $selectedRange)
     }
 
     private var processSearchField: some View {
@@ -95,6 +98,24 @@ struct ProcessesPageHeader: View {
                 .accessibilityHidden(true)
 
             TextField(L10n.text("搜索应用或进程"), text: $searchText)
+                .focused($searching)
+                .onSubmit { focusTable() }
+                .onKeyPress(.downArrow) {
+                    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() { return .ignored }
+                    focusTable()
+                    return .handled
+                }
+                .onExitCommand {
+                    if searchText.isEmpty { searching = false } else { searchText = "" }
+                }
+                .onChange(of: findRequest) { _, _ in
+                    searching = true
+                    DispatchQueue.main.async {
+                        if searching, let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText() {
+                            editor.selectAll(nil)
+                        }
+                    }
+                }
                 .textFieldStyle(.plain)
                 .lineLimit(1)
 
@@ -111,11 +132,11 @@ struct ProcessesPageHeader: View {
             }
         }
         .padding(.horizontal, 9)
-        .frame(height: 28)
+        .frame(height: 32)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
         .overlay {
             RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                .strokeBorder(searching ? Color.blue : Color.primary.opacity(0.12), lineWidth: searching ? 1.5 : 1)
         }
     }
 }
@@ -123,18 +144,20 @@ struct ProcessesPageHeader: View {
 private struct LiveProcessesTable: View {
     let store: MonitorStore
     let searchText: String
+    let focusTableRequest: Int
     let selectedProcessID: ProcessActivity.ID?
     let hoverCoordinator: ProcessHoverCoordinator
     let onSelect: (ProcessActivity) -> Void
 
     var body: some View {
         ProcessTable(
-            processes: ProcessesView.filter(store.processes, query: searchText),
+            processes: store.processes,
             contentRevision: ProcessTableRevision(
                 sample: store.processSummaryRevision,
                 query: searchText
             ),
             selectedProcessID: selectedProcessID,
+            focusTableRequest: focusTableRequest,
             pageSize: ProcessTable.appsPageSize,
             scrollAxes: [.horizontal, .vertical],
             hoverCoordinator: hoverCoordinator,
@@ -144,6 +167,6 @@ private struct LiveProcessesTable: View {
             emptyStateSymbol: searchText.isEmpty ? "waveform.path.ecg" : "magnifyingglass"
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .glassSurface(padding: 0)
+        .clipShape(RoundedRectangle(cornerRadius: 12)).instrumentSurface()
     }
 }

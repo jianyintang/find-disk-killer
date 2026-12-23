@@ -662,7 +662,7 @@ private struct TraceRateChart: View {
                 }
             }
             .chartPlotStyle { $0.background(Color.secondary.opacity(0.035)) }
-            .chartHoverSelection($hoverDate, location: $hoverLocation)
+            .chartHoverSelection($hoverDate, location: $hoverLocation, index: SampleTimeIndex(points.map(\.timestamp)))
             .frame(height: 210)
             .overlay {
                 if points.count < 2 {

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MenuBarPanel: View {
     let store: MonitorStore
+    var navigation: AppNavigationCoordinator?
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -54,7 +55,7 @@ struct MenuBarPanel: View {
     }
 
     private var header: some View {
-        Button(action: openMainWindow) {
+        Button { navigation?.select(.monitoring(.overview)); openMainWindow() } label: {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(statusTitle)
@@ -71,13 +72,13 @@ struct MenuBarPanel: View {
             .padding(14)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SidebarItemStyle())
         .help(L10n.text("打开 FindDiskKiller"))
         .accessibilityLabel(L10n.text("打开 FindDiskKiller"))
     }
 
     private func metricsRow(left: MetricValue, right: MetricValue) -> some View {
-        Button(action: openMainWindow) {
+        Button { navigation?.select(.monitoring(.overview)); openMainWindow() } label: {
             HStack(spacing: 14) {
                 left
                 right
@@ -85,19 +86,19 @@ struct MenuBarPanel: View {
             .padding(14)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SidebarItemStyle())
         .help(L10n.text("打开 FindDiskKiller"))
         .accessibilityLabel(L10n.text("打开 FindDiskKiller"))
     }
 
     private var topWriterRow: some View {
         HStack(spacing: 10) {
-            Button(action: openMainWindow) {
+            Button { navigation?.select(.monitoring(.processes)); openMainWindow() } label: {
                 topWriterSummary
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SidebarItemStyle())
             .help(L10n.text("打开 FindDiskKiller"))
             .accessibilityLabel(L10n.text("打开 FindDiskKiller"))
             collectionButton

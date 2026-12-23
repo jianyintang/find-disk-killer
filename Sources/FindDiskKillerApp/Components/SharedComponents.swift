@@ -82,6 +82,8 @@ enum InstrumentDesign {
         // Keep the sweep shorter than the sampling interval while preserving
         // the instrument's physical left-to-right movement.
         static let sampleTransitionDuration = 0.36
+        static let feedback = Animation.easeOut(duration: 0.12)
+        static let disclosure = Animation.snappy(duration: 0.18, extraBounce: 0)
     }
 
     enum Energy {
@@ -94,8 +96,10 @@ enum InstrumentDesign {
         static let cpu = Color(red: 0.30, green: 0.46, blue: 0.62)
         static let read = Color(red: 0.28, green: 0.60, blue: 0.65)
         static let write = Color(red: 0.75, green: 0.47, blue: 0.18)
-        static let diskRead = Color(red: 0.52, green: 0.57, blue: 0.62)
-        static let diskWrite = Color(red: 0.31, green: 0.62, blue: 0.47)
+        static let diskRead = Palette.adaptiveColor(light: .init(srgbRed: 0.22, green: 0.40, blue: 0.76, alpha: 1),
+                                                     dark: .init(srgbRed: 0.60, green: 0.73, blue: 0.89, alpha: 1))
+        static let diskWrite = Palette.adaptiveColor(light: .init(srgbRed: 0.0, green: 0.45, blue: 0.38, alpha: 1),
+                                                      dark: .init(srgbRed: 0.32, green: 0.83, blue: 0.64, alpha: 1))
         static let healthy = Color(red: 0.31, green: 0.61, blue: 0.35)
         static let memory = Color(red: 0.53, green: 0.38, blue: 0.64)
         static let upload = Color(red: 0.45, green: 0.38, blue: 0.65)
@@ -105,19 +109,19 @@ enum InstrumentDesign {
 
     enum Palette {
         static let canvas = adaptiveColor(
-            light: NSColor(srgbRed: 0.925, green: 0.94, blue: 0.95, alpha: 1),
-            dark: NSColor(srgbRed: 0.035, green: 0.045, blue: 0.052, alpha: 1)
+            light: NSColor(srgbRed: 0.943, green: 0.954, blue: 0.969, alpha: 1),
+            dark: NSColor(srgbRed: 0.049, green: 0.061, blue: 0.084, alpha: 1)
         )
         static let canvasRaised = adaptiveColor(
-            light: NSColor(srgbRed: 0.965, green: 0.973, blue: 0.978, alpha: 1),
-            dark: NSColor(srgbRed: 0.060, green: 0.073, blue: 0.081, alpha: 1)
+            light: NSColor(srgbRed: 0.997, green: 0.998, blue: 1, alpha: 1),
+            dark: NSColor(srgbRed: 0.094, green: 0.111, blue: 0.142, alpha: 1)
         )
         static let sidebarTint = adaptiveColor(
             light: NSColor(srgbRed: 0.86, green: 0.885, blue: 0.90, alpha: 0.58),
             dark: NSColor(srgbRed: 0.075, green: 0.092, blue: 0.102, alpha: 0.70)
         )
 
-        private static func adaptiveColor(light: NSColor, dark: NSColor) -> Color {
+        static func adaptiveColor(light: NSColor, dark: NSColor) -> Color {
             Color(nsColor: NSColor(name: nil) { appearance in
                 appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
             })
@@ -202,25 +206,14 @@ struct GlassSurface<Content: View>: View {
 
     @ViewBuilder
     var body: some View {
-        let surface = content
-            .padding(padding)
-            .background { surfaceBackground }
+        content.padding(padding)
+            .background {
+                surfaceBackground.shadow(
+                    color: .black.opacity(visualEffectLevel.usesShadows && !isWindowLiveResizing
+                        ? (colorScheme == .dark ? 0.16 : 0.055) : 0), radius: 5, y: 2
+                )
+            }
             .overlay { edgeTreatment }
-        if visualEffectLevel.usesShadows && !isWindowLiveResizing {
-            surface
-                .shadow(
-                    color: .black.opacity(colorScheme == .dark ? 0.38 : 0.10),
-                    radius: colorScheme == .dark ? 9 : 7,
-                    y: 3
-                )
-                .shadow(
-                    color: .white.opacity(colorScheme == .dark ? 0.025 : 0.30),
-                    radius: 1,
-                    y: -0.5
-                )
-        } else {
-            surface
-        }
     }
 
     @ViewBuilder
@@ -427,6 +420,7 @@ struct DataValue: View {
     let unit: String?
     var size: CGFloat = 36
     var color: Color = .primary
+    var weight: Font.Weight = .light
 
     var body: some View {
         valueLine(size: size)
@@ -437,7 +431,7 @@ struct DataValue: View {
     private func valueLine(size: CGFloat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(value)
-                .font(.system(size: size, weight: .light, design: .default))
+                .font(.system(size: size, weight: weight, design: .default))
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .lineLimit(1)
@@ -496,7 +490,7 @@ struct MicroHistogram: View {
     let values: [Double?]
     let accent: Color
     var warningThreshold: Double?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geometry in
@@ -533,7 +527,7 @@ struct MicroHistogram: View {
 
 struct CPUCoreEnergyBars: View {
     let cores: [CPUCoreUsage]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     var body: some View {
@@ -751,7 +745,7 @@ struct InstrumentSparkline: View {
     @State private var layoutBaseCount: Int
     @State private var scrollProgress = 0.0
     @State private var transitionTask: Task<Void, Never>?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     init(values: [Double?], color: Color, capacity: Int? = nil) {
@@ -892,7 +886,7 @@ struct DiskIOSparkline: View {
     @State private var layoutBaseCount: Int
     @State private var scrollProgress = 0.0
     @State private var transitionTask: Task<Void, Never>?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     init(read: [Double?], write: [Double?], capacity: Int) {
@@ -1125,7 +1119,7 @@ struct BidirectionalNetworkBars: View {
     @State private var layoutBaseCount: Int
     @State private var scrollProgress = 0.0
     @State private var transitionTask: Task<Void, Never>?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     init(receive: [Double?], send: [Double?], capacity: Int? = nil) {
@@ -1289,7 +1283,7 @@ struct MemoryDonut: View {
     let used: UInt64
     let total: UInt64
     var color = InstrumentDesign.ColorRole.memory
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -1318,7 +1312,7 @@ struct SegmentedEnergyMeter: View {
     let color: Color
     var segments = 10
     var threshold: Double?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 4) {
@@ -1885,5 +1879,170 @@ struct NetworkMetricValue: View {
             .font(.system(.callout, design: .monospaced, weight: .semibold))
             .foregroundStyle(color)
             .lineLimit(1)
+    }
+}
+
+private struct InstrumentReduceMotionKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var instrumentReduceMotion: Bool {
+        get { accessibilityReduceMotion || visualEffectLevel.disablesMotion || isWindowLiveResizing
+            || !isCachedPageActive || self[InstrumentReduceMotionKey.self] }
+        set { self[InstrumentReduceMotionKey.self] = newValue }
+    }
+}
+
+private struct WindowMotionScope: ViewModifier {
+    @State private var visible = false
+    @Environment(\.instrumentReduceMotion) var suppressed
+    func body(content: Content) -> some View {
+        content.environment(\.instrumentReduceMotion, !visible || suppressed)
+            .transaction { transaction in
+                if suppressed || !visible {
+                    transaction.animation = nil
+                    transaction.disablesAnimations = true
+                }
+            }
+            .background(WindowVisibilityProbe(visible: $visible))
+    }
+}
+
+private struct WindowVisibilityProbe: NSViewRepresentable {
+    @Binding var visible: Bool
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.didChange = { visible = $0 }
+        return probe
+    }
+    func updateNSView(_ view: Probe, context: Context) {}
+    final class Probe: NSView {
+        var didChange: ((Bool) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            if let window {
+                for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.willStartLiveResizeNotification,
+                             NSWindow.didEndLiveResizeNotification] {
+                    center.addObserver(self, selector: #selector(check), name: name, object: window)
+                }
+            }
+            check()
+        }
+        @objc private func check() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                didChange?(window?.occlusionState.contains(.visible) == true && window?.inLiveResize == false)
+            }
+        }
+    }
+}
+
+extension View {
+    func windowMotionScope() -> some View { modifier(WindowMotionScope()) }
+    func instrumentSurface(elevated: Bool = false, tint: Color? = nil, radius: CGFloat? = nil) -> some View {
+        background(InstrumentSurface(elevated: elevated, tint: tint, radius: radius))
+    }
+}
+
+private struct InstrumentSurface: View {
+    let elevated: Bool
+    let tint: Color?
+    let radius: CGFloat?
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.visualEffectLevel) private var level
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius ?? (elevated ? 16 : 12), style: .continuous)
+        let accent = tint ?? .clear
+        ZStack {
+            shape.fill(InstrumentDesign.Palette.canvasRaised)
+                .shadow(color: .black.opacity(elevated && level.usesShadows ? (scheme == .dark ? 0.14 : 0.055) : 0), radius: 7, y: 3)
+            if tint != nil && !opaque && !level.disablesMotion {
+                shape.fill(LinearGradient(colors: [accent.opacity(scheme == .dark ? 0.115 : 0.065), .clear],
+                                          startPoint: .topLeading, endPoint: .init(x: elevated ? 0.44 : 0.86, y: 0.85)))
+            }
+            shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.48 : 0.085), lineWidth: 0.8)
+        }.accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
+/// Keep range animation local to the thumb. No inherited animation on the
+/// chart domain, process table, or any of their accessibility elements.
+struct SampleRangeControl: View {
+    @Binding var selection: SampleRange
+    @Environment(\.instrumentReduceMotion) private var reduced
+    @Environment(\.isEnabled) private var enabled
+    @Namespace private var group
+    @FocusState private var focus: SampleRange?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(SampleRange.allCases) { range in
+                let selected = range == selection
+                Button { choose(range) } label: {
+                    Text(range.localizedTitle).font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1).minimumScaleFactor(0.74)
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .frame(maxWidth: .infinity, minHeight: 26).contentShape(Rectangle())
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(InstrumentDesign.Palette.canvasRaised)
+                                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.09), lineWidth: 0.7))
+                                    .matchedGeometryEffect(id: "range", in: group)
+                            }
+                        }
+                }
+                .buttonStyle(.plain).focusEffectDisabled().focused($focus, equals: range)
+                .overlay(alignment: .bottom) {
+                    if focus == range {
+                        Capsule().fill(Color.accentColor).frame(width: 14, height: 2).allowsHitTesting(false)
+                    }
+                }
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .onKeyPress(.leftArrow) { step(from: range, by: -1) }
+                .onKeyPress(.rightArrow) { step(from: range, by: 1) }
+            }
+        }
+        .padding(3).background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 11))
+        .fixedSize(horizontal: false, vertical: true).opacity(enabled ? 1 : 0.58)
+        .animation(reduced ? nil : .easeInOut(duration: 0.17), value: selection)
+        .accessibilityElement(children: .contain).accessibilityLabel(L10n.text("时间范围"))
+    }
+
+    private func choose(_ value: SampleRange) {
+        if selection != value { selection = value }
+    }
+
+    private func step(from current: SampleRange, by delta: Int) -> KeyPress.Result {
+        let values = SampleRange.allCases
+        guard let i = values.firstIndex(of: current), values.indices.contains(i + delta) else { return .ignored }
+        let next = values[i + delta]
+        choose(next)
+        focus = next
+        return .handled
+    }
+}
+
+struct SidebarItemStyle: ButtonStyle {
+    var selected = false
+    var indicator = true
+    @State private var hover = false
+    @Environment(\.instrumentReduceMotion) private var reduced
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(selected ? Color.blue : Color.primary)
+            .background(RoundedRectangle(cornerRadius: 7).fill((selected ? Color.blue : Color.primary)
+                .opacity(configuration.isPressed ? 0.18 : selected ? 0.12 : hover ? 0.055 : 0)))
+            .overlay(alignment: .leading) {
+                if selected && indicator { Capsule().fill(.blue).frame(width: 3, height: 18) }
+            }
+            .onHover { hover = $0 }
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: hover)
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: selected)
     }
 }

@@ -19,7 +19,7 @@ struct AboutPage: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 20) {
                 brandHeader
                 AboutUpdateSection(updates: updates)
                 VStack(spacing: 0) {
@@ -48,7 +48,7 @@ struct AboutPage: View {
                     RoundedRectangle(cornerRadius: 7)
                         .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 0.5)
                 }
-                .glassSurface(padding: 0)
+                .instrumentSurface()
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L10n.text("更多信息"))

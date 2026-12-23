@@ -401,6 +401,8 @@ struct DirectoryWorkspaceView: View {
     @State private var targetTraceStore: FileAccessTraceStore
     @State private var selectedTab: DirectoryWorkspaceTab = .top
     @State private var topSort: DirectoryTopSort = .write
+    @State private var ranking = DirectoryRanking()
+    @State private var rankingPending = false
     @State private var selectedDirectoryPath: String?
     @State private var compactDirectoryDetail: DirectoryDetailSelection?
     @AppStorage("directoryMonitorPath") private var persistedMonitorPath = ""
@@ -577,10 +579,25 @@ struct DirectoryWorkspaceView: View {
                 }
 
                 topControls
+                    .overlay(alignment: .trailing) {
+                        if rankingPending { ProgressView().controlSize(.small) }
+                    }
+                    .task(id: DirectoryRanking.Key(revision: volumeTraceStore.directoryRevision, sort: topSort, path: monitorPath)) {
+                        let directories = volumeTraceStore.directories
+                        let sort = topSort
+                        guard !directories.isEmpty else { ranking = DirectoryRanking(sort: sort); rankingPending = false; return }
+                        rankingPending = true
+                        let worker = Task.detached(priority: .userInitiated) { DirectoryRanking(sort: sort, input: directories) }
+                        let next = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                        guard !Task.isCancelled else { return }
+                        ranking = next
+                        rankingPending = false
+                    }
                 if needsDiagnosticStatusBand { diagnosticStatusBand }
                 DirectoryDirectoryTableView(
                     store: volumeTraceStore,
-                    sort: topSort,
+                    sort: ranking.sort,
+                    ranking: ranking,
                     scopePath: monitorPath,
                     selectedPath: selectedDirectoryPath,
                     usesCompactLayout: DirectoryWorkspaceLayout.usesCompactTable(
@@ -596,7 +613,7 @@ struct DirectoryWorkspaceView: View {
                         traceStore: volumeTraceStore,
                         monitorStore: store
                     )
-                    DirectoryAnalyticsView(store: volumeTraceStore, sort: topSort)
+                    DirectoryAnalyticsView(store: volumeTraceStore, sort: ranking.sort, rankedDirectories: ranking.rows)
                     DirectoryCoverageNoteView(coverage: volumeTraceStore.coverage)
                 }
             }
@@ -1713,14 +1730,18 @@ private struct DirectoryAnalyticsView: View {
         }
     }
 
-    private var rankedDirectories: [DirectoryRankedRow] {
-        sortedDirectories.prefix(DirectoryWorkspaceLayout.maximumRankedDirectories).enumerated().map {
-            DirectoryRankedRow(rank: $0.offset + 1, directory: $0.element)
-        }
-    }
+    let rankedDirectories: [DirectoryRankedRow]
+}
 
-    private var sortedDirectories: [VolumeAccessTraceDirectorySummary] {
-        store.directories.sorted { lhs, rhs in
+private struct DirectoryRanking: Sendable {
+    struct Key: Equatable { let revision: Int; let sort: DirectoryTopSort; let path: String }
+    let sort: DirectoryTopSort
+    let rows: [DirectoryRankedRow]
+    let maxRead, maxWrite: UInt64
+
+    init(sort: DirectoryTopSort = .write, input: [VolumeAccessTraceDirectorySummary] = []) {
+        self.sort = sort
+        let sorted = input.sorted { lhs, rhs in
             switch sort {
             case .write:
                 return (lhs.requestedWriteBytes, lhs.requestedReadBytes, lhs.path)
@@ -1733,12 +1754,18 @@ private struct DirectoryAnalyticsView: View {
                     > (rhs.eventCount, rhs.requestedWriteBytes, rhs.path)
             }
         }
+        rows = sorted.prefix(DirectoryWorkspaceLayout.maximumRankedDirectories).enumerated().map {
+            DirectoryRankedRow(rank: $0.offset + 1, directory: $0.element)
+        }
+        maxRead = max(rows.map(\.directory.requestedReadBytes).max() ?? 1, 1)
+        maxWrite = max(rows.map(\.directory.requestedWriteBytes).max() ?? 1, 1)
     }
 }
 
 private struct DirectoryDirectoryTableView: View {
     let store: VolumeAccessTraceStore
     let sort: DirectoryTopSort
+    let ranking: DirectoryRanking
     let scopePath: String
     let selectedPath: String?
     let usesCompactLayout: Bool
@@ -1788,35 +1815,9 @@ private struct DirectoryDirectoryTableView: View {
         }
     }
 
-    private var rankedDirectories: [DirectoryRankedRow] {
-        sortedDirectories.prefix(DirectoryWorkspaceLayout.maximumRankedDirectories).enumerated().map {
-            DirectoryRankedRow(rank: $0.offset + 1, directory: $0.element)
-        }
-    }
-
-    private var sortedDirectories: [VolumeAccessTraceDirectorySummary] {
-        store.directories.sorted { lhs, rhs in
-            switch sort {
-            case .write:
-                return (lhs.requestedWriteBytes, lhs.requestedReadBytes, lhs.path)
-                    > (rhs.requestedWriteBytes, rhs.requestedReadBytes, rhs.path)
-            case .read:
-                return (lhs.requestedReadBytes, lhs.requestedWriteBytes, lhs.path)
-                    > (rhs.requestedReadBytes, rhs.requestedWriteBytes, rhs.path)
-            case .events:
-                return (lhs.eventCount, lhs.requestedWriteBytes, lhs.path)
-                    > (rhs.eventCount, rhs.requestedWriteBytes, rhs.path)
-            }
-        }
-    }
-
-    private var maxReadBytes: UInt64 {
-        max(rankedDirectories.map(\.directory.requestedReadBytes).max() ?? 1, 1)
-    }
-
-    private var maxWriteBytes: UInt64 {
-        max(rankedDirectories.map(\.directory.requestedWriteBytes).max() ?? 1, 1)
-    }
+    private var rankedDirectories: [DirectoryRankedRow] { ranking.rows }
+    private var maxReadBytes: UInt64 { ranking.maxRead }
+    private var maxWriteBytes: UInt64 { ranking.maxWrite }
 
     private var dataPresentation: DirectoryTracePresentationState {
         .resolve(
@@ -2920,7 +2921,7 @@ private struct DirectoryGuardDirectoryNode: View {
     let directory: DirectoryGuardDirectoryActivity
     let isExpanded: Bool
     let onToggle: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -3596,7 +3597,7 @@ private struct DirectoryRateTimelineChart: View {
         .resourceRateAxis()
         .resourceTimeAxis()
         .chartPlotStyle { $0.background(Color.secondary.opacity(0.035)) }
-        .chartHoverSelection($hoverDate, location: $hoverLocation)
+        .chartHoverSelection($hoverDate, location: $hoverLocation, index: SampleTimeIndex(points.map(\.timestamp)))
         .frame(height: 210)
         .overlay {
             if points.count < 2 {

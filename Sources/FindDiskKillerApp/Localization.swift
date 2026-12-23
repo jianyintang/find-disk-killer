@@ -208,6 +208,12 @@ enum L10n {
         )
     }
 
+    static func coverage(_ fraction: Double) -> String {
+        if fraction > 0 && fraction < 0.01 { return "<" + percent(0.01) }
+        if fraction > 0.99 && fraction < 1 { return ">" + percent(0.99) }
+        return percent(fraction)
+    }
+
     static func percent(
         _ value: Double,
         fractionDigits: Int = 0,

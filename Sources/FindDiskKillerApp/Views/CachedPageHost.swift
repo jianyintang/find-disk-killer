@@ -75,20 +75,24 @@ final class PageHostCache<Key: Hashable> {
     func present(
         _ key: Key,
         in container: NSView,
-        placeholder: AnyView,
+        placeholder: @autoclosure () -> AnyView,
         environment: EnvironmentValues? = nil,
         content: @escaping @MainActor () -> AnyView
     ) {
         generation &+= 1
         let request = generation
-        if activeKey != key, let departing = activeKey {
+        let samePage = activeKey == key
+        if !samePage, let departing = activeKey {
+            let interval = UIResponsivenessTrace.signposter.beginInterval("NavigationDetach")
+            defer { UIResponsivenessTrace.signposter.endInterval("NavigationDetach", interval) }
             activities[departing]?.isActive = false
             hosts[departing]?.layoutSubtreeIfNeeded()
         }
         activeKey = key
         if let host = hosts[key] {
-            let interval = UIResponsivenessTrace.signposter.beginInterval("NavigationWarmCommit")
-            defer { UIResponsivenessTrace.signposter.endInterval("NavigationWarmCommit", interval) }
+            let name: StaticString = samePage ? "NavigationUpdate" : "NavigationWarmCommit"
+            let interval = UIResponsivenessTrace.signposter.beginInterval(name)
+            defer { UIResponsivenessTrace.signposter.endInterval(name, interval) }
             // Updating the root value preserves its identity, while forwarding
             // changed environment values (theme, language, accessibility, etc.).
             let activity = activities[key]!
@@ -102,8 +106,9 @@ final class PageHostCache<Key: Hashable> {
             return
         }
 
-        let placeholderView = placeholderHost ?? makeHost(placeholder)
-        placeholderView.rootView = placeholder
+        let fallback = placeholder()
+        let placeholderView = placeholderHost ?? makeHost(fallback)
+        placeholderHost?.rootView = fallback
         placeholderHost = placeholderView
         attach(placeholderView, to: container)
 

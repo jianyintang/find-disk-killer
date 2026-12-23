@@ -2,6 +2,35 @@ import AppKit
 import FindDiskKillerCore
 import SwiftUI
 
+struct DiskTopology {
+    let sorted: [DiskActivity]
+    private let devices: [String: DiskActivity]
+    private let names: [String: [String]]
+
+    init(disks: [DiskActivity], volumes: [VolumeInfo]) {
+        var first: [String: Int] = [:]
+        var names: [String: [String]] = [:]
+        for (index, volume) in volumes.enumerated() {
+            for id in Set(volume.physicalDiskBSDNames) {
+                if first[id] == nil { first[id] = index }
+                names[id, default: []].append(volume.name)
+            }
+        }
+        self.names = names
+        devices = Dictionary(disks.filter(\.isPhysical).map { ($0.bsdName, $0) }, uniquingKeysWith: { first, _ in first })
+        sorted = disks.sorted { lhs, rhs in
+            let a = first[lhs.bsdName] ?? Int.max, b = first[rhs.bsdName] ?? Int.max
+            if a != b { return a < b }
+            if lhs.isPhysical != rhs.isPhysical { return lhs.isPhysical }
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            return order == .orderedSame ? lhs.bsdName < rhs.bsdName : order == .orderedAscending
+        }
+    }
+    func physicalDisks(for volume: VolumeInfo) -> [DiskActivity] { volume.physicalDiskBSDNames.compactMap { devices[$0] } }
+    func sharesPhysicalDevice(_ volume: VolumeInfo) -> Bool { volume.physicalDiskBSDNames.contains { (names[$0]?.count ?? 0) > 1 } }
+    func volumeNames(for disk: DiskActivity) -> [String] { names[disk.bsdName] ?? [] }
+}
+
 struct DisksView: View {
     let store: MonitorStore
     @State private var showHardwareDetails = true
@@ -53,7 +82,8 @@ struct DisksView: View {
     }
 
     private var activityContent: some View {
-        ScrollView {
+        let topology = topology
+        return ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 HStack(spacing: 16) {
                     MetricValue(
@@ -85,12 +115,14 @@ struct DisksView: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     SectionHeading("物理设备总吞吐", subtitle: "虚拟磁盘不计入总量")
-                    MonitorChart(
-                        points: chartPoints,
-                        height: 220,
-                        warningThreshold: MonitorStore.elevatedDeviceWriteRate,
-                        windowDuration: store.selectedRange.seconds
-                    )
+                    LiveDiskWindow(points: store.points, key: .init(sample: store.sampleRevision, range: store.selectedRange)) { window in
+                        if let window {
+                            MonitorChart(window: window, height: 220, warningThreshold: MonitorStore.elevatedDeviceWriteRate).equatable()
+                        } else {
+                            RoundedRectangle(cornerRadius: 8).fill(.secondary.opacity(0.08)).frame(height: 220)
+                                .accessibilityHidden(true)
+                        }
+                    }
                 }
                 .glassSurface(padding: 16)
 
@@ -99,8 +131,8 @@ struct DisksView: View {
                     ForEach(store.volumes) { volume in
                         VolumeRow(
                             volume: volume,
-                            disks: physicalDisks(for: volume),
-                            sharesDevice: sharesPhysicalDevice(volume),
+                            disks: topology.physicalDisks(for: volume),
+                            sharesDevice: topology.sharesPhysicalDevice(volume),
                             traceIsRunning: diskTrace.active != nil,
                             traceCurrentTarget: diskTrace.active?.launch?.volume?.id == volume.id,
                             activeTraceName: diskTrace.active?.name,
@@ -118,7 +150,7 @@ struct DisksView: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     SectionHeading("追踪物理磁盘", subtitle: "分析此设备上的所有已映射卷")
-                    ForEach(sortedDisks.filter(\.isPhysical)) { disk in
+                    ForEach(topology.sorted.filter(\.isPhysical)) { disk in
                         HStack {
                             Label(disk.name, systemImage: "internaldrive")
                             Text(disk.bsdName).font(.caption).foregroundStyle(.secondary)
@@ -135,8 +167,8 @@ struct DisksView: View {
 
                 DisclosureGroup(isExpanded: $showHardwareDetails) {
                     VStack(spacing: 0) {
-                        ForEach(sortedDisks) { disk in
-                            DiskRow(disk: disk, volumeNames: volumeNames(for: disk))
+                        ForEach(topology.sorted) { disk in
+                            DiskRow(disk: disk, volumeNames: topology.volumeNames(for: disk))
                             Divider()
                         }
                     }
@@ -235,7 +267,7 @@ struct DisksView: View {
                                 } label: {
                                     DiskHealthDeviceRow(
                                         disk: disk,
-                                        volumeNames: volumeNames(for: disk),
+                                        volumeNames: topology.volumeNames(for: disk),
                                         state: store.diskHealth.state(for: disk.bsdName),
                                         isSelected: selectedHealthDisk == disk.bsdName
                                     )
@@ -256,7 +288,7 @@ struct DisksView: View {
                     DiskHealthDetail(
                         diskName: disk.name,
                         bsdName: disk.bsdName,
-                        volumeNames: volumeNames(for: disk),
+                        volumeNames: topology.volumeNames(for: disk),
                         state: store.diskHealth.state(for: selectedHealthDisk)
                     )
                     .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
@@ -282,7 +314,7 @@ struct DisksView: View {
     }
 
     private var physicalHealthDisks: [DiskActivity] {
-        sortedDisks.filter(\.isPhysical)
+        topology.sorted.filter(\.isPhysical)
     }
 
     private var healthDeviceNames: [String] {
@@ -312,48 +344,7 @@ struct DisksView: View {
         }
     }
 
-    private func physicalDisks(for volume: VolumeInfo) -> [DiskActivity] {
-        store.disks.filter {
-            $0.isPhysical && volume.physicalDiskBSDNames.contains($0.bsdName)
-        }
-    }
-
-    private var chartPoints: [ThroughputPoint] {
-        guard let end = store.points.last?.timestamp else { return [] }
-        let cutoff = end.addingTimeInterval(-store.selectedRange.seconds)
-        let visible = store.points.filter { $0.timestamp >= cutoff }
-        return downsampledChartPoints(visible, segment: { $0.segment }) {
-            [$0.readBytesPerSecond, $0.writeBytesPerSecond]
-        }
-    }
-
-    private func sharesPhysicalDevice(_ volume: VolumeInfo) -> Bool {
-        store.volumes.contains { other in
-            other.id != volume.id
-                && !Set(other.physicalDiskBSDNames)
-                    .isDisjoint(with: volume.physicalDiskBSDNames)
-        }
-    }
-
-    private func volumeNames(for disk: DiskActivity) -> [String] {
-        store.volumes
-            .filter { $0.physicalDiskBSDNames.contains(disk.bsdName) }
-            .map(\.name)
-    }
-
-    private var sortedDisks: [DiskActivity] {
-        store.disks.sorted { lhs, rhs in
-            let lhsIndex = store.volumes.firstIndex {
-                $0.physicalDiskBSDNames.contains(lhs.bsdName)
-            } ?? Int.max
-            let rhsIndex = store.volumes.firstIndex {
-                $0.physicalDiskBSDNames.contains(rhs.bsdName)
-            } ?? Int.max
-            if lhsIndex != rhsIndex { return lhsIndex < rhsIndex }
-            if lhs.isPhysical != rhs.isPhysical { return lhs.isPhysical }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
-    }
+    private var topology: DiskTopology { DiskTopology(disks: store.disks, volumes: store.volumes) }
 
     private var allProcessSessions: [ProcessSession] {
         store.processes.flatMap(\.sessions)

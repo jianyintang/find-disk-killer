@@ -109,3 +109,34 @@ struct HistoryChartViewport: Equatable {
         min(max(position, minimumScrollPosition), maximumScrollPosition)
     }
 }
+
+/// The SQL report normally arrives in increasing order. Preserve the earliest
+/// equally close point and fall back safely for unsorted imported series.
+struct SampleTimeIndex {
+    let times: [Date]
+    let ordered: Bool
+
+    init(_ times: [Date]) {
+        self.times = times
+        ordered = zip(times, times.dropFirst()).allSatisfy { $0 < $1 }
+    }
+
+    func nearest(_ date: Date) -> Int? {
+        guard !times.isEmpty else { return nil }
+        guard ordered else {
+            return times.indices.min {
+                abs(times[$0].timeIntervalSince(date)) < abs(times[$1].timeIntervalSince(date))
+            }
+        }
+        var low = 0, high = times.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if times[mid] < date { low = mid + 1 } else { high = mid }
+        }
+        if low == 0 { return 0 }
+        if low == times.count || date.timeIntervalSince(times[low - 1]) <= times[low].timeIntervalSince(date) {
+            return low - 1
+        }
+        return low
+    }
+}

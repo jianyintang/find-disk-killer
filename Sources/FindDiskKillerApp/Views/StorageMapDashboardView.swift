@@ -4,6 +4,9 @@ import SwiftUI
 
 struct StorageMapDashboardView: View {
     @Binding var scope: StorageMapScope
+    @State private var cleanupOnly = false
+    @State private var focusedSource: StorageSourceID?
+    @State private var revealRequest = 0
 
     let items: [StorageMapDashboardItem]
     let volumes: [StorageVolumeSnapshot]
@@ -46,10 +49,10 @@ struct StorageMapDashboardView: View {
         GeometryReader { proxy in
             let contentWidth = max(0, proxy.size.width - 40)
             ScrollView {
-                dashboardContent(data: data, availableWidth: contentWidth)
-                    .padding(20)
+                dashboardContent(data: data, availableWidth: contentWidth).padding(20)
             }
-            .scrollIndicators(.visible)
+            .scrollIndicators(.automatic)
+            .onChange(of: scope) { _, next in if next != .all { focusedSource = nil } }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
@@ -60,7 +63,8 @@ struct StorageMapDashboardView: View {
         data: StorageMapDashboardData,
         availableWidth: CGFloat
     ) -> some View {
-        LazyVStack(alignment: .leading, spacing: 20) {
+        let filtered = data.sources.filter { scope.includes($0.family) && (!cleanupOnly || $0.safeCleanupBytes > 0) }
+        return VStack(alignment: .leading, spacing: 14) {
             StorageMapDashboardHeader(
                 analyzedBytes: analyzedBytes,
                 entryCount: entryCount,
@@ -89,7 +93,7 @@ struct StorageMapDashboardView: View {
                     Label(L10n.text("部分位置无法读取，容量可能偏低"), systemImage: "exclamationmark.shield")
                         .foregroundStyle(.orange)
                 }
-                if conflictBytes > 0 {
+                if conflictBytes > 0 && !isPresentingLiveResults {
                     Label(L10n.format("%@ 共享占用无法唯一归属，已在总量中计入一次。", AgentStorageSizeFormatter.string(conflictBytes)),
                           systemImage: "square.on.square")
                         .foregroundStyle(.secondary)
@@ -98,32 +102,37 @@ struct StorageMapDashboardView: View {
             .font(.caption)
             .fixedSize(horizontal: false, vertical: true)
 
-            if availableWidth >= StorageMapWideHero.minimumWidth {
-                StorageMapWideHero(
-                    scope: $scope,
-                    sources: data.sources,
-                    volumes: volumes,
-                    sourceTitles: data.sourceTitles,
-                    openSource: openSource
-                )
-            } else {
-                VStack(alignment: .leading, spacing: 20) {
-                    StorageSourceMapSection(
-                        scope: $scope,
-                        sources: data.sources,
-                        openSource: openSource
-                    )
-
-                    StorageVolumeGrid(
-                        volumes: volumes,
-                        sourceTitles: data.sourceTitles
-                    )
-                }
+            let wide = availableWidth >= 744
+            let volumeWidth = min(360, max(266, availableWidth * 0.33))
+            let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 20))
+                              : AnyLayout(VStackLayout(spacing: 16))
+            layout {
+                StorageComposition(sources: data.sources, totalBytes: analyzedBytes, focused: focusedSource,
+                                   width: availableWidth - 40 - (wide ? volumeWidth + 41 : 0)) { id in
+                    scope = .all
+                    cleanupOnly = false
+                    focusedSource = id
+                    revealRequest &+= 1
+                }.frame(maxWidth: .infinity)
+                Divider()
+                StorageVolumeSummary(volumes: volumes, titles: data.sourceTitles)
+                    .frame(width: wide ? volumeWidth : nil)
             }
-
+            .padding(.horizontal, 20).padding(.vertical, 17)
+            .instrumentSurface(elevated: true, tint: InstrumentDesign.ColorRole.diskRead)
+            HStack(spacing: 14) {
+                StorageSourceScopeControl(scope: $scope)
+                Spacer(minLength: 0)
+                Toggle(L10n.text("有可清理项"), isOn: Binding(get: { cleanupOnly }, set: {
+                    cleanupOnly = $0
+                    focusedSource = nil
+                })).toggleStyle(.checkbox).fixedSize()
+            }
             StorageSourceTable(
                 availableWidth: availableWidth,
-                sources: data.sources,
+                sources: filtered,
+                focused: focusedSource,
+                revealRequest: revealRequest,
                 openAvailability: openAvailability,
                 unavailableMessage: unavailableMessage,
                 canReanalyze: canReanalyze,
@@ -134,119 +143,204 @@ struct StorageMapDashboardView: View {
     }
 }
 
-private struct StorageMapWideHero: View {
-    static let minimumWidth: CGFloat = Metrics.sourceColumnMinimumWidth
-        + Metrics.columnSpacing + Metrics.volumeColumnMinimumWidth
+/// Only compare source shares to the total measured for the same scan.
+/// Partial source updates may arrive before the new aggregate.
+struct StorageCompositionScale {
+    let total: UInt64
+    let unattributed: UInt64
 
-    private enum Metrics {
-        static let sourceColumnMinimumWidth: CGFloat = 440
-        static let sourceColumnComfortableWidth: CGFloat = 520
-        static let volumeColumnMinimumWidth: CGFloat = 288
-        static let volumeColumnPreferredWidth: CGFloat = 320
-        static let columnSpacing: CGFloat = 16
-    }
-
-    @Binding var scope: StorageMapScope
-
-    let sources: [StorageMapDashboardSource]
-    let volumes: [StorageVolumeSnapshot]
-    let sourceTitles: [StorageSourceID: String]
-    let openSource: (StorageSourceID) -> String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            StorageSourceScopeControl(scope: $scope)
-
-            StorageMapWideColumnLayout(
-                sourceColumnMinimumWidth: Metrics.sourceColumnMinimumWidth,
-                sourceColumnComfortableWidth: Metrics.sourceColumnComfortableWidth,
-                volumeColumnMinimumWidth: Metrics.volumeColumnMinimumWidth,
-                volumeColumnPreferredWidth: Metrics.volumeColumnPreferredWidth,
-                columnSpacing: Metrics.columnSpacing
-            ) {
-                StorageSourceCountHeader(sourceCount: sources.count)
-                    .frame(height: 20)
-
-                StorageVolumeSectionHeader(volumeCount: volumes.count)
-                    .frame(height: 20)
-            }
-            .frame(height: 20)
-
-            StorageMapWideColumnLayout(
-                sourceColumnMinimumWidth: Metrics.sourceColumnMinimumWidth,
-                sourceColumnComfortableWidth: Metrics.sourceColumnComfortableWidth,
-                volumeColumnMinimumWidth: Metrics.volumeColumnMinimumWidth,
-                volumeColumnPreferredWidth: Metrics.volumeColumnPreferredWidth,
-                columnSpacing: Metrics.columnSpacing
-            ) {
-                StorageSourceMapContent(
-                    sources: sources,
-                    openSource: openSource,
-                    contentHeight: 422
-                )
-                .clipped()
-
-                StorageVolumePane(
-                    volumes: volumes,
-                    sourceTitles: sourceTitles
-                )
-            }
-            .frame(height: 422)
+    init?(total: UInt64?, sourceBytes: some Sequence<UInt64>) {
+        guard let total, total > 0 else { return nil }
+        var remaining = total
+        for bytes in sourceBytes {
+            guard bytes <= remaining else { return nil }
+            remaining -= bytes
         }
-        .frame(maxWidth: .infinity, minHeight: 498, maxHeight: 498, alignment: .topLeading)
+        self.total = total
+        unattributed = remaining
     }
 }
 
-private struct StorageMapWideColumnLayout: Layout {
-    let sourceColumnMinimumWidth: CGFloat
-    let sourceColumnComfortableWidth: CGFloat
-    let volumeColumnMinimumWidth: CGFloat
-    let volumeColumnPreferredWidth: CGFloat
-    let columnSpacing: CGFloat
+/// Work in turns from twelve o'clock. The visual gaps do not change the hit
+/// intervals or the byte totals. A trailing shared allocation has no action.
+struct StorageRingSlice: Identifiable {
+    let id: StorageSourceID
+    let start, end: Double
 
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) -> CGSize {
-        let minimumWidth = sourceColumnMinimumWidth
-            + columnSpacing
-            + volumeColumnMinimumWidth
-        return CGSize(
-            width: max(minimumWidth, proposal.width ?? minimumWidth),
-            height: proposal.height ?? 390
-        )
+    static func make(_ values: [(StorageSourceID, UInt64)], total: UInt64) -> [Self] {
+        guard total > 0 else { return [] }
+        var cursor: UInt64 = 0
+        var result: [Self] = []
+        for (id, value) in values where value > 0 {
+            guard value <= total - cursor else { return [] }
+            let lower = Double(cursor) / Double(total)
+            cursor += value
+            result.append(Self(id: id, start: lower, end: Double(cursor) / Double(total)))
+        }
+        return result
     }
 
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) {
-        guard let sourceMap = subviews.first else { return }
+    static func hit(_ point: CGPoint, diameter: CGFloat, thickness: CGFloat, in slices: [Self]) -> StorageSourceID? {
+        let x = point.x - diameter / 2, y = point.y - diameter / 2
+        let distance = hypot(x, y)
+        guard distance <= diameter / 2, distance >= diameter / 2 - thickness else { return nil }
+        let turn = atan2(x, -y) / (2 * .pi)
+        let angle = turn < 0 ? 1 + turn : turn
+        return slices.first { $0.start <= angle && angle < $0.end }?.id
+    }
+}
 
-        let volumeColumnWidth = min(
-            volumeColumnPreferredWidth,
-            max(
-                volumeColumnMinimumWidth,
-                bounds.width - columnSpacing - sourceColumnComfortableWidth
-            )
-        )
-        let sourceWidth = max(0, bounds.width - columnSpacing - volumeColumnWidth)
-        sourceMap.place(
-            at: bounds.origin,
-            anchor: .topLeading,
-            proposal: ProposedViewSize(width: sourceWidth, height: bounds.height)
-        )
+private struct StorageComposition: View {
+    let sources: [StorageMapDashboardSource]
+    let totalBytes: UInt64?
+    let focused: StorageSourceID?
+    let width: CGFloat
+    let reveal: (StorageSourceID) -> Void
+    @State private var hovered: StorageSourceID?
+    @Environment(\.instrumentReduceMotion) private var reduced
 
-        guard subviews.count > 1 else { return }
-        let volumeX = bounds.minX + sourceWidth + columnSpacing
-        subviews[1].place(
-            at: CGPoint(x: volumeX, y: bounds.minY),
-            anchor: .topLeading,
-            proposal: ProposedViewSize(width: volumeColumnWidth, height: bounds.height)
-        )
+    var body: some View {
+        let values = sources.filter { $0.bytes > 0 }
+        let scale = StorageCompositionScale(total: totalBytes, sourceBytes: values.lazy.map(\.bytes))
+        let remainder = scale?.unattributed ?? 0
+        let diameter: CGFloat = width >= 535 ? 130 : 110
+        let spacing: CGFloat = width >= 535 ? 22 : 14
+        let legendWidth = max(0, width - diameter - spacing - 16)
+        let columns = legendWidth >= 356 ? 2 : 1
+        let active = hovered ?? focused
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n.text("来源占用构成")).font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            HStack(spacing: spacing) {
+                ring(values, scale: scale, active: active, diameter: diameter)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 3) {
+                    ForEach(values) { source in
+                        Button { reveal(source.id) } label: {
+                            legend(source.title, bytes: source.bytes, color: storageDashboardSourceColor(source.id))
+                        }.buttonStyle(SidebarItemStyle(selected: source.id == active, indicator: false))
+                            .onHover { inside in
+                                if inside { hovered = source.id }
+                                else if hovered == source.id { hovered = nil }
+                            }
+                            .accessibilityAddTraits(source.id == focused ? .isSelected : [])
+                            .help(L10n.format("定位 %@ · %@", source.title, AgentStorageSizeFormatter.string(source.bytes)))
+                    }
+                    if remainder > 0 {
+                        legend(L10n.text("未归属"), bytes: remainder, color: .secondary.opacity(0.5))
+                            .accessibilityElement(children: .combine)
+                    }
+                    if values.isEmpty && remainder == 0 {
+                        Text(L10n.text("暂无容量数据")).foregroundStyle(.secondary)
+                    }
+                }.frame(width: legendWidth)
+            }
+        }.frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func legend(_ title: String, bytes: UInt64, color: Color) -> some View {
+        HStack(spacing: 7) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(title).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            Text(AgentStorageSizeFormatter.string(bytes)).fontWeight(.medium).monospacedDigit().fixedSize()
+        }.font(.system(size: 12)).padding(.horizontal, 7).frame(maxWidth: .infinity).frame(height: 29).contentShape(Rectangle())
+    }
+
+    private func ring(_ values: [StorageMapDashboardSource], scale: StorageCompositionScale?,
+                      active: StorageSourceID?, diameter: CGFloat) -> some View {
+        let slices = StorageRingSlice.make(values.map { ($0.id, $0.bytes) }, total: scale?.total ?? 0)
+        let thickness: CGFloat = diameter * 0.124
+        let inset = thickness / 2 + 2
+        return ZStack {
+            Circle().stroke(Color.secondary.opacity(0.15), lineWidth: thickness).padding(inset)
+            ForEach(slices) { slice in
+                let gap = min((slice.end - slice.start) * 0.06, 0.0025)
+                Circle().trim(from: slice.start + gap, to: slice.end - gap)
+                    .stroke(storageDashboardSourceColor(slice.id), lineWidth: thickness + (active == slice.id ? 4 : 0))
+                    .padding(inset).rotationEffect(.degrees(-90))
+                    .opacity(active == nil || active == slice.id ? 1 : 0.55)
+                    .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: active)
+            }
+            VStack(spacing: 2) {
+                if let source = values.first(where: { $0.id == active }), let scale {
+                    Text(L10n.coverage(Double(source.bytes) / Double(scale.total))).font(.title3.weight(.semibold))
+                    Text(source.title).font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(L10n.number(values.count)).font(.system(size: 25, weight: .semibold, design: .rounded))
+                    Text(L10n.text("来源")).font(.caption).foregroundStyle(.secondary)
+                }
+            }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.8).frame(width: diameter * 0.65)
+        }.frame(width: diameter, height: diameter).contentShape(Circle())
+            .onContinuousHover { phase in
+                var source: StorageSourceID?
+                if case let .active(point) = phase {
+                    source = StorageRingSlice.hit(point, diameter: diameter, thickness: thickness + 3, in: slices)
+                }
+                if hovered != source { hovered = source }
+            }
+            .onTapGesture { point in
+                if let id = StorageRingSlice.hit(point, diameter: diameter, thickness: thickness + 3, in: slices) { reveal(id) }
+            }.accessibilityHidden(true)
+    }
+}
+
+private struct StorageVolumeSummary: View {
+    let volumes: [StorageVolumeSnapshot]
+    let titles: [StorageSourceID: String]
+    @State private var selected: StorageVolumeSnapshot.ID?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n.text("磁盘卷")).font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            if volumes.isEmpty { Text(L10n.text("暂无容量数据")).foregroundStyle(.secondary) }
+            else if volumes.count > 3 {
+                ScrollView { rows }.frame(height: 186)
+            } else { rows }
+        }.frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private var rows: some View {
+        VStack(spacing: 6) {
+            ForEach(volumes) { volume in
+                Button { selected = volume.id } label: {
+                    row(volume)
+                }.buttonStyle(SidebarItemStyle()).help(volume.mountPath)
+                    .popover(isPresented: Binding(get: { selected == volume.id }, set: { if !$0 { selected = nil } })) {
+                        StorageDashboardVolumeCard(volume: volume, sourceTitles: titles, isExpanded: true)
+                            .frame(width: 360).padding(12)
+                    }
+            }
+        }
+    }
+
+    private func row(_ volume: StorageVolumeSnapshot) -> some View {
+        let system = volume.mountPath == "/"
+        let tint = system ? InstrumentDesign.ColorRole.diskRead : InstrumentDesign.ColorRole.diskWrite
+        let fraction = volume.totalCapacity > 0 ? Double(volume.usedBytes) / Double(volume.totalCapacity) : nil
+        return HStack(spacing: 11) {
+            Image(systemName: system ? "internaldrive.fill" : "externaldrive.fill")
+                .font(.system(size: 17)).foregroundStyle(tint).frame(width: 36, height: 36)
+                .background(tint.opacity(0.095), in: RoundedRectangle(cornerRadius: 10)).accessibilityHidden(true)
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(volume.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if let fraction { Text(L10n.percent(fraction)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary) }
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                if let fraction {
+                    GeometryReader { proxy in
+                        Capsule().fill(tint.opacity(0.11)).overlay(alignment: .leading) {
+                            Capsule().fill(tint.gradient).frame(width: proxy.size.width * fraction)
+                        }
+                    }.frame(height: 5).accessibilityHidden(true)
+                    HStack(spacing: 3) {
+                        Text(L10n.format("当前已用 %@", AgentStorageSizeFormatter.string(volume.usedBytes)))
+                        Text(verbatim: "/")
+                        Text(AgentStorageSizeFormatter.string(volume.totalCapacity))
+                    }.font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.78)
+                        .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                } else { Text(L10n.text("缺口")).font(.caption).foregroundStyle(.secondary) }
+            }
+        }.padding(.horizontal, 4).frame(height: 60).contentShape(Rectangle())
     }
 }
 
@@ -443,11 +537,11 @@ private struct StorageMapDashboardHeader: View {
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(L10n.text("空间地图"))
-                .font(.title2.weight(.semibold))
+                .font(.system(size: 24, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 .lineLimit(1)
             HStack(spacing: 6) {
                 Circle()
-                    .fill(Color.secondary.opacity(0.5))
+                    .fill(analysisActivity == nil ? Color.secondary.opacity(0.6) : InstrumentDesign.ColorRole.diskWrite)
                     .frame(width: 7, height: 7)
                     .accessibilityHidden(true)
                 Text(detailText)
@@ -597,11 +691,10 @@ private struct StorageMapHeaderActionButtonBody<Label: View>: View {
 
     @State private var isHovering = false
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
         label
-            .modifier(StorageMapTextShimmer(isActive: kind == .analyzing))
             .frame(width: 166, height: 52)
             .foregroundStyle(foregroundColor)
             .background(backgroundColor, in: buttonShape)
@@ -612,12 +705,6 @@ private struct StorageMapHeaderActionButtonBody<Label: View>: View {
             }
             .overlay {
                 buttonShape.strokeBorder(borderColor, lineWidth: isHovering ? 1 : 0.75)
-            }
-            .overlay {
-                if kind == .analyzing, !reduceMotion {
-                    StorageMapLightSweep(strength: colorScheme == .dark ? 0.1 : 0.055)
-                        .clipShape(buttonShape)
-                }
             }
             .contentShape(buttonShape)
             .opacity(isEnabled ? 1 : 0.46)
@@ -675,7 +762,7 @@ private struct StorageMapHeaderMetric: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            StorageMapNumberText(value, size: 17, weight: .medium, rounded: true)
+            StorageMapNumberText(value, size: 20, weight: .semibold, rounded: true)
             Text(label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -684,55 +771,6 @@ private struct StorageMapHeaderMetric: View {
         .frame(width: width, alignment: .leading)
         .help(label)
         .accessibilityElement(children: .combine)
-    }
-}
-
-private struct StorageSourceMapSection: View {
-    @Binding var scope: StorageMapScope
-
-    let sources: [StorageMapDashboardSource]
-    let openSource: (StorageSourceID) -> String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            StorageSourceMapHeader(
-                scope: $scope,
-                sourceCount: sources.count
-            )
-            StorageSourceMapContent(
-                sources: sources,
-                openSource: openSource
-            )
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-}
-
-private struct StorageSourceMapHeader: View {
-    @Binding var scope: StorageMapScope
-
-    let sourceCount: Int
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sourceCountLabel
-            scopeTabs
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var scopeTabs: some View {
-        StorageSourceScopeControl(scope: $scope)
-    }
-
-    private var sourceCountLabel: some View {
-        Text(sourceCount > 5
-            ? L10n.format("展示前 5 个来源 · 共 %d 个", sourceCount)
-            : L10n.format("%d 个来源", sourceCount))
-            .help(L10n.text("卡片面积兼顾文字可读性；占比以标注的百分比为准。"))
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-            .fixedSize()
     }
 }
 
@@ -763,564 +801,6 @@ private struct StorageSourceScopeControl: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
                 .tag(item)
-        }
-    }
-}
-
-private struct StorageSourceCountHeader: View {
-    let sourceCount: Int
-
-    var body: some View {
-        Text(sourceCount > 5
-            ? L10n.format("展示前 5 个来源 · 共 %d 个", sourceCount)
-            : L10n.format("%d 个来源", sourceCount))
-            .help(L10n.text("卡片面积兼顾文字可读性；占比以标注的百分比为准。"))
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-            .fixedSize()
-    }
-}
-
-private struct StorageSourceMapContent: View {
-    let sources: [StorageMapDashboardSource]
-    let openSource: (StorageSourceID) -> String?
-    var contentHeight: CGFloat = 390
-
-    private var visibleSources: [StorageMapDashboardSource] {
-        Array(sources.prefix(5))
-    }
-
-    private var totalBytes: UInt64 {
-        sources.reduce(0) { partial, source in
-            let sum = partial.addingReportingOverflow(source.bytes)
-            return sum.overflow ? .max : sum.partialValue
-        }
-    }
-
-    var body: some View {
-        Group {
-            if visibleSources.isEmpty {
-                ContentUnavailableView {
-                    Label(
-                        L10n.text("此分类暂无来源"),
-                        systemImage: "line.3.horizontal.decrease.circle"
-                    )
-                } description: {
-                    Text(L10n.text("切换到其他来源分类查看已发现的应用与工具。"))
-                }
-            } else {
-                StorageSourceMapLayout(spacing: 8) {
-                    ForEach(Array(visibleSources.enumerated()), id: \.element.id) { index, source in
-                        StorageSourceMapCard(
-                            source: source,
-                            totalBytes: totalBytes,
-                            emphasized: index < 2,
-                            openSource: openSource
-                        )
-                        .layoutValue(
-                            key: StorageSourceMapWeightKey.self,
-                            value: Double(max(1, source.bytes))
-                        )
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: contentHeight, maxHeight: contentHeight)
-    }
-}
-
-private struct StorageSourceMapCard: View {
-    let source: StorageMapDashboardSource
-    let totalBytes: UInt64
-    let emphasized: Bool
-    let openSource: (StorageSourceID) -> String?
-
-    @State private var isHovering = false
-    @State private var isOpening = false
-    @State private var accessFeedback: String?
-    @State private var openTask: Task<Void, Never>?
-    @State private var feedbackTask: Task<Void, Never>?
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Button(action: requestOpen) {
-            VStack(alignment: .leading, spacing: emphasized ? 15 : 10) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(source.family.color)
-                        .frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-                    Text(source.title)
-                        .font(emphasized ? .body.weight(.medium) : .callout.weight(.medium))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 8)
-                    if isOpening {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .allowsHitTesting(false)
-                    }
-                }
-
-                if let accessFeedback {
-                    Label(accessFeedback, systemImage: "exclamationmark.circle.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.orange)
-                        .lineLimit(2)
-                } else {
-                    StorageMapNumberText(
-                        AgentStorageSizeFormatter.string(source.bytes),
-                        size: emphasized ? 34 : 25,
-                        weight: .light
-                    )
-
-                    Text(shareText)
-                        .font(emphasized ? .title3 : .callout)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 4)
-
-                GeometryReader { proxy in
-                    HStack(alignment: .bottom, spacing: 10) {
-                        footerLabel
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if proxy.size.width >= 180 {
-                            StorageSourceBrandIcon(
-                                sourceID: source.id,
-                                fallbackSymbol: source.item.symbol
-                            )
-                            .scaleEffect(emphasized ? 1.2 : 1)
-                            .opacity(0.72)
-                            .accessibilityHidden(true)
-                        }
-                    }
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottomLeading)
-                }
-                // Preserve the icon's original footprint when a narrow card prioritizes its status.
-                .frame(height: 40, alignment: .bottomLeading)
-            }
-            .padding(emphasized ? 18 : 14)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background {
-                RoundedRectangle(cornerRadius: InstrumentDesign.Radius.panel)
-                    .fill(areaFill)
-                    .allowsHitTesting(false)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .overlay {
-            RoundedRectangle(cornerRadius: InstrumentDesign.Radius.panel)
-                .strokeBorder(
-                    isHovering
-                        ? Color.primary.opacity(0.3)
-                        : Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.11),
-                    lineWidth: isHovering ? 1.1 : 0.7
-                )
-                .allowsHitTesting(false)
-        }
-        .onHover { isHovering = $0 }
-        .animation(.easeOut(duration: 0.16), value: isHovering)
-        .onDisappear {
-            openTask?.cancel()
-            feedbackTask?.cancel()
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint(L10n.text("查看专属分析"))
-    }
-
-    @ViewBuilder
-    private var footerLabel: some View {
-        if source.item.activity.state == .active {
-            Text(source.item.activity.phaseTitle)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .modifier(StorageMapTextShimmer(isActive: true))
-                .help(source.item.activity.workDetail)
-        } else if source.safeCleanupBytes > 0 {
-            Label(
-                AgentStorageSizeFormatter.string(source.safeCleanupBytes),
-                systemImage: "checkmark.shield.fill"
-            )
-            .font(.caption.weight(.medium))
-            .foregroundStyle(InstrumentDesign.ColorRole.cleanup)
-        } else {
-            Text(source.item.activity.phaseTitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var shareText: String {
-        guard totalBytes > 0 else { return L10n.percent(0) }
-        return L10n.percent(Double(source.bytes) / Double(totalBytes))
-    }
-
-    private var areaFill: Color {
-        let baseOpacity: Double
-        if colorScheme == .dark {
-            baseOpacity = emphasized ? 0.12 : 0.095
-            return Color.white.opacity(baseOpacity + (isHovering ? 0.025 : 0))
-        }
-        baseOpacity = emphasized ? 0.075 : 0.055
-        return Color.black.opacity(baseOpacity + (isHovering ? 0.018 : 0))
-    }
-
-    private func requestOpen() {
-        guard !isOpening else { return }
-        isOpening = true
-        accessFeedback = nil
-        openTask?.cancel()
-        openTask = Task { @MainActor in
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            let feedback = openSource(source.id)
-            isOpening = false
-            if let feedback { presentFeedback(feedback) }
-        }
-    }
-
-    private func presentFeedback(_ message: String) {
-        accessFeedback = message
-        feedbackTask?.cancel()
-        feedbackTask = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .seconds(3))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            accessFeedback = nil
-        }
-    }
-}
-
-private struct StorageSourceMapWeightKey: LayoutValueKey {
-    static let defaultValue: Double = 1
-}
-
-private struct StorageSourceMapLayout: Layout {
-    let spacing: CGFloat
-
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) -> CGSize {
-        CGSize(width: proposal.width ?? 620, height: proposal.height ?? 390)
-    }
-
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) {
-        let weights = subviews.map { max(1, $0[StorageSourceMapWeightKey.self]) }
-        let frames = frames(in: bounds, weights: weights)
-        for (index, subview) in subviews.enumerated() where index < frames.count {
-            subview.place(
-                at: frames[index].origin,
-                anchor: .topLeading,
-                proposal: ProposedViewSize(frames[index].size)
-            )
-        }
-    }
-
-    private func frames(in bounds: CGRect, weights: [Double]) -> [CGRect] {
-        switch weights.count {
-        case 0:
-            return []
-        case 1:
-            return [bounds]
-        case 2:
-            return horizontalFrames(in: bounds, weights: weights, minimumShare: 0.34, minimumLength: 180)
-        case 3:
-            let leadingShare = clampedShare(
-                weights[0] / weights.reduce(0, +),
-                minimum: 0.46,
-                maximum: 0.62
-            )
-            let leadingWidth = (bounds.width - spacing) * leadingShare
-            let trailingWidth = bounds.width - spacing - leadingWidth
-            let leading = CGRect(x: bounds.minX, y: bounds.minY, width: leadingWidth, height: bounds.height)
-            let trailingBounds = CGRect(
-                x: leading.maxX + spacing,
-                y: bounds.minY,
-                width: trailingWidth,
-                height: bounds.height
-            )
-            return [leading] + verticalFrames(in: trailingBounds, weights: Array(weights.dropFirst()), minimumShare: 0.34)
-        case 4:
-            let rowWeights = [weights[0] + weights[1], weights[2] + weights[3]]
-            let rows = verticalFrames(in: bounds, weights: rowWeights, minimumShare: 0.40)
-            return horizontalFrames(in: rows[0], weights: Array(weights[0...1]), minimumShare: 0.34, minimumLength: 180)
-                + horizontalFrames(in: rows[1], weights: Array(weights[2...3]), minimumShare: 0.34, minimumLength: 180)
-        default:
-            let topWeight = weights[0] + weights[1]
-            let bottomWeight = weights[2...4].reduce(0, +)
-            let topShare = clampedShare(
-                topWeight / (topWeight + bottomWeight),
-                minimum: 0.56,
-                maximum: 0.68
-            )
-            let availableHeight = max(0, bounds.height - spacing)
-            let minimumBottomHeight = min(180, availableHeight)
-            let topHeight = min(
-                availableHeight * topShare,
-                max(0, availableHeight - minimumBottomHeight)
-            )
-            let topBounds = CGRect(
-                x: bounds.minX,
-                y: bounds.minY,
-                width: bounds.width,
-                height: topHeight
-            )
-            let bottomBounds = CGRect(
-                x: bounds.minX,
-                y: topBounds.maxY + spacing,
-                width: bounds.width,
-                height: bounds.height - spacing - topHeight
-            )
-            return horizontalFrames(in: topBounds, weights: Array(weights[0...1]), minimumShare: 0.34, minimumLength: 180)
-                + horizontalFrames(
-                    in: bottomBounds,
-                    weights: Array(weights[2...4]),
-                    minimumShare: 0,
-                    minimumLength: 124
-                )
-        }
-    }
-
-    private func horizontalFrames(
-        in bounds: CGRect,
-        weights: [Double],
-        minimumShare: Double,
-        minimumLength: CGFloat = 0
-    ) -> [CGRect] {
-        let widths = weightedLengths(
-            available: bounds.width,
-            weights: weights,
-            minimumShare: minimumShare,
-            minimumLength: minimumLength
-        )
-        var x = bounds.minX
-        return widths.map { width in
-            defer { x += width + spacing }
-            return CGRect(x: x, y: bounds.minY, width: width, height: bounds.height)
-        }
-    }
-
-    private func verticalFrames(
-        in bounds: CGRect,
-        weights: [Double],
-        minimumShare: Double
-    ) -> [CGRect] {
-        let heights = weightedLengths(
-            available: bounds.height,
-            weights: weights,
-            minimumShare: minimumShare
-        )
-        var y = bounds.minY
-        return heights.map { height in
-            defer { y += height + spacing }
-            return CGRect(x: bounds.minX, y: y, width: bounds.width, height: height)
-        }
-    }
-
-    private func weightedLengths(
-        available: CGFloat,
-        weights: [Double],
-        minimumShare: Double,
-        minimumLength: CGFloat = 0
-    ) -> [CGFloat] {
-        guard !weights.isEmpty else { return [] }
-        let contentLength = max(0, available - spacing * CGFloat(weights.count - 1))
-        let totalWeight = max(1, weights.reduce(0, +))
-        let shares = weights.map { $0 / totalWeight }
-        let floorShare = min(minimumShare, 1 / Double(weights.count))
-        let floored = shares.map { max(floorShare, $0) }
-        let normalizedTotal = floored.reduce(0, +)
-        var lengths = floored.map { contentLength * CGFloat($0 / normalizedTotal) }
-        let readableMinimum = min(minimumLength, contentLength / CGFloat(weights.count))
-        guard readableMinimum > 0 else { return lengths }
-
-        var fixedIndices = Set<Int>()
-        while true {
-            let newlyFixed = lengths.indices.filter {
-                !fixedIndices.contains($0) && lengths[$0] < readableMinimum
-            }
-            guard !newlyFixed.isEmpty else { break }
-            fixedIndices.formUnion(newlyFixed)
-
-            let remainingLength = max(
-                0,
-                contentLength - readableMinimum * CGFloat(fixedIndices.count)
-            )
-            let flexibleIndices = lengths.indices.filter { !fixedIndices.contains($0) }
-            let flexibleWeight = max(
-                0.000_001,
-                flexibleIndices.reduce(0) { $0 + floored[$1] }
-            )
-            for index in lengths.indices {
-                lengths[index] = fixedIndices.contains(index)
-                    ? readableMinimum
-                    : remainingLength * CGFloat(floored[index] / flexibleWeight)
-            }
-        }
-        return lengths
-    }
-
-    private func clampedShare(_ value: Double, minimum: Double, maximum: Double) -> CGFloat {
-        CGFloat(min(maximum, max(minimum, value)))
-    }
-}
-
-private struct StorageVolumeSectionHeader: View {
-    let volumeCount: Int
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(L10n.text("磁盘卷"))
-                .font(.callout.weight(.semibold))
-            Spacer(minLength: 8)
-            Text(L10n.format("%d 块磁盘", volumeCount))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
-private struct StorageVolumePane: View {
-    let volumes: [StorageVolumeSnapshot]
-    let sourceTitles: [StorageSourceID: String]
-
-    var body: some View {
-        GeometryReader { proxy in
-            volumeContent(size: proxy.size)
-                .frame(
-                    width: proxy.size.width,
-                    height: proxy.size.height,
-                    alignment: .topLeading
-                )
-        }
-    }
-
-    @ViewBuilder
-    private func volumeContent(size: CGSize) -> some View {
-        switch volumes.count {
-        case 0:
-            StorageVolumeUnavailableCard(fillsAvailableHeight: true)
-        case 1:
-            StorageDashboardVolumeCard(
-                volume: volumes[0],
-                sourceTitles: sourceTitles,
-                minimumHeight: 0,
-                fillsAvailableHeight: true,
-                isExpanded: true
-            )
-        case 2:
-            let spacing: CGFloat = 12
-            let cardHeight = max(0, (size.height - spacing) / 2)
-            VStack(spacing: spacing) {
-                ForEach(volumes) { volume in
-                    StorageDashboardVolumeCard(
-                        volume: volume,
-                        sourceTitles: sourceTitles,
-                        minimumHeight: 0,
-                        fillsAvailableHeight: true
-                    )
-                    .frame(height: cardHeight)
-                }
-            }
-        default:
-            ScrollView(.vertical) {
-                LazyVStack(spacing: 12) {
-                    ForEach(volumes) { volume in
-                        StorageDashboardVolumeCard(
-                            volume: volume,
-                            sourceTitles: sourceTitles
-                        )
-                    }
-                }
-            }
-            .scrollIndicators(.visible)
-        }
-    }
-}
-
-private struct StorageVolumeUnavailableCard: View {
-    var fillsAvailableHeight = false
-
-    var body: some View {
-        Group {
-            if fillsAvailableHeight {
-                GeometryReader { proxy in
-                    unavailableLabel
-                        .frame(
-                            width: proxy.size.width,
-                            height: proxy.size.height
-                        )
-                        .glassSurface(padding: 16)
-                }
-            } else {
-                unavailableLabel
-                    .frame(maxWidth: .infinity, minHeight: 188)
-                    .glassSurface(padding: 16)
-            }
-        }
-    }
-
-    private var unavailableLabel: some View {
-        Label(
-            L10n.text("刷新分析以生成磁盘级空间构成"),
-            systemImage: "externaldrive.badge.questionmark"
-        )
-        .font(.callout)
-        .foregroundStyle(.secondary)
-    }
-}
-
-private struct StorageVolumeGrid: View {
-    let volumes: [StorageVolumeSnapshot]
-    let sourceTitles: [StorageSourceID: String]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(L10n.text("磁盘卷"))
-                    .font(.callout.weight(.semibold))
-                Spacer(minLength: 8)
-                Text(L10n.format("%d 块磁盘", volumes.count))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            if volumes.isEmpty {
-                Label(
-                    L10n.text("刷新分析以生成磁盘级空间构成"),
-                    systemImage: "externaldrive.badge.questionmark"
-                )
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 120)
-                .glassSurface(padding: 16)
-            } else {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 300), spacing: 12)],
-                    spacing: 12
-                ) {
-                    ForEach(volumes) { volume in
-                        StorageDashboardVolumeCard(
-                            volume: volume,
-                            sourceTitles: sourceTitles
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -1590,9 +1070,44 @@ private struct StorageSourceTableColumns {
     }
 }
 
+// Revealing a row can also reset two filters. Resolve the row in its actual
+// enclosing document after AppKit has laid out the newly visible sources.
+private struct StorageSourceReveal: NSViewRepresentable {
+    let request: Int
+    @Environment(\.instrumentReduceMotion) private var reduced
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ anchor: Anchor, context: Context) {
+        guard anchor.request != request else { return }
+        anchor.request = request
+        DispatchQueue.main.async { [weak anchor] in
+            guard let anchor, anchor.request == request, anchor.window != nil,
+                  let scroller = anchor.enclosingScrollView, let document = scroller.documentView else { return }
+            document.layoutSubtreeIfNeeded()
+            let row = anchor.convert(anchor.bounds, to: document)
+            let clip = scroller.contentView
+            let visible = clip.documentVisibleRect
+            guard !visible.contains(row.insetBy(dx: 2, dy: 0)) else { return }
+            let target = NSRect(x: visible.minX, y: row.midY - visible.height / 2,
+                                width: visible.width, height: visible.height)
+            let origin = clip.constrainBoundsRect(target).origin
+            if reduced { clip.scroll(to: origin) }
+            else {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.18
+                    clip.animator().setBoundsOrigin(origin)
+                }
+            }
+            scroller.reflectScrolledClipView(clip)
+        }
+    }
+    final class Anchor: NSView { var request: Int? }
+}
+
 private struct StorageSourceTable: View {
     let availableWidth: CGFloat
     let sources: [StorageMapDashboardSource]
+    let focused: StorageSourceID?
+    let revealRequest: Int
     let openAvailability: (StorageSourceID) -> StorageSourceResultAccess
     let unavailableMessage: (StorageSourceID, StorageSourceResultAccess) -> String
     let canReanalyze: (StorageSourceID) -> Bool
@@ -1627,25 +1142,40 @@ private struct StorageSourceTable: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 150)
                 } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
-                            if index > 0 { Divider() }
-                            let access = openAvailability(source.id)
-                            StorageSourceTableRow(
-                                columns: columns,
-                                usesWideLayout: usesWideLayout,
-                                source: source,
-                                openAvailability: access,
-                                unavailableMessage: unavailableMessage(source.id, access),
-                                canReanalyze: canReanalyze(source.id),
-                                openSource: openSource,
-                                reanalyze: reanalyze
-                            )
+                    VStack(spacing: 0) {
+                        ForEach(sources) { source in
+                            VStack(spacing: 0) {
+                                if source.id != sources.first?.id { Divider().opacity(0.45).padding(.leading, 32) }
+                                let access = openAvailability(source.id)
+                                StorageSourceTableRow(
+                                    columns: columns,
+                                    usesWideLayout: usesWideLayout,
+                                    source: source,
+                                    openAvailability: access,
+                                    unavailableMessage: unavailableMessage(source.id, access),
+                                    canReanalyze: canReanalyze(source.id),
+                                    openSource: openSource,
+                                    reanalyze: reanalyze
+                                )
+                                .background(focused == source.id ? Color.blue.opacity(0.10) : .clear)
+                                .accessibilityAddTraits(focused == source.id ? .isSelected : [])
+                                if focused == source.id {
+                                    HStack {
+                                        Text(source.title).fontWeight(.medium)
+                                        Spacer()
+                                        Text(L10n.text("可清理"))
+                                        Text(AgentStorageSizeFormatter.string(source.safeCleanupBytes)).monospacedDigit()
+                                    }.padding(.horizontal, 18).frame(height: 34).background(Color.blue.opacity(0.06))
+                                }
+                            }.id(source.id)
+                            .background {
+                                if focused == source.id { StorageSourceReveal(request: revealRequest) }
+                            }
                         }
                     }
                 }
             }
-            .glassSurface(padding: 0)
+            .clipShape(RoundedRectangle(cornerRadius: 12)).instrumentSurface()
         }
     }
 }
@@ -1666,8 +1196,8 @@ private struct StorageSourceTableHeader: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 14)
-        .frame(height: 42)
-        .background(Color.primary.opacity(0.025))
+        .frame(height: 36)
+        .background(InstrumentDesign.ColorRole.diskRead.opacity(0.052))
         .accessibilityHidden(true)
     }
 
@@ -1794,7 +1324,7 @@ private struct StorageSourceTableRow: View {
     private var identity: some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(source.family.color)
+                .fill(storageDashboardSourceColor(source.id))
                 .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
             StorageSourceBrandIcon(
@@ -1881,8 +1411,8 @@ private struct StorageSourceTableRow: View {
                 .font(.caption)
                 .foregroundStyle(statusColor)
                 .lineLimit(1)
-                .modifier(StorageMapTextShimmer(isActive: source.item.activity.state == .active))
         }
+        .padding(.horizontal, 7).frame(height: 22).background(statusColor.opacity(0.075), in: Capsule())
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .combine)
     }
@@ -1961,18 +1491,19 @@ private struct StorageSourceTableRow: View {
 private func storageDashboardSourceColor(_ id: StorageSourceID) -> Color {
     switch id {
     case .chrome: .cyan
-    case .go, .npm, .gradle, .androidSDK, .flutter, .homebrew: .green
+    case .go, .gradle, .androidSDK, .flutter, .homebrew: Color(red: 0.15, green: 0.58, blue: 0.46)
+    case .npm: .orange
     case .pnpm, .pip, .toolCaches: .teal
     case .bun: .yellow
-    case .cocoaPods, .claude: .red
+    case .cocoaPods, .claude: Color(red: 0.32, green: 0.56, blue: 0.68)
     case .rust: Color(red: 0.68, green: 0.34, blue: 0.24)
     case .xcode, .cursor: .indigo
     case .vscode: .blue
-    case .simulators: .purple
+    case .simulators: Color(red: 0.52, green: 0.45, blue: 0.71)
     case .docker: .orange
     case .podman: Color(red: 0.62, green: 0.43, blue: 0.24)
     case .workspace: .gray
-    case .codex, .openCode: .pink
+    case .codex, .openCode: Color(red: 0.28, green: 0.45, blue: 0.72)
     default: .secondary
     }
 }

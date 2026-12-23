@@ -371,7 +371,20 @@ Use color semantically before assigning it by series order. `color.status.critic
 
 For one series, use `chart.color.series.01`. For an opposed pair, use `chart.color.direction.a` and `chart.color.direction.b`; do not use that pairing for unrelated categories. For ordinary multi-series comparison, assign colors in numeric token order and keep the assignment stable across every rendering of the same series identity. Prefer direct labels for more than four simultaneous series. Color is never the sole differentiator: pair it with a solid/dashed line, mark shape, direct label, or signed position whenever series can overlap or color perception is uncertain.
 
-Chromatic values do not change between Light and Dark appearances. Inactive windows multiply the rendered chromatic opacity by `opacity.window.inactive.accent`. Increased Contrast strengthens neutral boundaries, not saturation.
+Categorical series keep their chromatic values across Light and Dark appearances. The device throughput pair uses the adaptive values below. Inactive windows multiply the rendered chromatic opacity by `opacity.window.inactive.accent`. Increased Contrast strengthens neutral boundaries, not saturation.
+
+### Native device throughput
+
+| Role | Light sRGB | Dark sRGB | Line |
+| --- | --- | --- | --- |
+| Device read | 0.22, 0.40, 0.76 | 0.60, 0.73, 0.89 | 4 pt dash, 3 pt gap |
+| Device write | 0.00, 0.45, 0.38 | 0.32, 0.83, 0.64 | Solid |
+
+The amber rule marks the configured reference. Red marks the portion of a write trace above that reference. The sustained activity message uses the monitor's duration check. A selected sample belongs to the device timeline. The writer link carries its own application aggregation time.
+
+The primary plot and storage composition use 16 pt continuous corners and a single shadow on the static background. Secondary summaries use 12 pt corners. Rows share a plane with separators. Hover feedback takes 120 ms and disclosure takes 180 ms. Suppress decorative movement during live resize, complete window occlusion, inactive cached pages, low effects and Reduce Motion. Keep keyboard focus visible. Show the selected chart point, table row or small range underline in place of a full-panel outline. The sample range selector moves its thumb over 170 ms. Keep the previous graph mounted until a single projection with new axes, data, and peak is ready. Restrict the 160 ms range transition to the plotted traces. The network miniature always shows the last minute. Its detail follows the selected range.
+
+Storage composition uses a ring and an adjacent legend. Each colored arc represents the source's share of the measured total. Unattributed bytes occupy the neutral remainder. Keep the center and the neutral arc inactive. Give each source an accessible button in the legend so small arcs have a full-size target. In a narrow window, stack the volume summary below the ring and use a single legend column when two cannot fit.
 
 ### Plot and Mark Tokens
 

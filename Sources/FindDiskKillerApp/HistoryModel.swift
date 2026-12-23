@@ -15,6 +15,11 @@ final class HistoryModel {
     private(set) var configuration: HistoryConfiguration
     private(set) var storageInfo: HistoryStorageInfo
     private(set) var reportState: HistoryReportLoadState = .idle
+    private(set) var requestedRange: HistoryRetention?
+    private(set) var refreshFailure: String?
+    private(set) var reportRevision = 0
+    @ObservationIgnored private var requestID = 0
+    @ObservationIgnored private var reportTask: Task<HistoryReport, Error>?
     private(set) var isClearing = false
     private(set) var initializationError: String?
 
@@ -96,21 +101,54 @@ final class HistoryModel {
     }
 
     func loadReport(range: HistoryRetention) async {
+        guard !isClearing, !Task.isCancelled else { return }
         guard let database else {
             reportState = .failed(initializationError ?? L10n.text("历史数据库不可用"))
             return
         }
-        reportState = .loading
-        do {
-            let report = try await database.report(range: range)
-            guard !Task.isCancelled else { return }
-            reportState = .loaded(report)
-            storageInfo = await database.storageInfo(configuration: configuration)
-        } catch is CancellationError {
+        if requestedRange == range, let reportTask, !reportTask.isCancelled {
+            _ = await reportTask.result
             return
-        } catch {
-            reportState = .failed(L10n.errorDescription(error))
         }
+        invalidateReportRequest()
+        let token = requestID
+        if case .loaded = reportState {
+            // Leave the displayed snapshot and its export scope untouched.
+        } else {
+            reportState = .loading
+        }
+        requestedRange = range
+        let task = Task { try await database.report(range: range) }
+        reportTask = task
+        let result = await withTaskCancellationHandler {
+            await task.result
+        } onCancel: { task.cancel() }
+        guard requestID == token else { return }
+        requestedRange = nil
+        reportTask = nil
+        guard !Task.isCancelled, !task.isCancelled else {
+            if case .loading = reportState { reportState = .idle }
+            return
+        }
+        switch result {
+        case .success(let report):
+            reportRevision &+= 1
+            reportState = .loaded(report)
+            let info = await database.storageInfo(configuration: configuration)
+            if requestID == token { storageInfo = info }
+        case .failure(let error):
+            let message = L10n.errorDescription(error)
+            if case .loaded = reportState { refreshFailure = message }
+            else { reportState = .failed(message) }
+        }
+    }
+
+    private func invalidateReportRequest() {
+        requestID &+= 1
+        reportTask?.cancel()
+        reportTask = nil
+        requestedRange = nil
+        refreshFailure = nil
     }
 
     func refreshStorage() async {
@@ -125,6 +163,8 @@ final class HistoryModel {
 
     func clearSavedHistory() async {
         guard let database else { return }
+        invalidateReportRequest()
+        if case .loading = reportState { reportState = .idle }
         isClearing = true
         defer { isClearing = false }
         do {

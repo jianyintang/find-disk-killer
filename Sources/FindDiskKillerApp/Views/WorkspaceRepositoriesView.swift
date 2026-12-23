@@ -344,7 +344,7 @@ struct WorkspaceRepositoriesView: View {
     @State private var sort: WorkspaceRepositorySort = .bySize
     @State private var expandedGroupIDs: Set<String> = []
     @State private var expandedItemIDs: Set<String> = []
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     init(
         projection: StorageResourceTreeIndex,
@@ -769,7 +769,7 @@ private struct WorkspaceGroupRow: View {
     let onToggle: () -> Void
 
     @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {

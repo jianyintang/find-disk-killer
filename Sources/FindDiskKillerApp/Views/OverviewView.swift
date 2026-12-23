@@ -83,49 +83,38 @@ private enum OverviewMetric: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
     var title: String { L10n.text(rawValue) }
-}
-
-struct OverviewDiskLayout: Equatable {
-    static let maximumVisibleVolumeRows = 5
-    static let standardVolumeRowHeight: CGFloat = 40
-    static let singleVolumeRowHeight: CGFloat = 68
-    static let summaryHeight: CGFloat = 108
-    static let leadValueHeight: CGFloat = 78
-
-    let volumeCount: Int
-
-    var visibleRowCount: Int {
-        min(max(volumeCount, 1), Self.maximumVisibleVolumeRows)
+    var symbol: String {
+        switch self {
+        case .cpu: "cpu"
+        case .network: "arrow.up.arrow.down"
+        case .memory: "memorychip"
+        case .disk: "internaldrive"
+        }
     }
-
-    var rowHeight: CGFloat {
-        volumeCount == 1 ? Self.singleVolumeRowHeight : Self.standardVolumeRowHeight
-    }
-
-    var volumeViewportHeight: CGFloat {
-        volumeCount == 1
-            ? Self.singleVolumeRowHeight
-            : CGFloat(visibleRowCount) * Self.standardVolumeRowHeight
-    }
-
-    var contentHeight: CGFloat {
-        Self.leadValueHeight + volumeViewportHeight + Self.summaryHeight
-    }
-
-    var isScrollable: Bool {
-        volumeCount > Self.maximumVisibleVolumeRows
+    var tint: Color {
+        switch self {
+        case .cpu: .blue
+        case .network: InstrumentDesign.ColorRole.diskWrite
+        case .memory: InstrumentDesign.ColorRole.memory
+        case .disk: .indigo
+        }
     }
 }
 
 enum OverviewLayoutContract {
-    static let metricColumnCount = 3
-    static let metricTileCount = 6
+    static let metricColumnCount = 4
+    static func columns(_ width: CGFloat) -> Int { width < 588 ? 2 : metricColumnCount }
+    static func isStacked(_ width: CGFloat) -> Bool { width < 788 }
+    static func additionalColumns(width: CGFloat, sortedBy key: ProcessSortKey) -> [ProcessSortKey] {
+        if width >= 788 { return [.readCurrent, .cpuCurrent, .writeTotal] }
+        if width >= 580 { return [.readCurrent, key == .writeTotal ? .writeTotal : .cpuCurrent] }
+        return [key == .writeTotal || key == .cpuCurrent ? key : .readCurrent]
+    }
+    static let metricTileCount = 4
     static let applicationRowLimit = 12
     static let contentSpacing: CGFloat = 12
-    static let metricSpacing: CGFloat = 10
     static let pageTopPadding: CGFloat = 14
     static let pageBottomPadding: CGFloat = 24
-    static let resourceControlWidth: CGFloat = 320
     static let networkMetricBarCount = 18
 }
 
@@ -179,956 +168,639 @@ private func maxFinite(_ current: Double?, _ next: Double?) -> Double? {
     return values.max()
 }
 
-/// Owns one volume summary and one chart, including across the responsive breakpoint.
-private struct OverviewActivityLayout: Layout {
-    private let spacing: CGFloat = 18
-    private let minimumWideWidth: CGFloat = 737
+/// Outlives cached page eviction while a snapshot is paused.
+@MainActor @Observable
+final class DashboardState {
+    private(set) var frozen: DashboardSnapshot?
+    func pause(_ snapshot: DashboardSnapshot) { frozen = snapshot }
+    func resume() { frozen = nil }
+}
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard subviews.count == 3 else { return .zero }
-        let width = proposal.width ?? minimumWideWidth
-        if width >= minimumWideWidth {
-            let volumeWidth = min(340, max(270, width - spacing * 2 - 1 - 430))
-            let left = subviews[0].sizeThatFits(.init(width: volumeWidth, height: nil))
-            let right = subviews[2].sizeThatFits(.init(width: width - volumeWidth - spacing * 2 - 1, height: nil))
-            return CGSize(width: width, height: max(left.height, right.height))
-        }
-        let left = subviews[0].sizeThatFits(.init(width: width, height: nil))
-        let right = subviews[2].sizeThatFits(.init(width: width, height: nil))
-        return CGSize(width: width, height: left.height + 29 + right.height)
-    }
+// Array storage is shared until the next sample. Keep the two collection clocks
+// separate: process aggregation may still be completing for the host sample.
+struct DashboardSnapshot: Sendable {
+    let sample, processRevision, physicalCount, appCount, processCount: Int
+    let time, processTime: Date?
+    let range: SampleRange
+    let processRange: SampleRange?
+    let health: MonitorHealth
+    let coverage: Double
+    let read, write, cpu, receive, send: Double?
+    let cores: [CPUCoreUsage]
+    let memory: SystemMemorySnapshot?
+    let volume: VolumeInfo?
+    let points: [ThroughputPoint]
+    let system: [SystemResourcePoint]
+    let processes: [ProcessActivity]
+    let layer: SystemLayerActivity?
+    let writer: ProcessActivity?
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard subviews.count == 3 else { return }
-        if bounds.width >= minimumWideWidth {
-            let volumeWidth = min(340, max(270, bounds.width - spacing * 2 - 1 - 430))
-            subviews[0].place(at: bounds.origin, anchor: .topLeading,
-                              proposal: .init(width: volumeWidth, height: bounds.height))
-            subviews[1].place(at: CGPoint(x: bounds.minX + volumeWidth + spacing, y: bounds.minY),
-                              anchor: .topLeading, proposal: .init(width: 1, height: bounds.height))
-            subviews[2].place(at: CGPoint(x: bounds.minX + volumeWidth + spacing * 2 + 1, y: bounds.minY),
-                              anchor: .topLeading,
-                              proposal: .init(width: bounds.width - volumeWidth - spacing * 2 - 1, height: bounds.height))
-        } else {
-            let left = subviews[0].sizeThatFits(.init(width: bounds.width, height: nil))
-            subviews[0].place(at: bounds.origin, anchor: .topLeading,
-                              proposal: .init(width: bounds.width, height: left.height))
-            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + left.height + 14),
-                              anchor: .topLeading, proposal: .init(width: bounds.width, height: 1))
-            subviews[2].place(at: CGPoint(x: bounds.minX, y: bounds.minY + left.height + 29),
-                              anchor: .topLeading, proposal: .init(width: bounds.width, height: nil))
-        }
+    @MainActor init(_ store: MonitorStore) {
+        sample = store.sampleRevision
+        processRevision = store.processSummaryRevision
+        time = store.lastUpdatedAt
+        processTime = store.processSummaryDate
+        range = store.selectedRange
+        processRange = store.processSummaryRange
+        health = store.health
+        coverage = store.selectedCoverage
+        read = store.isDiskAvailable ? store.currentReadRate : nil
+        write = store.isDiskAvailable ? store.currentWriteRate : nil
+        cpu = store.isSystemCPUAvailable ? store.currentCPUPercent : nil
+        receive = store.isSystemNetworkAvailable ? store.currentNetworkReceiveRate : nil
+        send = store.isSystemNetworkAvailable ? store.currentNetworkSendRate : nil
+        cores = store.cpuCoreUsages
+        memory = store.isSystemMemoryAvailable ? store.systemMemory : nil
+        volume = store.volumes.first { $0.mountPath == "/" && $0.totalCapacity > 0 }
+        physicalCount = store.disks.count { $0.isPhysical }
+        points = store.points
+        system = store.systemPoints
+        processes = store.processes
+        layer = store.systemLayerActivity
+        writer = store.topWriter.flatMap { $0.currentWriteBytesPerSecond > 0 ? $0 : nil }
+        appCount = store.activeApplicationCount
+        processCount = store.visibleProcessCount
     }
 }
 
 struct OverviewView: View {
     let store: MonitorStore
+    let state: DashboardState
+    let navigation: AppNavigationCoordinator
     let processDetailWindows: ProcessDetailWindowCoordinator
     @Environment(\.openWindow) private var openWindow
-    @State private var selectedProcessID: ProcessActivity.ID?
-    @State private var frozenAt: Date?
-    @State private var frozenProcesses: [ProcessActivity] = []
-    @State private var frozenSystemLayerActivity: SystemLayerActivity?
-    @State private var processHoverCoordinator = ProcessHoverCoordinator()
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: OverviewLayoutContract.contentSpacing) {
-                OverviewHeader(store: store, toggleLiveFollowing: toggleLiveFollowing)
-                OverviewMetricStrip(store: store, frozenAt: frozenAt)
-                OverviewDiskActivitySection(store: store, frozenAt: frozenAt)
-                OverviewApplicationSection(
-                    store: store, frozenProcesses: frozenProcesses,
-                    frozenSystemLayerActivity: frozenSystemLayerActivity,
-                    selectedProcessID: selectedProcessID,
-                    processHoverCoordinator: processHoverCoordinator, onSelect: presentProcess
-                )
-            }
-            .padding(.horizontal, InstrumentDesign.Spacing.page)
-            .padding(.top, OverviewLayoutContract.pageTopPadding)
-            .padding(.bottom, OverviewLayoutContract.pageBottomPadding)
-        }
+        let frozen = state.frozen
+        let snapshot = frozen ?? DashboardSnapshot(store)
+        DashboardLayout(snapshot: snapshot, range: Binding(
+            get: { state.frozen?.range ?? store.selectedRange },
+            set: { if state.frozen == nil { store.selectedRange = $0 } }
+        ), paused: frozen != nil, toggle: {
+            if frozen == nil { state.pause(snapshot) } else { state.resume() }
+        }, navigate: { navigation.select(.monitoring($0)) }, inspect: { process in
+            let detail = ProcessDetailPresentation(process: process, updatesLive: frozen == nil)
+            processDetailWindows.present(detail)
+            openWindow(id: "process-detail", value: process.id)
+            processDetailWindows.activate(detail)
+        })
     }
-
-    private func presentProcess(_ process: ProcessActivity) {
-        selectedProcessID = process.id
-        processHoverCoordinator.clearForSelection()
-        let presentation = ProcessDetailPresentation(
-            process: process,
-            updatesLive: store.isFollowingLive
-        )
-        processDetailWindows.present(presentation)
-        openWindow(id: "process-detail", value: process.id)
-        processDetailWindows.activate(presentation)
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(220))
-            if selectedProcessID == process.id { selectedProcessID = nil }
-        }
-    }
-
-    private func toggleLiveFollowing() {
-        if store.isFollowingLive {
-            frozenAt = Date()
-            frozenProcesses = store.processes
-            frozenSystemLayerActivity = store.systemLayerActivity
-            store.isFollowingLive = false
-        } else {
-            frozenAt = nil
-            frozenProcesses = []
-            frozenSystemLayerActivity = nil
-            store.isFollowingLive = true
-        }
-    }
-
 }
 
-private func formattedNumber(_ value: Double, fractionDigits: Int) -> String {
-    L10n.decimal(value, fractionDigits: fractionDigits)
-}
-
-private func formattedDataValue(_ formatted: String, size: CGFloat = 36) -> DataValue {
-    let parts = formatted.split(separator: " ", maxSplits: 1).map(String.init)
-    return DataValue(
-        value: parts.first ?? formatted,
-        unit: parts.count > 1 ? parts[1] : nil,
-        size: size
-    )
-}
-
-private struct OverviewMetricStrip: View {
-    let store: MonitorStore
-    let frozenAt: Date?
-
-    var body: some View {
-        metricGrid(columnCount: OverviewLayoutContract.metricColumnCount)
-    }
-
-    private func metricGrid(columnCount: Int) -> some View {
-        LazyVGrid(
-            columns: Array(
-                repeating: GridItem(
-                    .flexible(minimum: 0),
-                    spacing: OverviewLayoutContract.metricSpacing
-                ),
-                count: columnCount
-            ),
-            spacing: OverviewLayoutContract.metricSpacing
-        ) {
-            metricCards
-        }
-    }
-
-    @ViewBuilder
-    private var metricCards: some View {
-        OverviewCPUMetric(store: store)
-        OverviewDiskMetric(store: store, frozenAt: frozenAt)
-        OverviewNetworkMetric(store: store, frozenAt: frozenAt)
-        OverviewMemoryMetric(store: store)
-        OverviewVolumeMetric(store: store)
-        OverviewApplicationMetric(store: store)
-    }
-
-}
-
-private struct OverviewCPUMetric: View {
-    let store: MonitorStore
-
-    var body: some View {
-        GlassMetricTile(
-            title: "CPU · 最近 5 秒",
-            symbol: "cpu",
-            accent: InstrumentDesign.ColorRole.cpu,
-            accessibilitySummary: store.isSystemCPUAvailable
-                ? L10n.format("CPU 当前 %@", PercentFormatter.cpu(store.currentCPUPercent))
-                : L10n.text("CPU 采样缺口")
-        ) {
-            DataValue(
-                value: store.isSystemCPUAvailable
-                    ? formattedNumber(store.currentCPUPercent, fractionDigits: 1)
-                    : L10n.text("采样缺口"),
-                unit: store.isSystemCPUAvailable ? "%" : nil
-            )
-        } visualization: {
-            CPUCoreEnergyBars(cores: store.cpuCoreUsages)
-        }
-    }
-
-}
-
-private struct OverviewDiskMetric: View {
-    let store: MonitorStore
-    let frozenAt: Date?
-
-    var body: some View {
-        GlassMetricTile(
-            title: "磁盘写入 · 最近 5 秒",
-            symbol: "internaldrive",
-            accent: InstrumentDesign.ColorRole.diskWrite,
-            accessibilitySummary: store.isDiskAvailable
-                ? L10n.format("磁盘写入当前 %@", ByteRateFormatter.rate(store.currentWriteRate))
-                : L10n.text("磁盘采样缺口")
-        ) {
-            formattedDataValue(
-                store.isDiskAvailable
-                    ? ByteRateFormatter.rate(store.currentWriteRate)
-                    : L10n.text("采样缺口")
-            )
-        } visualization: {
-            DiskIOSparkline(
-                read: visibleDiskPoints.map(\.readBytesPerSecond),
-                write: visibleDiskPoints.map(\.writeBytesPerSecond),
-                capacity: metricTimelineCapacity
-            )
-        }
-    }
-
-    private var visibleDiskPoints: [ThroughputPoint] {
-        downsampledChartPoints(visibleDiskSourcePoints, segment: { $0.segment }) {
+/// One immutable projection is reused through process/ranking updates and hover.
+final class DiskWindow: Sendable {
+    let raw: [ThroughputPoint]
+    let plotted: [ThroughputPoint]
+    let peak: Double?
+    let sampleIndex: SampleTimeIndex
+    let domain: ClosedRange<Date>
+    let maximum: Double
+    let range: SampleRange
+    init(points: [ThroughputPoint], range: SampleRange) {
+        self.range = range
+        let end = points.last?.timestamp ?? .distantPast
+        domain = end.addingTimeInterval(-range.seconds)...end
+        raw = samplesInRange(points, range: range, timestamp: \.timestamp)
+        sampleIndex = SampleTimeIndex(raw.map(\.timestamp))
+        peak = raw.lazy.compactMap(\.writeBytesPerSecond).max()
+        maximum = max(peak ?? 0, raw.lazy.compactMap(\.readBytesPerSecond).max() ?? 0)
+        plotted = downsampledChartPoints(raw, segment: { $0.segment }) {
             [$0.readBytesPerSecond, $0.writeBytesPerSecond]
         }
     }
-
-    private var metricTimelineCapacity: Int {
-        min(
-            360,
-            max(2, Int(ceil(store.selectedRange.seconds / store.samplingInterval)) + 1)
-        )
-    }
-
-    private var visibleDiskSourcePoints: [ThroughputPoint] {
-        let end = frozenAt ?? store.points.last?.timestamp ?? Date()
-        let cutoff = end.addingTimeInterval(-store.selectedRange.seconds)
-        return store.points.filter { $0.timestamp >= cutoff && $0.timestamp <= end }
-    }
-
 }
 
-private struct OverviewNetworkMetric: View {
-    let store: MonitorStore
-    let frozenAt: Date?
-
-    var body: some View {
-        GlassMetricTile(
-            title: "网络 · 最近 5 秒",
-            symbol: "wifi",
-            accent: InstrumentDesign.ColorRole.read,
-            accessibilitySummary: store.isSystemNetworkAvailable
-                ? L10n.format(
-                    "网络当前下载 %@，上传 %@",
-                    ByteRateFormatter.rate(store.currentNetworkReceiveRate),
-                    ByteRateFormatter.rate(store.currentNetworkSendRate)
-                )
-                : L10n.text("网络采样缺口")
-        ) {
-            formattedDataValue(
-                store.isSystemNetworkAvailable
-                    ? ByteRateFormatter.rate(
-                        store.currentNetworkReceiveRate + store.currentNetworkSendRate
-                    )
-                    : L10n.text("采样缺口")
-            )
-        } visualization: {
-            let buckets = networkMetricBuckets
-            BidirectionalNetworkBars(
-                receive: buckets.map(\.receive),
-                send: buckets.map(\.send),
-                capacity: OverviewLayoutContract.networkMetricBarCount
-            )
-        }
-    }
-
-    private var networkMetricBuckets: [NetworkBarBucket] {
-        let points = store.systemPoints
-        let end = frozenAt ?? points.last?.timestamp ?? Date()
-        return networkBarBuckets(
-            samples: points.map {
-                NetworkBarSample(
-                    timestamp: $0.timestamp,
-                    receive: $0.networkReceiveBytesPerSecond,
-                    send: $0.networkSendBytesPerSecond
-                )
-            },
-            endingAt: end,
-            windowDuration: store.selectedRange.seconds,
-            bucketCount: OverviewLayoutContract.networkMetricBarCount
-        )
-    }
-
+private func samplesInRange<T>(_ points: [T], range: SampleRange, timestamp: KeyPath<T, Date>) -> [T] {
+    guard let end = points.last?[keyPath: timestamp] else { return [] }
+    let start = end.addingTimeInterval(-range.seconds)
+    return points.filter { (start...end).contains($0[keyPath: timestamp]) }
 }
 
-private struct OverviewMemoryMetric: View {
-    let store: MonitorStore
-
-    var body: some View {
-        GlassMetricTile(
-            title: "内存",
-            symbol: "memorychip",
-            accent: InstrumentDesign.ColorRole.memory,
-            accessibilitySummary: memoryAccessibilitySummary
-        ) {
-            formattedDataValue(
-                store.isSystemMemoryAvailable
-                    ? ByteRateFormatter.bytes(store.currentMemoryUsedBytes)
-                    : L10n.text("采样缺口")
-            )
-        } visualization: {
-            ViewThatFits(in: .horizontal) {
-                memoryVisualization(donutSize: 62)
-                    .frame(minWidth: 225)
-                memoryVisualization(donutSize: 42)
-            }
-        }
-    }
-
-    private var memoryAccessibilitySummary: String {
-        guard let memory = store.systemMemory else { return L10n.text("内存采样缺口") }
-        return L10n.format(
-            "内存已用 %@，总计 %@，压缩 %@",
-            ByteRateFormatter.bytes(memory.usedBytes),
-            ByteRateFormatter.bytes(memory.totalBytes),
-            ByteRateFormatter.bytes(memory.compressedBytes)
-        )
-    }
-
-    private func memoryLegend(_ title: String, _ bytes: UInt64?, _ color: Color) -> some View {
-        HStack(spacing: 5) {
-            RoundedRectangle(cornerRadius: 1.5)
-                .fill(color.opacity(0.78))
-                .frame(width: 7, height: 7)
-                .accessibilityHidden(true)
-            Text(L10n.text(title))
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 6)
-            Text(bytes.map(ByteRateFormatter.bytes) ?? L10n.text("采样缺口"))
-                .monospacedDigit()
-        }
-        .font(.caption2)
-    }
-
-    private func memoryVisualization(donutSize: CGFloat) -> some View {
-        HStack(spacing: donutSize > 50 ? 14 : 7) {
-            VStack(alignment: .leading, spacing: 3) {
-                memoryLegend("已用", store.systemMemory?.usedBytes, InstrumentDesign.ColorRole.memory)
-                memoryLegend("缓存", store.systemMemory?.cachedBytes, .secondary)
-                memoryLegend("可用", store.systemMemory?.availableBytes, .secondary)
-            }
-            .minimumScaleFactor(0.68)
-            MemoryDonut(
-                used: store.currentMemoryUsedBytes,
-                total: store.systemMemory?.totalBytes ?? 0,
-                color: InstrumentDesign.ColorRole.read
-            )
-            .frame(width: donutSize, height: donutSize)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
+struct DiskWindowKey: Equatable {
+    let sample: Int
+    let range: SampleRange
 }
 
-private struct OverviewVolumeMetric: View {
-    let store: MonitorStore
+struct LiveDiskWindow<Content: View>: View {
+    let points: [ThroughputPoint]
+    let key: DiskWindowKey
+    @ViewBuilder let content: (DiskWindow?) -> Content
+    @State private var window: DiskWindow?
+    @Environment(\.isCachedPageActive) private var active
 
     var body: some View {
-        GlassMetricTile(
-            title: "卷容量",
-            symbol: "externaldrive.connected.to.line.below",
-            accent: InstrumentDesign.ColorRole.healthy,
-            accessibilitySummary: L10n.format("当前监控 %d 个本地卷", visibleVolumes.count)
-        ) {
-            DataValue(value: L10n.number(visibleVolumes.count), unit: L10n.text("个卷"))
-        } visualization: {
-            VStack(alignment: .leading, spacing: 6) {
-                SegmentedEnergyMeter(
-                    fraction: visibleVolumes.map(\.usedFraction).max() ?? 0,
-                    color: InstrumentDesign.ColorRole.healthy,
-                    threshold: 0.9
-                )
-                .frame(height: 14)
-                ForEach(Array(visibleVolumes.prefix(2))) { volume in
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(InstrumentDesign.ColorRole.healthy.opacity(0.78))
-                            .frame(width: 6, height: 6)
-                        Text(volume.name)
-                            .lineLimit(1)
-                        Spacer(minLength: 8)
-                        Text(PercentFormatter.cpu(volume.usedFraction * 100))
-                            .monospacedDigit()
-                            .minimumScaleFactor(0.68)
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+        // Keep the entire committed projection (including its domain) mounted while
+        // preparing a new range. Empty samples denote a reset, never stale content.
+        content(points.isEmpty && window?.raw.isEmpty == false ? nil : window)
+            .task(id: active ? key : nil) {
+                guard active else { return }
+                let worker = Task.detached(priority: .userInitiated) { [points, key] in
+                    DiskWindow(points: points, range: key.range)
                 }
+                let next = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                guard !Task.isCancelled else { return }
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { window = next }
             }
-        }
     }
-
-    private var visibleVolumes: [VolumeInfo] {
-        store.volumes.filter(\.isLocal)
-    }
-
 }
 
-private struct OverviewApplicationMetric: View {
-    let store: MonitorStore
+private func dataValue(_ formatted: String?, _ size: CGFloat, color: Color = .primary) -> DataValue {
+    guard let formatted else {
+        return DataValue(value: L10n.text("采样缺口"), unit: nil, size: min(size, 15), color: .secondary, weight: .medium)
+    }
+    let parts = formatted.split(separator: " ", maxSplits: 1).map(String.init)
+    return DataValue(value: parts.first ?? L10n.text("采样缺口"), unit: parts.count > 1 ? parts[1] : nil, size: size, color: color, weight: .semibold)
+}
+
+private struct DashboardShape: View {
+    var width: CGFloat?
+    var height: CGFloat = 12
+    var body: some View {
+        RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.13))
+            .frame(width: width, height: height).accessibilityHidden(true)
+    }
+}
+
+struct DashboardLayout: View {
+    let snapshot: DashboardSnapshot?
+    @Binding var range: SampleRange
+    var paused = false
+    var toggle: () -> Void = {}
+    var navigate: (AppSection) -> Void = { _ in }
+    var inspect: (ProcessActivity) -> Void = { _ in }
+    @Environment(\.instrumentReduceMotion) private var reduced
+    @State private var detail: OverviewMetric?
+    @State private var explainLayer = false
 
     var body: some View {
-        GlassMetricTile(
-            title: "可见应用",
-            symbol: "square.stack.3d.up",
-            accent: InstrumentDesign.ColorRole.memory,
-            accessibilitySummary: L10n.format(
-                "当前可见 %d 个应用，%d 个进程",
-                store.activeApplicationCount,
-                store.visibleProcessCount
-            )
-        ) {
-            DataValue(value: L10n.number(store.activeApplicationCount), unit: nil)
-        } visualization: {
-            VStack(alignment: .leading, spacing: 8) {
-                SegmentedEnergyMeter(
-                    fraction: Double(store.activeApplicationCount)
-                        / Double(max(store.visibleProcessCount, 1)),
-                    color: InstrumentDesign.ColorRole.memory,
-                    segments: 8
-                )
-                .frame(height: 13)
-                Text(L10n.format("%d 个进程", store.visibleProcessCount))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let compact = OverviewLayoutContract.isStacked(width)
+            let short = proxy.size.height <= 640
+            let columns = OverviewLayoutContract.columns(width)
+            let inline = short && columns == 2
+            let chartHeight: CGFloat = short ? (compact ? 102 : 124) : 164
+            ScrollView {
+                VStack(spacing: inline ? 8 : OverviewLayoutContract.contentSpacing) {
+                    header(compact: compact)
+                    VStack(spacing: 0) {
+                        LiveDiskWindow(points: snapshot?.points ?? [], key: .init(sample: snapshot?.sample ?? 0, range: range)) { window in
+                            let layout = compact ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 18))
+                            layout {
+                                summary(window, width: width, compact: compact)
+                                Divider()
+                                trend(window, height: chartHeight)
+                            }
+                            .frame(height: chartHeight + 28 + (compact ? 92 : 0))
+                            .padding(.vertical, short ? 12 : 18).padding(.horizontal, compact ? 14 : 20)
+                        }
+                        Divider()
+                        writerRow(compact: compact)
+                    }
+                    .instrumentSurface(elevated: true, tint: InstrumentDesign.ColorRole.diskWrite)
+                    Grid(horizontalSpacing: compact ? 8 : 12, verticalSpacing: 6) {
+                        ForEach(0..<(4 / columns), id: \.self) { row in
+                            GridRow {
+                                ForEach(0..<columns, id: \.self) { column in
+                                    metric(OverviewMetric.allCases[(row * columns + column + 1) % 4],
+                                           compact: width < 900, inline: inline, showGraph: !compact || columns == 2 && !inline)
+                                        .frame(height: inline ? 40 : short ? 66 : 80)
+                                        .instrumentSurface(tint: OverviewMetric.allCases[(row * columns + column + 1) % 4].tint)
+                                }
+                            }
+                        }
+                    }
+                    CompactApplications(snapshot: snapshot, paused: paused, width: width, showAll: { navigate(.processes) }, inspect: inspect)
+                        .instrumentSurface()
+                }
+                .padding(.horizontal, width >= 900 ? 20 : 14)
+                .padding(.top, OverviewLayoutContract.pageTopPadding)
+                .padding(.bottom, OverviewLayoutContract.pageBottomPadding)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
+    private func header(compact: Bool) -> some View {
+        InstrumentPageHeaderResponsiveLayout {
+            HStack(spacing: 10) {
+                Text(L10n.text("现在")).font(.system(size: 24, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                ZStack(alignment: .leading) {
+                    // Reserve the warning's natural width even while the status is loading.
+                    status(.elevated(duration: 0)).padding(.horizontal, 9).frame(height: 24).hidden().accessibilityHidden(true)
+                    if let snapshot {
+                        if paused, let time = snapshot.time {
+                            Label { Text(L10n.date(time, date: .omitted, time: .standard)) } icon: { Image(systemName: "pause.circle.fill") }
+                                .foregroundStyle(.orange).help(L10n.date(time, date: .abbreviated, time: .standard))
+                        } else {
+                            status(snapshot.health).padding(.horizontal, 9).frame(height: 24)
+                                .background(statusTint(snapshot.health).opacity(0.09), in: Capsule())
+                        }
+                    } else { DashboardShape(width: 72) }
+                }.font(.subheadline.weight(.medium))
+            }
+            HStack(spacing: 12) {
+                SampleRangeControl(selection: $range)
+                    .frame(width: compact ? 212 : 242).disabled(paused)
+                let label = L10n.text(paused ? "返回实时" : "暂停实时跟随")
+                Button(action: toggle) {
+                    Label(label, systemImage: paused ? "play.fill" : "pause.fill")
+                        .labelStyle(DashboardLabelStyle(iconOnly: compact))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(paused ? Color.white : Color.primary)
+                        .padding(.horizontal, 12).frame(height: 32)
+                        .background(paused ? Color.blue : InstrumentDesign.Palette.canvasRaised, in: RoundedRectangle(cornerRadius: 10))
+                }.buttonStyle(SidebarItemStyle()).disabled(snapshot?.time == nil || snapshot?.health == .stopped)
+                    .help(label).accessibilityLabel(label).accessibilityIdentifier("dashboard.follow")
+                    .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: paused)
+            }
+        }.frame(minHeight: 46).lineLimit(1)
+    }
+
+    private func statusTint(_ health: MonitorHealth) -> Color {
+        switch health {
+        case .normal: InstrumentDesign.ColorRole.diskWrite
+        case .unavailable: .red
+        case .elevated: .orange
+        default: .secondary
+        }
+    }
+
+    @ViewBuilder private func status(_ health: MonitorHealth) -> some View {
+        switch health {
+        case .normal: Label(L10n.text("实时监测"), systemImage: "waveform").foregroundStyle(InstrumentDesign.ColorRole.diskWrite)
+        case .starting: Text(L10n.text("正在建立采样")).foregroundStyle(.secondary)
+        case .stopped: Text(L10n.text("采集已停止")).foregroundStyle(.secondary)
+        case .elevated: Label(L10n.text("发现持续磁盘活动"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        case .unavailable: Label(L10n.text("采集需要处理"), systemImage: "exclamationmark.circle").foregroundStyle(.red)
+        }
+    }
+
+    private func summary(_ window: DiskWindow?, width: CGFloat, compact: Bool) -> some View {
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 15))
+        return layout {
+            VStack(alignment: .leading, spacing: 5) {
+                Label(L10n.text("磁盘写入 · 最近 5 秒"), systemImage: "arrow.down.to.line.compact")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(InstrumentDesign.ColorRole.diskWrite)
+                    .lineLimit(1).minimumScaleFactor(0.77)
+                if let snapshot {
+                    dataValue(snapshot.write.map(ByteRateFormatter.rate), width >= 900 ? 48 : 36)
+                        .frame(height: width >= 900 ? 56 : 43, alignment: .leading)
+                }
+                else { DashboardShape(width: 134, height: width >= 900 ? 56 : 43) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: compact ? 6 : 9) {
+                pair("读取 · 5 秒", "arrow.up.right", snapshot?.read.map(ByteRateFormatter.rate))
+                pair("区间写入峰值", "chart.line.uptrend.xyaxis", window?.peak.map(ByteRateFormatter.rate))
+                pair("物理设备", "internaldrive", snapshot.map { L10n.number($0.physicalCount) })
+            }.frame(maxWidth: .infinity)
+        }.frame(width: compact ? nil : width >= 900 ? min(width * 0.21, 278) : 184)
+    }
+
+    private func pair(_ key: String, _ symbol: String, _ value: String?) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol).frame(width: 14).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(L10n.text(key)).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            if snapshot == nil { DashboardShape(width: 50) }
+            else { Text(value ?? L10n.text("缺口")).fontWeight(.medium).monospacedDigit().fixedSize() }
+        }.font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+    }
+
+    private func trend(_ window: DiskWindow?, height: CGFloat) -> some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text(L10n.text("磁盘吞吐趋势")).font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                DiskLineLegend()
+            }
+            if let window, snapshot != nil {
+                MonitorChart(window: window, height: height, warningThreshold: MonitorStore.elevatedDeviceWriteRate).equatable()
+            } else { DashboardShape(height: height) }
+        }.frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private func writerRow(compact: Bool) -> some View {
+        if let writer = snapshot?.writer {
+            Button { inspect(writer) } label: {
+                HStack(spacing: 10) {
+                    Text(L10n.text("写入最高")).font(.caption.weight(.semibold))
+                        .foregroundStyle(InstrumentDesign.ColorRole.diskWrite)
+                        .padding(.horizontal, 8).frame(height: 22)
+                        .background(InstrumentDesign.ColorRole.diskWrite.opacity(0.095), in: Capsule())
+                    ProcessIcon(process: writer, size: 24)
+                    Text(writer.localizedDisplayName).fontWeight(.semibold).truncationMode(.middle)
+                    Text(ByteRateFormatter.rate(writer.currentWriteBytesPerSecond)).fontWeight(.semibold).monospacedDigit().fixedSize()
+                    if !compact { Text(L10n.text("全盘 I/O 合计")).foregroundStyle(.secondary) }
+                    Spacer(minLength: 0)
+                    if let time = snapshot?.processTime { Text(L10n.date(time, date: .omitted, time: .standard)).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                    HStack(spacing: 6) {
+                        if !compact { Text(L10n.text("查看应用详情")) }
+                        Image(systemName: "arrow.up.right")
+                    }.font(.subheadline.weight(.medium)).foregroundStyle(.blue)
+                }.lineLimit(1).padding(.horizontal, 18).frame(height: 48).contentShape(Rectangle())
+            }.buttonStyle(SidebarItemStyle()).accessibilityIdentifier("dashboard.writer")
+        } else {
+            HStack {
+                if let snapshot {
+                    if let layer = snapshot.layer, (layer.currentWriteBytesPerSecond ?? 0) > 0 {
+                        Button(L10n.text("macOS 与存储层")) { explainLayer = true }.buttonStyle(.link)
+                            .popover(isPresented: $explainLayer) { SystemLayerExplanationView() }
+                    } else { Text(L10n.text(snapshot.processTime == nil ? "正在建立应用基线" : "暂无可归因的应用写入")).foregroundStyle(.secondary) }
+                } else { DashboardShape(width: 240, height: 18) }
+                Spacer()
+            }.padding(.horizontal, 18).frame(height: 48)
+        }
+    }
+
+    private func metric(_ kind: OverviewMetric, compact: Bool, inline: Bool, showGraph: Bool) -> some View {
+        let title: String
+        let value: String?
+        switch kind {
+        case .cpu:
+            title = "CPU · 5 秒"
+            value = snapshot?.cpu.map(PercentFormatter.cpu)
+        case .network:
+            title = "网络 · 最近 5 秒"
+            value = snapshot?.receive.map { ByteRateFormatter.rate($0 + (snapshot?.send ?? 0)) }
+        case .memory:
+            title = "已用内存"
+            value = snapshot?.memory.map { ByteRateFormatter.bytes($0.usedBytes) }
+        case .disk:
+            title = "系统卷已用"
+            value = snapshot?.volume.map { PercentFormatter.cpu($0.usedFraction * 100) }
+        }
+        return Button {
+            if kind == .disk { navigate(.disks) } else { detail = kind }
+        } label: {
+            let layout = inline ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+            HStack(spacing: 6) {
+                layout {
+                    HStack(spacing: 5) {
+                        Image(systemName: kind.symbol).foregroundStyle(kind.tint).accessibilityHidden(true)
+                        Text(L10n.text(title)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+                    }.font(.system(size: 12, weight: .medium))
+                    if inline { Spacer(minLength: 0) }
+                    if snapshot != nil { dataValue(value, inline ? 16 : compact ? 19 : 23) }
+                    else { DashboardShape(width: 64, height: 24) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if showGraph, let snapshot, value != nil {
+                    Group {
+                        switch kind {
+                        case .cpu: CPUCoreEnergyBars(cores: snapshot.cores)
+                        case .network: NetworkHistory(snapshot: snapshot)
+                        case .memory: MemoryDonut(used: snapshot.memory?.usedBytes ?? 0, total: snapshot.memory?.totalBytes ?? 0)
+                        case .disk: MemoryDonut(used: UInt64(max(0, (snapshot.volume?.totalCapacity ?? 0) - (snapshot.volume?.availableCapacity ?? 0))),
+                                               total: UInt64(snapshot.volume?.totalCapacity ?? 0), color: kind.tint)
+                        }
+                    }.frame(width: compact ? 30 : (kind == .cpu || kind == .network ? 62 : 40), height: compact ? 28 : 40)
+                        .accessibilityHidden(true)
+                }
+            }.padding(.horizontal, compact ? 12 : 18).frame(maxHeight: .infinity).contentShape(Rectangle())
+        }.buttonStyle(SidebarItemStyle()).accessibilityIdentifier("dashboard.\(kind.id)")
+            .popover(isPresented: Binding(get: { detail == kind }, set: { if !$0 { detail = nil } })) {
+                if let snapshot { DashboardMetricDetail(snapshot: snapshot, kind: kind) }
+            }
+    }
 }
 
-private struct OverviewDiskActivitySection: View {
-    let store: MonitorStore
-    let frozenAt: Date?
-    @State private var selectedMetric: OverviewMetric = .disk
+private struct DashboardLabelStyle: LabelStyle {
+    let iconOnly: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) { configuration.icon; if !iconOnly { configuration.title } }
+    }
+}
 
+private struct NetworkHistory: View {
+    let snapshot: DashboardSnapshot
+    @State private var buckets: [NetworkBarBucket] = []
+    @Environment(\.isCachedPageActive) private var active
+    var body: some View {
+        // The small network meter summarizes recent activity. Changing the disk
+        // horizon must not compress it into one bucket or restart its animation.
+        let key = snapshot.sample
+        BidirectionalNetworkBars(receive: buckets.map(\.receive), send: buckets.map(\.send),
+                                 capacity: OverviewLayoutContract.networkMetricBarCount)
+            .task(id: active ? key : nil) {
+                guard active else { return }
+                let worker = Task.detached(priority: .utility) { [snapshot] in Self.project(snapshot) }
+                let next = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                if !Task.isCancelled { buckets = next }
+            }
+    }
+    nonisolated static func project(_ snapshot: DashboardSnapshot) -> [NetworkBarBucket] {
+        let samples = snapshot.system.suffix(Int(SampleRange.minute.seconds) + 1).map {
+            NetworkBarSample(timestamp: $0.timestamp, receive: $0.networkReceiveBytesPerSecond, send: $0.networkSendBytesPerSecond)
+        }
+        return networkBarBuckets(samples: samples, endingAt: samples.last?.timestamp ?? .distantPast,
+                                        windowDuration: SampleRange.minute.seconds, bucketCount: OverviewLayoutContract.networkMetricBarCount)
+    }
+}
+
+private struct DashboardMetricDetail: View {
+    let snapshot: DashboardSnapshot
+    let kind: OverviewMetric
+    @State private var points: [SystemResourcePoint] = []
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SectionHeading("磁盘活动", subtitle: "最近 5 秒的设备读写，按挂载卷名称展示") {
-                GlassSegmentedControl("资源", selection: $selectedMetric) {
-                    ForEach(OverviewMetric.allCases) { metric in
-                        Text(metric.title).tag(metric)
-                    }
-                }
-                .frame(width: OverviewLayoutContract.resourceControlWidth)
-            }
-
-            OverviewActivityLayout {
-                volumeColumn
-                Rectangle().fill(.separator)
-                trendChart
-            }
-        }
-        .overviewPanel()
-    }
-
-    private var volumeList: some View {
-        ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                ForEach(visibleVolumes) { volume in
-                    VolumeIOItem(
-                        volume: volume,
-                        disks: physicalDisks(for: volume),
-                        sharesDevice: sharesPhysicalDevice(volume)
-                    )
-                    .frame(height: resolvedVolumeRowHeight)
-                }
-            }
-        }
-        .scrollDisabled(!diskLayout.isScrollable)
-        .scrollIndicators(diskLayout.isScrollable ? .visible : .hidden)
-        .frame(height: diskLayout.volumeViewportHeight, alignment: .top)
-    }
-
-    private var volumeColumn: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
-                formattedDataValue(
-                    store.isDiskAvailable
-                        ? ByteRateFormatter.rate(store.currentWriteRate)
-                        : L10n.text("采样缺口"),
-                    size: 44
-                )
-                Text(L10n.text("当前写入"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(height: OverviewDiskLayout.leadValueHeight, alignment: .topLeading)
-            volumeList
-            DiskThroughputSummary(
-                readRate: visibleDiskSourcePoints.last?.readBytesPerSecond,
-                writeRate: visibleDiskSourcePoints.last?.writeBytesPerSecond,
-                peakWriteRate: visibleDiskSourcePoints.compactMap(\.writeBytesPerSecond).max()
-            )
-            .frame(height: OverviewDiskLayout.summaryHeight, alignment: .top)
-        }
-        .frame(height: diskLayout.contentHeight, alignment: .top)
-    }
-
-    @ViewBuilder
-    private var trendChart: some View {
-        switch selectedMetric {
-        case .disk:
-            MonitorChart(
-                points: visibleDiskPoints,
-                height: diskLayout.contentHeight,
-                warningThreshold: MonitorStore.elevatedDeviceWriteRate,
-                windowDuration: store.selectedRange.seconds
-            )
-        case .cpu:
-            SystemCPUChart(
-                points: visibleSystemPoints,
-                height: diskLayout.contentHeight,
-                windowDuration: store.selectedRange.seconds
-            )
-        case .network:
-            SystemNetworkChart(
-                points: visibleSystemPoints,
-                height: diskLayout.contentHeight,
-                windowDuration: store.selectedRange.seconds
-            )
-        case .memory:
-            SystemMemoryChart(
-                points: visibleSystemPoints,
-                height: diskLayout.contentHeight,
-                windowDuration: store.selectedRange.seconds
-            )
-        }
-    }
-
-    private var resolvedVolumeRowHeight: CGFloat {
-        diskLayout.rowHeight
-    }
-
-    private var diskLayout: OverviewDiskLayout {
-        OverviewDiskLayout(volumeCount: visibleVolumes.count)
-    }
-
-    private var visibleDiskPoints: [ThroughputPoint] {
-        downsampledChartPoints(visibleDiskSourcePoints, segment: { $0.segment }) {
-            [$0.readBytesPerSecond, $0.writeBytesPerSecond]
-        }
-    }
-
-    private var visibleDiskSourcePoints: [ThroughputPoint] {
-        let end = frozenAt ?? store.points.last?.timestamp ?? Date()
-        let cutoff = end.addingTimeInterval(-store.selectedRange.seconds)
-        return store.points.filter { $0.timestamp >= cutoff && $0.timestamp <= end }
-    }
-
-    private var visibleSystemPoints: [SystemResourcePoint] {
-        switch selectedMetric {
-        case .cpu:
-            return downsampledChartPoints(visibleSystemSourcePoints, segment: { $0.cpuSegment }) {
-                [$0.cpuPercent]
-            }
-        case .network:
-            return downsampledChartPoints(visibleSystemSourcePoints, segment: { $0.networkSegment }) {
-                [$0.networkReceiveBytesPerSecond, $0.networkSendBytesPerSecond]
-            }
-        case .memory:
-            return downsampledChartPoints(visibleSystemSourcePoints, segment: { $0.memorySegment }) {
-                [$0.memoryUsedBytes.map(Double.init), $0.memoryCompressedBytes.map(Double.init)]
-            }
-        case .disk:
-            return []
-        }
-    }
-
-    private var visibleSystemSourcePoints: [SystemResourcePoint] {
-        let end = frozenAt ?? store.systemPoints.last?.timestamp ?? Date()
-        let cutoff = end.addingTimeInterval(-store.selectedRange.seconds)
-        return store.systemPoints.filter { $0.timestamp >= cutoff && $0.timestamp <= end }
-    }
-
-    private var visibleVolumes: [VolumeInfo] {
-        store.volumes.filter(\.isLocal)
-    }
-
-    private func physicalDisks(for volume: VolumeInfo) -> [DiskActivity] {
-        store.disks.filter {
-            $0.isPhysical && volume.physicalDiskBSDNames.contains($0.bsdName)
-        }
-    }
-
-    private func sharesPhysicalDevice(_ volume: VolumeInfo) -> Bool {
-        visibleVolumes.contains { other in
-            other.id != volume.id
-                && !Set(other.physicalDiskBSDNames)
-                    .isDisjoint(with: volume.physicalDiskBSDNames)
-        }
-    }
-
-}
-
-// Process summaries arrive separately from host samples. Keep their observation
-// within these sections so they do not invalidate the live metric and plot trees.
-private struct OverviewHeader: View {
-    let store: MonitorStore
-    let toggleLiveFollowing: () -> Void
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 18) {
-                diagnosticIdentity
-                Spacer(minLength: 12)
-                rangeControl
-                liveControls
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                diagnosticIdentity
-                HStack(spacing: 12) {
-                    rangeControl
-                    Spacer(minLength: 4)
-                    liveControls
-                }
-            }
-        }
-        .frame(minHeight: 62)
-    }
-
-    private var diagnosticIdentity: some View {
-        HStack(alignment: .center, spacing: 26) {
-            Text(L10n.text("诊断"))
-                .font(.system(size: 26, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.82)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(headerTitle)
-                    .font(.system(size: 15, weight: .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-                Text(headerSubtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .minimumScaleFactor(0.72)
-                if store.selectedCoverage < 0.999 {
-                    EvidenceLabel(
-                        text: L10n.format("已观测 %d%%", Int(store.selectedCoverage * 100)),
-                        symbol: "clock.badge.exclamationmark"
-                    )
-                }
-            }
-        }
-        .frame(width: InstrumentDesign.Layout.diagnosticIdentityWidth, alignment: .leading)
-    }
-
-    private var rangeControl: some View {
-        GlassSegmentedControl("时间范围", selection: Bindable(store).selectedRange) {
-            ForEach(SampleRange.allCases) { range in
-                Text(range.localizedTitle).tag(range)
-            }
-        }
-        .frame(width: 224)
-    }
-
-    private var liveControls: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(healthColor.opacity(0.90))
-                    .frame(width: 7, height: 7)
-                    .overlay {
-                        Circle().stroke(healthColor.opacity(0.24), lineWidth: 4)
-                    }
-                    .accessibilityHidden(true)
-                Text(L10n.text("现在"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            Button {
-                toggleLiveFollowing()
-            } label: {
-                Image(systemName: store.isFollowingLive ? "pause.fill" : "play.fill")
-            }
-            .buttonStyle(AppIconButtonStyle(size: 32))
-            .help(L10n.text(store.isFollowingLive ? "暂停实时跟随" : "返回实时"))
-        }
-    }
-
-    private var headerTitle: String {
-        switch store.health {
-        case .elevated: L10n.text("发现持续磁盘活动")
-        case .stopped: L10n.text("采集已停止")
-        case .unavailable: L10n.text("采集需要处理")
-        case .starting: L10n.text("正在建立采样")
-        case .normal: L10n.text("这台 Mac 运行正常")
-        }
-    }
-
-    private var headerSubtitle: String {
-        if let top = store.topWriter, top.currentWriteBytesPerSecond > 0 {
-            return L10n.format(
-                "%@ 当前写入最高 · %@",
-                top.localizedDisplayName,
-                ByteRateFormatter.rate(top.currentWriteBytesPerSecond)
-            )
-        }
-        if let top = store.topCPUProcess, top.currentCPUPercent >= 1 {
-            return L10n.format(
-                "%@ 当前最活跃 · CPU %@",
-                top.localizedDisplayName,
-                PercentFormatter.cpu(top.currentCPUPercent)
-            )
-        }
-        return L10n.text("后台持续观察应用的磁盘、CPU 与网络活动")
-    }
-
-    private var healthColor: Color {
-        switch store.health {
-        case .normal: InstrumentDesign.ColorRole.healthy
-        case .elevated: InstrumentDesign.ColorRole.write
-        case .starting: InstrumentDesign.ColorRole.cpu
-        case .stopped: .secondary
-        case .unavailable: InstrumentDesign.ColorRole.warning
-        }
-    }
-
-    private var healthSymbol: String {
-        switch store.health {
-        case .normal: "checkmark"
-        case .elevated: "exclamationmark"
-        case .starting: "ellipsis"
-        case .stopped: "pause.fill"
-        case .unavailable: "exclamationmark.triangle.fill"
-        }
-    }
-}
-
-private struct OverviewApplicationSection: View {
-    let store: MonitorStore
-    let frozenProcesses: [ProcessActivity]
-    let frozenSystemLayerActivity: SystemLayerActivity?
-    let selectedProcessID: ProcessActivity.ID?
-    let processHoverCoordinator: ProcessHoverCoordinator
-    let onSelect: (ProcessActivity) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.text("正在活动的应用"))
-                        .font(.headline)
-                    Text(L10n.text("应用与系统层的磁盘、CPU 与网络活动汇总在同一处"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text(kind.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text(L10n.text("点击表头排序 · 显示前 12 个"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(snapshot.range.localizedTitle).foregroundStyle(.secondary)
             }
-            .padding(.bottom, 8)
-
-            ProcessTable(
-                processes: displayedProcesses,
-                systemLayerActivity: displayedSystemLayerActivity,
-                contentRevision: ProcessTableRevision(sample: store.processSummaryRevision),
-                selectedProcessID: selectedProcessID,
-                limit: 12,
-                hoverCoordinator: processHoverCoordinator,
-                onSelect: onSelect,
-                isLoading: store.lastUpdatedAt == nil
-            )
-        }
-        .overviewPanel(horizontalPadding: 16, verticalPadding: 14)
-    }
-
-    private var displayedProcesses: [ProcessActivity] {
-        let source = store.isFollowingLive ? store.processes : frozenProcesses
-        return source.filter { $0.memberCount > 0 }
-    }
-
-    private var displayedSystemLayerActivity: SystemLayerActivity? {
-        store.isFollowingLive ? store.systemLayerActivity : frozenSystemLayerActivity
-    }
-
-}
-
-private struct OverviewMetricCard: View {
-    let title: String
-    let value: String
-    let symbol: String
-    let color: Color
-    let sparkline: [Double?]
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: 40, height: 40)
-                .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(L10n.text(title))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Text(L10n.text(value))
-                    .font(.system(.title3, design: .monospaced, weight: .semibold))
-                    .contentTransition(.numericText())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if sparkline.contains(where: { $0 != nil }) {
-                MetricSparkline(values: sparkline, color: color)
-                    .frame(width: 72, height: 28)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(minWidth: 180, maxWidth: .infinity, minHeight: 82)
-        .overviewPanel(horizontalPadding: 0, verticalPadding: 0)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct MetricSparkline: View {
-    let values: [Double?]
-    let color: Color
-
-    var body: some View {
-        Canvas { context, size in
-            let finiteValues = values.compactMap { value in
-                guard let value, value.isFinite else { return nil as Double? }
-                return value
-            }
-            guard finiteValues.count > 1,
-                  let minimum = finiteValues.min(),
-                  let maximum = finiteValues.max()
-            else { return }
-
-            let valueRange = max(maximum - minimum, maximum * 0.08, 1)
-            let widthStep = size.width / CGFloat(max(values.count - 1, 1))
-            var path = Path()
-            var isDrawing = false
-
-            for (index, value) in values.enumerated() {
-                guard let value, value.isFinite else {
-                    isDrawing = false
-                    continue
+            switch kind {
+            case .cpu:
+                CPUCoreEnergyBars(cores: snapshot.cores).frame(height: 52)
+                SystemCPUChart(points: points, height: 190, windowDuration: snapshot.range.seconds)
+            case .network:
+                if let receive = snapshot.receive, let send = snapshot.send {
+                    Text(L10n.format("网络当前下载 %@，上传 %@", ByteRateFormatter.rate(receive), ByteRateFormatter.rate(send)))
                 }
-                let x = CGFloat(index) * widthStep
-                let normalized = (value - minimum) / valueRange
-                let y = size.height - CGFloat(normalized) * max(size.height - 2, 1) - 1
-                let point = CGPoint(x: x, y: y)
-                if isDrawing {
-                    path.addLine(to: point)
+                SystemNetworkChart(points: points, height: 190, windowDuration: snapshot.range.seconds)
+            case .memory:
+                if let memory = snapshot.memory {
+                    HStack {
+                        ForEach(Array([("已用", memory.usedBytes), ("缓存", memory.cachedBytes), ("可用", memory.availableBytes),
+                                       ("压缩", memory.compressedBytes)].enumerated()), id: \.offset) { _, item in
+                            VStack { Text(L10n.text(item.0)).foregroundStyle(.secondary); Text(ByteRateFormatter.bytes(item.1)) }
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+                SystemMemoryChart(points: points, height: 190, windowDuration: snapshot.range.seconds)
+            case .disk: EmptyView()
+            }
+        }.padding(20).frame(width: 480)
+            .task(id: DiskWindowKey(sample: snapshot.sample, range: snapshot.range)) {
+                let worker = Task.detached { [snapshot] in
+                    let raw = samplesInRange(snapshot.system, range: snapshot.range, timestamp: \.timestamp)
+                    return downsampledChartPoints(raw, segment: { point in
+                        switch kind {
+                        case .cpu: point.cpuSegment
+                        case .network: point.networkSegment
+                        default: point.memorySegment
+                        }
+                    }) { point in
+                        switch kind {
+                        case .cpu: [point.cpuPercent]
+                        case .network: [point.networkReceiveBytesPerSecond, point.networkSendBytesPerSecond]
+                        default: [point.memoryUsedBytes.map { Double($0) }, point.memoryCompressedBytes.map { Double($0) }]
+                        }
+                    }
+                }
+                let next = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                if !Task.isCancelled { points = next }
+            }
+    }
+}
+
+private struct CompactApplications: View {
+    let snapshot: DashboardSnapshot?
+    let paused: Bool
+    let width: CGFloat
+    let showAll: () -> Void
+    let inspect: (ProcessActivity) -> Void
+    @State private var rows: [ActiveAppRow] = []
+    @State private var revision: Int?
+    @State private var sort = ProcessTableSortRevision(key: .writeCurrent, ascending: false)
+    @State private var explaining = false
+    @State private var hovering = false
+    @Environment(\.isCachedPageActive) private var active
+    private var wide: Bool { width >= 788 }
+    private var column: CGFloat { wide ? 112 : 94 }
+    private var additionalColumns: [ProcessSortKey] {
+        OverviewLayoutContract.additionalColumns(width: width, sortedBy: sort.key)
+    }
+    private var queryKey: ProcessQueryKey {
+        let current = snapshot?.processRevision ?? 0
+        let sample = hovering && !paused ? revision ?? current : current
+        return ProcessQueryKey(revision: .init(sample: sample), sort: sort, active: active)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text(L10n.text("正在活动的应用")).font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                if let snapshot {
+                    Text(L10n.format("%d 个应用 · %d 个进程", snapshot.appCount, snapshot.processCount)).foregroundStyle(.secondary)
+                    if wide, let period = snapshot.processRange {
+                        HStack(spacing: 6) {
+                            Text(period.localizedTitle)
+                            Text(L10n.format("已观测 %@", L10n.coverage(snapshot.coverage)))
+                        }.foregroundStyle(.secondary).font(.caption).monospacedDigit()
+                            .padding(.horizontal, 8).frame(height: 21).background(.secondary.opacity(0.07), in: Capsule())
+                    }
+                    if hovering && !paused && revision != snapshot.processRevision { Text(L10n.text("有更新")).foregroundStyle(.blue) }
+                }
+                Spacer(minLength: 0)
+                if !wide {
+                    Menu {
+                        sortAction("应用", .name)
+                        sortAction("当前写入", .writeCurrent)
+                        sortAction("当前读取", .readCurrent)
+                        sortAction("CPU", .cpuCurrent)
+                        sortAction("累计写入", .writeTotal)
+                    } label: { Label(L10n.text("排序方式"), systemImage: "arrow.up.arrow.down") }
+                        .menuStyle(.borderlessButton).labelStyle(.iconOnly).fixedSize().help(L10n.text("排序方式"))
+                }
+                Button(action: showAll) { HStack { Text(L10n.text("全部应用")); Image(systemName: "chevron.right") } }
+                    .buttonStyle(.link)
+            }.font(.subheadline).lineLimit(1).padding(.horizontal, 18).frame(height: 46)
+            HStack(spacing: 12) {
+                heading("应用", .name).frame(maxWidth: .infinity, alignment: .leading)
+                heading("当前写入", .writeCurrent).frame(width: column, alignment: .trailing)
+                if additionalColumns.contains(.readCurrent) { heading("当前读取", .readCurrent).frame(width: column, alignment: .trailing) }
+                if additionalColumns.contains(.cpuCurrent) { heading("CPU", .cpuCurrent).frame(width: 76, alignment: .trailing) }
+                if additionalColumns.contains(.writeTotal) { heading("累计写入", .writeTotal).frame(width: column, alignment: .trailing) }
+                Color.clear.frame(width: 10)
+            }.font(.caption.weight(.medium)).padding(.horizontal, 18).frame(height: 32).background(Color.primary.opacity(0.032))
+            Group {
+                if snapshot == nil || revision == nil || snapshot?.health == .starting && rows.isEmpty {
+                    ForEach(0..<OverviewLayoutContract.applicationRowLimit, id: \.self) { _ in row(nil, maximum: 0) }
+                } else if rows.isEmpty {
+                    Text(L10n.text(snapshot?.processTime == nil ? "正在建立应用基线" : "暂无活动的应用")).frame(height: 88)
                 } else {
-                    path.move(to: point)
-                    isDrawing = true
+                    let maximum = rows.compactMap { $0.metric(for: .writeCurrent) }.max() ?? 0
+                    ForEach(rows) { item in row(item, maximum: maximum) }
                 }
             }
-
-            context.stroke(path, with: .color(color), lineWidth: 1.6)
+        }
+        .onHover { hovering = $0 }
+        .popover(isPresented: $explaining) { SystemLayerExplanationView() }
+        .task(id: queryKey) {
+            guard let snapshot, active else { return }
+            let worker = Task.detached(priority: .userInitiated) { [sort] in
+                let apps = snapshot.processes.filter { $0.memberCount > 0 }
+                return ProcessTable.visibleRows(ProcessTable.rows(from: apps, systemLayerActivity: snapshot.layer),
+                                                limit: OverviewLayoutContract.applicationRowLimit, sortKey: sort.key, ascending: sort.ascending)
+            }
+            let next = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            if !Task.isCancelled { rows = next; revision = snapshot.processRevision }
         }
     }
-}
 
-private struct DiskThroughputSummary: View {
-    let readRate: Double?
-    let writeRate: Double?
-    let peakWriteRate: Double?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Divider()
-
-            Label(L10n.text("物理设备总吞吐"), systemImage: "internaldrive")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            HStack(alignment: .top, spacing: 8) {
-                value(
-                    "读取",
-                    readRate,
-                    color: InstrumentDesign.ColorRole.diskRead,
-                    stackAlignment: .leading,
-                    frameAlignment: .leading
-                )
-                value(
-                    "写入",
-                    writeRate,
-                    color: InstrumentDesign.ColorRole.diskWrite,
-                    stackAlignment: .center,
-                    frameAlignment: .center
-                )
-                value(
-                    "写入峰值",
-                    peakWriteRate,
-                    color: .secondary,
-                    stackAlignment: .trailing,
-                    frameAlignment: .trailing
-                )
-            }
-            .frame(maxWidth: .infinity)
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) {
-                    DiskLineLegend()
-                    Spacer(minLength: 12)
-                    EvidenceLabel(text: "虚拟磁盘不计入总量", symbol: "checkmark.shield")
-                }
-                .frame(maxWidth: .infinity)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    DiskLineLegend()
-                    EvidenceLabel(text: "虚拟磁盘不计入总量", symbol: "checkmark.shield")
-                }
-            }
-        }
-        .padding(.top, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+    private func heading(_ title: String, _ key: ProcessSortKey) -> some View {
+        sortAction(title, key).buttonStyle(.plain)
     }
 
-    private func value(
-        _ title: String,
-        _ rate: Double?,
-        color: Color,
-        stackAlignment: HorizontalAlignment,
-        frameAlignment: Alignment
-    ) -> some View {
-        VStack(alignment: stackAlignment, spacing: 2) {
-            Text(L10n.text(title))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Text(rate.map(ByteRateFormatter.rate) ?? L10n.text("采样缺口"))
-                .font(.system(.caption, design: .monospaced, weight: .semibold))
-                .foregroundStyle(color)
-                .contentTransition(.numericText())
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
+    private func sortAction(_ title: String, _ key: ProcessSortKey) -> some View {
+        Button {
+            sort = .init(key: key, ascending: sort.key == key ? !sort.ascending : key == .name)
+        } label: {
+            HStack(spacing: 3) {
+                Text(L10n.text(title)).lineLimit(1)
+                if sort.key == key { Image(systemName: sort.ascending ? "arrow.up" : "arrow.down") }
+            }
         }
-        .frame(maxWidth: .infinity, alignment: frameAlignment)
+    }
+
+    private func row(_ item: ActiveAppRow?, maximum: Double) -> some View {
+        Button {
+            if case let .process(process) = item { inspect(process) } else { explaining = true }
+        } label: {
+            HStack(spacing: 12) {
+                if let item {
+                    if case let .process(process) = item { ProcessIcon(process: process, size: 23) }
+                    else { Image(systemName: "internaldrive").frame(width: 23) }
+                    Text(item.displayName).fontWeight(.medium).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+                    if width >= 930 {
+                        GeometryReader { proxy in
+                            Capsule().fill(.secondary.opacity(0.12)).overlay(alignment: .leading) {
+                                Capsule().fill(InstrumentDesign.ColorRole.diskWrite.gradient)
+                                    .frame(width: maximum > 0 ? proxy.size.width * (item.metric(for: .writeCurrent) ?? 0) / maximum : 0)
+                            }
+                        }.frame(width: min(154, width * 0.13), height: 5).accessibilityHidden(true)
+                    }
+                } else { DashboardShape() }
+                cell(item?.metric(for: .writeCurrent).map(ByteRateFormatter.rate), column, item == nil)
+                if additionalColumns.contains(.readCurrent) { cell(item?.metric(for: .readCurrent).map(ByteRateFormatter.rate), column, item == nil) }
+                if additionalColumns.contains(.cpuCurrent) { cell(item?.metric(for: .cpuCurrent).map(PercentFormatter.cpu), 76, item == nil) }
+                if additionalColumns.contains(.writeTotal) { cell(item?.writtenBytes.map(ByteRateFormatter.bytes), column, item == nil) }
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).frame(width: 10).opacity(item == nil ? 0 : 1)
+            }.monospacedDigit().lineLimit(1).padding(.horizontal, 18).frame(height: 44).contentShape(Rectangle())
+        }.buttonStyle(SidebarItemStyle()).overlay(alignment: .bottom) { Divider().opacity(0.42).padding(.leading, 54) }
+            .disabled(item == nil).accessibilityHidden(item == nil)
+    }
+
+    private func cell(_ text: String?, _ width: CGFloat, _ loading: Bool) -> some View {
+        Group {
+            if loading { DashboardShape(width: 58) } else if let text { Text(text).minimumScaleFactor(0.8) }
+            else { Text(verbatim: "—").foregroundStyle(.tertiary).accessibilityLabel(L10n.text("缺口")).help(L10n.text("缺口")) }
+        }.frame(width: width, alignment: .trailing)
     }
 }
 
 private struct DiskLineLegend: View {
     var body: some View {
         HStack(spacing: 10) {
-            item("读取", color: InstrumentDesign.ColorRole.diskRead, dash: [])
+            item("读取", color: InstrumentDesign.ColorRole.diskRead, dash: [4, 3])
             item("写入", color: InstrumentDesign.ColorRole.diskWrite, dash: [])
         }
         .font(.caption)
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(L10n.text("读取实线、写入虚线"))
+        .accessibilityLabel(L10n.text("读取虚线、写入实线"))
     }
 
     private func item(_ title: String, color: Color, dash: [CGFloat]) -> some View {
@@ -1149,90 +821,6 @@ private struct DiskLineLegend: View {
             Text(L10n.text(title))
                 .lineLimit(1)
         }
-    }
-}
-
-extension View {
-    func overviewPanel(
-        horizontalPadding: CGFloat = 16,
-        verticalPadding: CGFloat = 14
-    ) -> some View {
-        GlassSurface(
-            cornerRadius: InstrumentDesign.Radius.panel,
-            padding: 0
-        ) {
-            padding(.horizontal, horizontalPadding)
-                .padding(.vertical, verticalPadding)
-        }
-    }
-}
-
-private struct VolumeIOItem: View {
-    let volume: VolumeInfo
-    let disks: [DiskActivity]
-    let sharesDevice: Bool
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: volume.isRemovable ? "externaldrive" : "internaldrive")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 24, height: 24)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
-            VStack(alignment: .leading, spacing: 1) {
-                Text(volume.name)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                Text(deviceDescription)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .layoutPriority(1)
-            Spacer(minLength: 8)
-            if disks.isEmpty {
-                Text(L10n.text("吞吐暂不可用"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            } else {
-                HStack(spacing: 10) {
-                    rate(L10n.text("读"), readRate, color: InstrumentDesign.ColorRole.diskRead)
-                    rate(L10n.text("写"), writeRate, color: InstrumentDesign.ColorRole.diskWrite)
-                }
-            }
-        }
-        .padding(.vertical, 8)
-        .overlay(alignment: .bottom) { Divider() }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var readRate: Double {
-        disks.reduce(0) { $0 + $1.readBytesPerSecond }
-    }
-
-    private var writeRate: Double {
-        disks.reduce(0) { $0 + $1.writeBytesPerSecond }
-    }
-
-    private var deviceDescription: String {
-        if disks.isEmpty { return volume.mountPath }
-        if sharesDevice { return L10n.text("与其他卷共享设备") }
-        if disks.count > 1 { return L10n.text("存储集合") }
-        return L10n.text("设备实时吞吐")
-    }
-
-    private func rate(_ label: String, _ value: Double, color: Color) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(.caption2.weight(.semibold))
-            Text(ByteRateFormatter.rate(value))
-                .monospacedDigit()
-        }
-            .font(.caption.monospaced().weight(.medium))
-            .foregroundStyle(color)
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
     }
 }
 
@@ -1438,6 +1026,12 @@ enum ProcessTableRowPresentation: Identifiable {
     }
 }
 
+private struct ProcessQueryKey: Equatable {
+    let revision: ProcessTableRevision
+    let sort: ProcessTableSortRevision
+    let active: Bool
+}
+
 private struct ProcessTableSortRevision: Equatable {
     let key: ProcessSortKey
     let ascending: Bool
@@ -1453,12 +1047,14 @@ struct ProcessTable: View {
     var systemLayerActivity: SystemLayerActivity?
     let contentRevision: ProcessTableRevision
     let selectedProcessID: ProcessActivity.ID?
+    let focusTableRequest: Int
     var limit: Int? = nil
     var pageSize: Int? = nil
     var scrollAxes: Axis.Set = .horizontal
     let hoverCoordinator: ProcessHoverCoordinator
     let onSelect: (ProcessActivity) -> Void
     var isLoading = false
+    let loadingCount: Int
     var emptyStateTitle: String?
     var emptyStateSymbol = "waveform.path.ecg"
     @Environment(\.isWindowLiveResizing) private var isWindowLiveResizing
@@ -1466,22 +1062,34 @@ struct ProcessTable: View {
     @State private var ascending = Self.defaultSortAscending
     @State private var columnWidths = ProcessColumnWidths.load()
     @State private var availableTableWidth: CGFloat = 0
+    @State private var viewport = ProcessTableViewportWidthCoalescer()
     @State private var isSystemLayerExplanationPresented = false
     @State private var cachedVisibleRows: [ProcessTableRowPresentation] = []
     @State private var pageIndex = 0
     @State private var totalPages = 1
+    @State private var sortedRows: [ActiveAppRow] = []
+    @State private var submitted: ProcessQueryKey?
+    @State private var committed: ProcessQueryKey?
+    @State private var queryTask: Task<Void, Never>?
+    @State private var showQueryProgress = false
+    @State private var pageWritePeak: Double = 0
+    @State private var keyboardID: String?
+    @FocusState private var tableFocused: Bool
+    @Environment(\.isCachedPageActive) private var pageActive
 
     init(
         processes: [ProcessActivity],
         systemLayerActivity: SystemLayerActivity? = nil,
         contentRevision: ProcessTableRevision = ProcessTableRevision(),
         selectedProcessID: ProcessActivity.ID?,
+        focusTableRequest: Int = 0,
         limit: Int? = nil,
         pageSize: Int? = nil,
         scrollAxes: Axis.Set = .horizontal,
         hoverCoordinator: ProcessHoverCoordinator,
         onSelect: @escaping (ProcessActivity) -> Void,
         isLoading: Bool = false,
+        loadingCount: Int = 0,
         emptyStateTitle: String? = nil,
         emptyStateSymbol: String = "waveform.path.ecg"
     ) {
@@ -1489,30 +1097,35 @@ struct ProcessTable: View {
         self.systemLayerActivity = systemLayerActivity
         self.contentRevision = contentRevision
         self.selectedProcessID = selectedProcessID
+        self.focusTableRequest = focusTableRequest
         self.limit = limit
         self.pageSize = pageSize
         self.scrollAxes = scrollAxes
         self.hoverCoordinator = hoverCoordinator
         self.onSelect = onSelect
         self.isLoading = isLoading
+        self.loadingCount = loadingCount
         self.emptyStateTitle = emptyStateTitle
         self.emptyStateSymbol = emptyStateSymbol
     }
 
     var body: some View {
-        let displayedColumnWidths = columnWidths.adapted(to: availableTableWidth)
+        // AppKit rounds the sizes of individual resize handles and columns to pixels.
+        let displayedColumnWidths = columnWidths.adapted(to: floor(availableTableWidth) - 1)
 
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                ScrollView(scrollAxes) {
+                ScrollView(scrollAxes.contains(.vertical) && displayedColumnWidths.tableWidth <= availableTableWidth
+                           ? .vertical : scrollAxes) {
                     VStack(spacing: 0) {
                         processColumns(widths: displayedColumnWidths, isHeader: true)
                             .padding(.horizontal, 14)
                             .frame(height: ProcessTableLayoutContract.headerHeight)
+                            .background(InstrumentDesign.ColorRole.diskRead.opacity(0.055))
                             .id(Self.topAnchorID)
                         Divider()
 
-                        if isLoading, cachedVisibleRows.isEmpty {
+                        if isLoading || committed == nil, cachedVisibleRows.isEmpty {
                             loadingRows(widths: displayedColumnWidths)
                         } else if cachedVisibleRows.isEmpty {
                             ContentUnavailableView(
@@ -1524,20 +1137,15 @@ struct ProcessTable: View {
                         } else {
                             VStack(spacing: 0) {
                                 ForEach(cachedVisibleRows) { row in
-                                    activeRow(row, widths: displayedColumnWidths)
-                                    Divider().padding(.leading, 8)
+                                    activeRow(row, widths: displayedColumnWidths).id(row.id)
+                                    Divider().opacity(0.42).padding(.leading, 54)
                                 }
                             }
                         }
                     }
                     .frame(width: displayedColumnWidths.tableWidth, alignment: .leading)
                     .background {
-                        ProcessTableScrollObserver(
-                            isWindowLiveResizing: isWindowLiveResizing,
-                            onStart: hoverCoordinator.scrollingStarted,
-                            onEnd: finishScrolling,
-                            onViewportWidth: updateAvailableTableWidth
-                        )
+                        ProcessTableScrollObserver(onStart: hoverCoordinator.scrollingStarted, onEnd: finishScrolling)
                     }
                 }
                 .frame(
@@ -1548,8 +1156,23 @@ struct ProcessTable: View {
                 .scrollIndicators(.automatic)
                 .defaultScrollAnchor(.topLeading)
 
-                if pageSize != nil, !cachedVisibleRows.isEmpty {
-                    pagination(proxy: proxy)
+                if pageSize != nil {
+                    if !cachedVisibleRows.isEmpty { pagination(proxy: proxy) }
+                    else if isLoading || committed == nil {
+                        DashboardShape(width: 108, height: 14).frame(maxWidth: .infinity).frame(height: 42)
+                            .background(.bar).overlay(alignment: .top) { Divider() }
+                    }
+                }
+            }
+            .background {
+                // The clip view can be narrower than the table itself. Feeding its
+                // width back into column sizing causes a shrink loop with legacy scrollers.
+                GeometryReader { container in
+                    Color.clear
+                        .onChange(of: container.size.width, initial: true) { _, value in updateAvailableTableWidth(value) }
+                        .onChange(of: isWindowLiveResizing) { _, resizing in
+                            if !resizing { updateAvailableTableWidth(container.size.width, force: true) }
+                        }
                 }
             }
             .onHover { isHovered in
@@ -1558,26 +1181,70 @@ struct ProcessTable: View {
                     processes: processes,
                     systemLayerActivity: systemLayerActivity
                 )
-                if !isHovered {
+                if !isHovered && keyboardID == nil {
                     refreshCachedRows()
                 }
             }
-            .onAppear { refreshCachedRows() }
+            .focusable().focusEffectDisabled().focused($tableFocused)
+            .overlay(alignment: .bottom) {
+                if tableFocused && keyboardID == nil {
+                    Capsule().fill(Color.accentColor).frame(width: 24, height: 2).padding(.bottom, 3)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .onChange(of: focusTableRequest) { _, _ in
+                tableFocused = true
+                if submitted == committed { _ = moveSelection(by: 1, proxy: proxy) }
+            }
+            .onKeyPress(.downArrow) { moveSelection(by: 1, proxy: proxy) }
+            .onKeyPress(.upArrow) { moveSelection(by: -1, proxy: proxy) }
+            .onKeyPress(.return) {
+                guard let row = cachedVisibleRows.first(where: { $0.id == keyboardID }),
+                      case let .process(item) = row else { return .ignored }
+                select(item.process)
+                return .handled
+            }
+            .onKeyPress(.escape) { keyboardID = nil; refreshCachedRows(); return .handled }
+            .onChange(of: tableFocused) { _, focused in
+                if !focused { keyboardID = nil; refreshCachedRows() }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if showQueryProgress && submitted != committed {
+                    ProgressView().controlSize(.small).padding(10)
+                } else if submitted == committed && committed?.revision.sample != contentRevision.sample,
+                          hoverCoordinator.frozenProcesses != nil || keyboardID != nil {
+                    Label(L10n.text("有更新"), systemImage: "arrow.clockwise")
+                        .font(.caption).foregroundStyle(InstrumentDesign.ColorRole.diskRead).padding(14)
+                }
+            }
+            .task(id: submitted != committed && pageActive) {
+                showQueryProgress = false
+                guard pageActive, submitted != committed else { return }
+                try? await Task.sleep(for: .milliseconds(160))
+                if !Task.isCancelled { showQueryProgress = true }
+            }
+            .onChange(of: pageActive, initial: true) { _, active in
+                if active { refreshCachedRows() } else { cancelQuery() }
+            }
             .onChange(of: contentRevision) { oldRevision, newRevision in
                 let queryChanged = oldRevision.query != newRevision.query
+                if queryChanged { keyboardID = nil; hoverCoordinator.reset() }
+                guard queryChanged || (keyboardID == nil && hoverCoordinator.frozenProcesses == nil) else { return }
                 guard Self.shouldRefreshContent(
                     oldRevision: oldRevision,
                     newRevision: newRevision,
                     isScrolling: hoverCoordinator.isScrolling
                 ) else { return }
-                refreshCachedRows(requestedPage: queryChanged ? 0 : pageIndex)
+                refreshCachedRows(requestedPage: queryChanged ? 0 : nil)
                 if queryChanged { scrollToTop(proxy) }
             }
             .onChange(of: sortRevision) { _, _ in
+                keyboardID = nil
                 refreshCachedRows(requestedPage: 0)
                 scrollToTop(proxy)
             }
             .onDisappear {
+                cancelQuery()
                 hoverCoordinator.reset()
             }
         }
@@ -1627,12 +1294,17 @@ struct ProcessTable: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 42)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .background(InstrumentDesign.ColorRole.diskRead.opacity(0.028))
+        .overlay(alignment: .leading) {
+            Label(L10n.text("全盘 I/O 合计"), systemImage: "internaldrive")
+                .font(.caption).foregroundStyle(.secondary).padding(.leading, 16)
+        }
+        .overlay(alignment: .top) { Divider().opacity(0.65) }
     }
 
     private func showPage(_ requestedPage: Int, proxy: ScrollViewProxy) {
-        refreshCachedRows(requestedPage: requestedPage)
+        keyboardID = nil
+        projectPage(requestedPage)
         scrollToTop(proxy)
     }
 
@@ -1646,14 +1318,18 @@ struct ProcessTable: View {
         hoverCoordinator.scrollingEnded()
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled, !hoverCoordinator.isScrolling else { return }
+            guard !Task.isCancelled, !hoverCoordinator.isScrolling, keyboardID == nil else { return }
             refreshCachedRows()
         }
     }
 
-    private func updateAvailableTableWidth(_ width: CGFloat) {
-        guard width.isFinite, width > 0, abs(width - availableTableWidth) > 0.5 else { return }
-        availableTableWidth = width
+    private func updateAvailableTableWidth(_ width: CGFloat, force: Bool = false) {
+        let style = NSScroller.preferredScrollerStyle
+        let gutter = scrollAxes.contains(.vertical) && style == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: style) : 0
+        guard let next = viewport.reportableWidth(width - gutter, isWindowLiveResizing: isWindowLiveResizing,
+                                                   force: force) else { return }
+        availableTableWidth = next
     }
 
     @ViewBuilder
@@ -1673,7 +1349,7 @@ struct ProcessTable: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(ProcessRowButtonStyle(
-                isSelected: selectedProcessID == process.id,
+                isSelected: selectedProcessID == process.id || keyboardID == process.id,
                 isHovered: hoverCoordinator.activeProcessID == process.id
             ))
             .frame(height: ProcessTableLayoutContract.rowHeight)
@@ -1730,7 +1406,7 @@ struct ProcessTable: View {
             sortButton("上传平均", key: .networkUpload, width: widths[.networkUpload])
             resizeHandle(after: .networkUpload, widths: widths)
         }
-        .font(.caption.weight(isHeader ? .semibold : .regular))
+        .font(.system(size: 12, weight: isHeader ? .semibold : .regular))
         .foregroundStyle(.secondary)
     }
 
@@ -1740,14 +1416,14 @@ struct ProcessTable: View {
     ) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 9) {
-                ProcessIcon(process: presentation.process, size: 26)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(presentation.displayName)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text(presentation.subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                ProcessIcon(process: presentation.process, size: 29)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(presentation.displayName).font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary).lineLimit(1).truncationMode(.middle)
+                    if presentation.process.memberCount > 1 {
+                        Text(L10n.format("%d 个进程", presentation.process.memberCount))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
             }
             .frame(width: widths[.application], alignment: .leading)
@@ -1759,6 +1435,15 @@ struct ProcessTable: View {
             metricText(presentation.totalWrite, width: widths[.writeTotal])
             columnGap()
             metricText(presentation.currentWrite, width: widths[.writeCurrent])
+                .fontWeight(.medium)
+                .background(alignment: .trailing) {
+                    let rate = presentation.process.currentWriteBytesPerSecond
+                    if pageWritePeak > 0, rate > 0, !presentation.process.currentUnavailableMetrics.contains(.write) {
+                        RoundedRectangle(cornerRadius: 5).fill(InstrumentDesign.ColorRole.diskWrite.opacity(0.115))
+                            .frame(width: widths[.writeCurrent] * min(1, rate / pageWritePeak), height: 24)
+                            .offset(x: 4).accessibilityHidden(true).allowsHitTesting(false)
+                    }
+                }
             columnGap()
             metricText(presentation.peakWrite, width: widths[.writePeak])
             columnGap()
@@ -1817,7 +1502,7 @@ struct ProcessTable: View {
 
     private func loadingRows(widths: ProcessColumnWidths) -> some View {
         VStack(spacing: 0) {
-            ForEach(0..<ProcessTableLayoutContract.loadingRowCount, id: \.self) { _ in
+            ForEach(0..<min(pageSize ?? Self.appsPageSize, loadingCount > 0 ? loadingCount : ProcessTableLayoutContract.loadingRowCount), id: \.self) { _ in
                 loadingProcessColumns(widths: widths)
                     .padding(.horizontal, 14)
                     .frame(height: ProcessTableLayoutContract.rowHeight)
@@ -1863,7 +1548,10 @@ struct ProcessTable: View {
     }
 
     private func metricText(_ text: String, width: CGFloat) -> some View {
-        Text(text)
+        let missing = text == L10n.text("缺口")
+        return Text(verbatim: missing ? "—" : text)
+            .foregroundStyle(missing ? .tertiary : .primary)
+            .accessibilityLabel(text)
             .monospacedDigit()
             .lineLimit(1)
             .minimumScaleFactor(0.75)
@@ -1916,11 +1604,11 @@ struct ProcessTable: View {
             }
             .padding(.horizontal, 5)
             .frame(width: width, height: 34, alignment: key == .name ? .leading : .trailing)
-            .foregroundStyle(sortKey == key ? Color.primary : Color.secondary)
+            .foregroundStyle(sortKey == key ? InstrumentDesign.ColorRole.diskRead : Color.secondary)
             .background {
                 if sortKey == key {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.primary.opacity(0.055))
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(InstrumentDesign.ColorRole.diskRead.opacity(0.10))
                         .padding(.vertical, 3)
                 }
             }
@@ -1931,30 +1619,58 @@ struct ProcessTable: View {
         .accessibilityLabel(L10n.format("按%@排序", L10n.text(title)))
     }
 
-    private var systemLayerSource: SystemLayerActivity? {
-        hoverCoordinator.frozenProcesses == nil
-            ? systemLayerActivity
-            : hoverCoordinator.frozenSystemLayerActivity
+    private func cancelQuery() {
+        queryTask?.cancel()
+        queryTask = nil
+        submitted = committed
     }
 
     private func refreshCachedRows(requestedPage: Int? = nil) {
-        let sortedRows = Self.visibleRows(
-            Self.rows(from: processSource, systemLayerActivity: systemLayerSource),
-            limit: limit,
-            sortKey: sortKey,
-            ascending: ascending
-        )
-        let projection = Self.page(
-            sortedRows,
-            pageSize: pageSize,
-            requestedPage: requestedPage ?? pageIndex
-        )
+        guard pageActive, !isLoading else { return }
+        let key = ProcessQueryKey(revision: contentRevision, sort: sortRevision, active: pageActive)
+        guard key != submitted else { return }
+        let debounce = submitted?.revision.query != contentRevision.query && !contentRevision.query.isEmpty
+        cancelQuery()
+        submitted = key
+        let input = processes, system = systemLayerActivity
+        queryTask = Task { @MainActor in
+            if debounce { try? await Task.sleep(for: .milliseconds(90)) }
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .userInitiated) { [limit] in
+                let matches = ProcessesView.filter(input, query: key.revision.query)
+                guard !Task.isCancelled else { return [ActiveAppRow]() }
+                return Self.visibleRows(Self.rows(from: matches, systemLayerActivity: system),
+                                        limit: limit, sortKey: key.sort.key, ascending: key.sort.ascending)
+            }
+            let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, submitted == key else { return }
+            sortedRows = result
+            committed = key
+            projectPage(requestedPage ?? pageIndex)
+        }
+    }
+
+    private func projectPage(_ requestedPage: Int) {
+        let projection = Self.page(sortedRows, pageSize: pageSize, requestedPage: requestedPage)
+        pageWritePeak = projection.rows.compactMap { $0.metric(for: .writeCurrent) }.max() ?? 0
         cachedVisibleRows = projection.rows.map(Self.presentation)
         pageIndex = projection.pageIndex
         totalPages = projection.totalPages
     }
 
-    private static func rows(
+    private func moveSelection(by delta: Int, proxy: ScrollViewProxy) -> KeyPress.Result {
+        guard !sortedRows.isEmpty, submitted == committed else { return .ignored }
+        let size = pageSize ?? sortedRows.count
+        let local = cachedVisibleRows.firstIndex { $0.id == keyboardID }
+        let index = min(sortedRows.count - 1, max(0, pageIndex * size + (local.map { $0 + delta } ?? 0)))
+        let id = sortedRows[index].id
+        if pageIndex != index / size { projectPage(index / size) }
+        keyboardID = id
+        Task { @MainActor in proxy.scrollTo(id) }
+        return .handled
+    }
+
+    nonisolated static func rows(
         from processes: [ProcessActivity],
         systemLayerActivity: SystemLayerActivity?
     ) -> [ActiveAppRow] {
@@ -1967,9 +1683,9 @@ struct ProcessTable: View {
         switch row {
         case let .process(process):
             let missing = L10n.text("缺口")
-            let cpu = PercentFormatter.cpu(process.currentCPUPercent)
-            let currentRead = ByteRateFormatter.rate(process.currentReadBytesPerSecond)
-            let currentWrite = ByteRateFormatter.rate(process.currentWriteBytesPerSecond)
+            let cpu = process.currentUnavailableMetrics.contains(.cpu) ? missing : PercentFormatter.cpu(process.currentCPUPercent)
+            let currentRead = process.currentUnavailableMetrics.contains(.read) ? missing : ByteRateFormatter.rate(process.currentReadBytesPerSecond)
+            let currentWrite = process.currentUnavailableMetrics.contains(.write) ? missing : ByteRateFormatter.rate(process.currentWriteBytesPerSecond)
             return .process(ProcessRowPresentation(
                 process: process,
                 displayName: process.localizedDisplayName,
@@ -1977,7 +1693,7 @@ struct ProcessTable: View {
                     ? L10n.format("%d 个进程 · 全盘合计", process.memberCount)
                     : L10n.text("全盘 I/O 合计"),
                 cpu: cpu,
-                totalWrite: ByteRateFormatter.bytes(process.totalWriteBytes),
+                totalWrite: row.writtenBytes.map(ByteRateFormatter.bytes) ?? missing,
                 currentWrite: currentWrite,
                 peakWrite: ByteRateFormatter.rate(process.peakWriteBytesPerSecond),
                 networkDownload: process.isNetworkAvailable
@@ -2023,7 +1739,7 @@ struct ProcessTable: View {
         }
     }
 
-    static func visibleRows(
+    nonisolated static func visibleRows(
         _ rows: [ActiveAppRow],
         limit: Int?,
         sortKey: ProcessSortKey,
@@ -2070,17 +1786,11 @@ struct ProcessTable: View {
         if !selected.contains(where: \.isSystemLayer) {
             selected.removeLast()
             selected.append(systemLayer)
-            selected.sort { lhs, rhs in
-                guard let leftIndex = sorted.firstIndex(where: { $0.id == lhs.id }),
-                      let rightIndex = sorted.firstIndex(where: { $0.id == rhs.id })
-                else { return lhs.id < rhs.id }
-                return leftIndex < rightIndex
-            }
         }
         return selected
     }
 
-    static func page(
+    nonisolated static func page(
         _ rows: [ActiveAppRow],
         pageSize: Int?,
         requestedPage: Int
@@ -2098,10 +1808,6 @@ struct ProcessTable: View {
             pageIndex: pageIndex,
             totalPages: totalPages
         )
-    }
-
-    private var processSource: [ProcessActivity] {
-        hoverCoordinator.frozenProcesses ?? processes
     }
 
     private func select(_ process: ProcessActivity) {
@@ -2163,126 +1869,41 @@ struct ProcessTableViewportWidthCoalescer {
 }
 
 private struct ProcessTableScrollObserver: NSViewRepresentable {
-    let isWindowLiveResizing: Bool
     let onStart: @MainActor () -> Void
     let onEnd: @MainActor () -> Void
-    let onViewportWidth: @MainActor (CGFloat) -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            isWindowLiveResizing: isWindowLiveResizing,
-            onStart: onStart,
-            onEnd: onEnd,
-            onViewportWidth: onViewportWidth
-        )
+    func makeNSView(context: Context) -> Observer { Observer() }
+    func updateNSView(_ view: Observer, context: Context) {
+        view.onStart = onStart
+        view.onEnd = onEnd
+        view.attach()
     }
 
-    func makeNSView(context: Context) -> NSView {
-        NSView()
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.onStart = onStart
-        context.coordinator.onEnd = onEnd
-        context.coordinator.onViewportWidth = onViewportWidth
-        context.coordinator.updateLiveResizeState(isWindowLiveResizing)
-        DispatchQueue.main.async {
-            context.coordinator.observe(nsView.enclosingScrollView)
+    final class Observer: NSView {
+        var onStart: (() -> Void)?
+        var onEnd: (() -> Void)?
+        private weak var observed: NSScrollView?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            attach()
         }
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.stopObserving()
-    }
-
-    @MainActor
-    final class Coordinator {
-        var onStart: @MainActor () -> Void
-        var onEnd: @MainActor () -> Void
-        var onViewportWidth: @MainActor (CGFloat) -> Void
-        private var isWindowLiveResizing: Bool
-        private var viewportWidthCoalescer = ProcessTableViewportWidthCoalescer()
-        private weak var scrollView: NSScrollView?
-        private var observers: [NSObjectProtocol] = []
-
-        init(
-            isWindowLiveResizing: Bool,
-            onStart: @escaping @MainActor () -> Void,
-            onEnd: @escaping @MainActor () -> Void,
-            onViewportWidth: @escaping @MainActor (CGFloat) -> Void
-        ) {
-            self.isWindowLiveResizing = isWindowLiveResizing
-            self.onStart = onStart
-            self.onEnd = onEnd
-            self.onViewportWidth = onViewportWidth
-        }
-
-        func updateLiveResizeState(_ isLiveResizing: Bool) {
-            let didEndLiveResize = isWindowLiveResizing && !isLiveResizing
-            isWindowLiveResizing = isLiveResizing
-            if didEndLiveResize {
-                reportViewportWidth(force: true)
+        func attach() {
+            let scroll = window == nil ? nil : enclosingScrollView
+            guard observed !== scroll else { return }
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            observed = scroll
+            if let scroll {
+                center.addObserver(self, selector: #selector(started), name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+                center.addObserver(self, selector: #selector(ended), name: NSScrollView.didEndLiveScrollNotification, object: scroll)
             }
         }
-
-        func observe(_ nextScrollView: NSScrollView?) {
-            guard scrollView !== nextScrollView else { return }
-            stopObserving()
-            guard let nextScrollView else { return }
-            scrollView = nextScrollView
-            let clipView = nextScrollView.contentView
-            clipView.postsFrameChangedNotifications = true
-            let center = NotificationCenter.default
-            observers = [
-                center.addObserver(
-                    forName: NSScrollView.willStartLiveScrollNotification,
-                    object: nextScrollView,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.onStart() }
-                },
-                center.addObserver(
-                    forName: NSScrollView.didEndLiveScrollNotification,
-                    object: nextScrollView,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.onEnd() }
-                },
-                center.addObserver(
-                    forName: NSView.frameDidChangeNotification,
-                    object: clipView,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.reportViewportWidth() }
-                }
-            ]
-            reportViewportWidth(force: true)
-            DispatchQueue.main.async { [weak self] in
-                self?.reportViewportWidth(force: true)
-            }
-        }
-
-        private func reportViewportWidth(force: Bool = false) {
-            guard let scrollView else { return }
-            guard let width = viewportWidthCoalescer.reportableWidth(
-                scrollView.contentView.bounds.width,
-                isWindowLiveResizing: isWindowLiveResizing,
-                force: force
-            ) else { return }
-            onViewportWidth(width)
-        }
-
-        func stopObserving() {
-            let center = NotificationCenter.default
-            observers.forEach(center.removeObserver)
-            observers.removeAll()
-            scrollView = nil
-            viewportWidthCoalescer = ProcessTableViewportWidthCoalescer()
-        }
+        @objc private func started() { onStart?() }
+        @objc private func ended() { onEnd?() }
     }
 }
 
-enum ActiveAppRow: Identifiable {
+enum ActiveAppRow: Identifiable, Sendable {
     case process(ProcessActivity)
     case systemLayer(SystemLayerActivity)
 
@@ -2300,17 +1921,24 @@ enum ActiveAppRow: Identifiable {
         }
     }
 
+    var writtenBytes: UInt64? {
+        switch self {
+        case .process(let app): app.intervalUnavailableMetrics.contains(.write) ? nil : app.totalWriteBytes
+        case .systemLayer(let layer): layer.totalWriteBytes
+        }
+    }
+
     func metric(for key: ProcessSortKey) -> Double? {
         switch (self, key) {
-        case (_, .name): nil
-        case let (.process(value), .cpuCurrent): value.currentCPUPercent
-        case let (.process(value), .writeTotal): Double(value.totalWriteBytes)
-        case let (.process(value), .writeCurrent): value.currentWriteBytesPerSecond
+        case (_, .name), (.systemLayer, .readCurrent): nil
+        case let (.process(value), .readCurrent): value.currentUnavailableMetrics.contains(.read) ? nil : value.currentReadBytesPerSecond
+        case let (.process(value), .cpuCurrent): value.currentUnavailableMetrics.contains(.cpu) ? nil : value.currentCPUPercent
+        case (_, .writeTotal): writtenBytes.map { Double($0) }
+        case let (.process(value), .writeCurrent): value.currentUnavailableMetrics.contains(.write) ? nil : value.currentWriteBytesPerSecond
         case let (.process(value), .writePeak): value.peakWriteBytesPerSecond
         case let (.process(value), .networkDownload): value.isNetworkAvailable ? value.averageNetworkReceiveBytesPerSecond : nil
         case let (.process(value), .networkUpload): value.isNetworkAvailable ? value.averageNetworkSendBytesPerSecond : nil
         case let (.systemLayer(value), .cpuCurrent): value.currentCPUPercent
-        case let (.systemLayer(value), .writeTotal): value.totalWriteBytes.map(Double.init)
         case let (.systemLayer(value), .writeCurrent): value.currentWriteBytesPerSecond
         case let (.systemLayer(value), .writePeak): value.peakWriteBytesPerSecond
         case let (.systemLayer(value), .networkDownload): value.averageNetworkReceiveBytesPerSecond
@@ -2361,7 +1989,7 @@ private struct ProcessRowButtonStyle: ButtonStyle {
     private func backgroundColor(isPressed: Bool) -> Color {
         if isPressed { return Color.accentColor.opacity(0.20) }
         if isSelected { return Color.accentColor.opacity(0.12) }
-        if isHovered { return Color.primary.opacity(0.035) }
+        if isHovered { return Color.accentColor.opacity(0.052) }
         return .clear
     }
 }
@@ -2533,7 +2161,8 @@ private struct ProcessColumnResizeHandle: View {
     }
 }
 
-enum ProcessSortKey: Equatable {
+enum ProcessSortKey: Equatable, Sendable {
+    case readCurrent
     case name
     case cpuCurrent
     case writeTotal

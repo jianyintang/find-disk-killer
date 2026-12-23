@@ -58,7 +58,9 @@ struct AgentStorageTimeRange: Equatable, Hashable, Sendable {
 
     func cutoffDate(relativeTo referenceDate: Date) -> Date? {
         guard let inactiveDays else { return nil }
-        return Calendar.current.date(byAdding: .day, value: -inactiveDays, to: referenceDate)
+        // A short local day must never make a conversation eligible early.
+        guard let calendarLimit = Calendar.current.date(byAdding: .day, value: -inactiveDays, to: referenceDate) else { return nil }
+        return min(calendarLimit, referenceDate.addingTimeInterval(-Double(inactiveDays) * 86_400))
     }
 
     func includes(updatedAt: Date, relativeTo referenceDate: Date) -> Bool {

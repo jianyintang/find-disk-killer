@@ -38,7 +38,15 @@ public final class MonitorStore {
             )
         }
     }
-    public var isFollowingLive = true
+    /// Changes even if a stop and restart occur within one run-loop turn.
+    public private(set) var monitoringEpoch = 0
+    public private(set) var sampleRevision = 0
+    public private(set) var processSummaryDate: Date?
+    public private(set) var processSummaryRange: SampleRange?
+    @ObservationIgnored private var orderedSamples = true
+    private var leaders = ProcessLeaders()
+    private var rates = RecentRates()
+
     public static let defaultSamplingInterval: TimeInterval = 3
     public static let samplingIntervalRange: ClosedRange<TimeInterval> = 1...60
     public private(set) var samplingInterval = defaultSamplingInterval
@@ -46,15 +54,9 @@ public final class MonitorStore {
     public static let elevatedDeviceWriteRate = 20_000_000.0
     private static let elevatedProcessWriteRate = 5_000_000.0
 
-    public var currentReadRate: Double {
-        recentDiskAverage(\.readBytesPerSecond)
-    }
-    public var currentWriteRate: Double {
-        recentDiskAverage(\.writeBytesPerSecond)
-    }
-    public var currentAttributedProcessWriteRate: Double {
-        recentProcessWriteAverage()
-    }
+    public var currentReadRate: Double { rates.read }
+    public var currentWriteRate: Double { rates.write }
+    public var currentAttributedProcessWriteRate: Double { rates.attributedWrite }
     public var currentUnattributedWriteRate: Double {
         guard isDiskAvailable, isProcessWriteAttributionAvailable else { return 0 }
         return max(0, currentWriteRate - currentAttributedProcessWriteRate)
@@ -64,61 +66,59 @@ public final class MonitorStore {
         guard currentWriteRate > 0 else { return 1 }
         return min(1, currentAttributedProcessWriteRate / currentWriteRate)
     }
-    public var currentCPUPercent: Double {
-        recentSystemAverage(\.cpuPercent)
-    }
-    public var currentNetworkReceiveRate: Double {
-        recentSystemAverage(\.networkReceiveBytesPerSecond)
-    }
-    public var currentNetworkSendRate: Double {
-        recentSystemAverage(\.networkSendBytesPerSecond)
-    }
+    public var currentCPUPercent: Double { rates.cpu }
+    public var currentNetworkReceiveRate: Double { rates.receive }
+    public var currentNetworkSendRate: Double { rates.send }
     public var currentMemoryUsedBytes: UInt64 {
         systemMemory?.usedBytes ?? 0
     }
-    public var topWriter: ProcessActivity? {
-        processes
-            .filter { !$0.currentUnavailableMetrics.contains(.write) }
-            .max { $0.currentWriteBytesPerSecond < $1.currentWriteBytesPerSecond }
-    }
-    public var topCPUProcess: ProcessActivity? {
-        processes
-            .filter { !$0.currentUnavailableMetrics.contains(.cpu) }
-            .max { $0.currentCPUPercent < $1.currentCPUPercent }
-    }
-    public var topNetworkProcess: ProcessActivity? {
-        processes.filter(\.isNetworkAvailable).max {
-            ($0.currentNetworkReceiveBytesPerSecond + $0.currentNetworkSendBytesPerSecond)
-                < ($1.currentNetworkReceiveBytesPerSecond + $1.currentNetworkSendBytesPerSecond)
+    public var topWriter: ProcessActivity? { leaders.write }
+    public var topCPUProcess: ProcessActivity? { leaders.cpu }
+    public var topNetworkProcess: ProcessActivity? { leaders.network }
+
+    private struct ProcessLeaders: Sendable {
+        var write: ProcessActivity?
+        var cpu: ProcessActivity?
+        var network: ProcessActivity?
+
+        init(_ processes: [ProcessActivity] = []) {
+            for app in processes {
+                if !app.currentUnavailableMetrics.contains(.write),
+                   app.currentWriteBytesPerSecond > (write?.currentWriteBytesPerSecond ?? -.infinity) { write = app }
+                if !app.currentUnavailableMetrics.contains(.cpu),
+                   app.currentCPUPercent > (cpu?.currentCPUPercent ?? -.infinity) { cpu = app }
+                if app.isNetworkAvailable, network.map({
+                    $0.currentNetworkReceiveBytesPerSecond + $0.currentNetworkSendBytesPerSecond
+                        < app.currentNetworkReceiveBytesPerSecond + app.currentNetworkSendBytesPerSecond
+                }) ?? true { network = app }
+            }
         }
     }
 
-    private func recentDiskAverage(
-        _ value: KeyPath<ThroughputPoint, Double?>
-    ) -> Double {
-        guard let end = points.last?.timestamp else { return 0 }
-        return timeWeightedAverage(
-            points.compactMap { point in
-                point[keyPath: value].map {
-                    TimedRate(timestamp: point.timestamp, duration: point.sampleDuration, value: $0)
-                }
-            },
-            endingAt: end
-        )
+    private struct RecentRates: Equatable {
+        var read = 0.0, write = 0.0, cpu = 0.0, receive = 0.0, send = 0.0, attributedWrite = 0.0
     }
 
-    private func recentSystemAverage(
-        _ value: KeyPath<SystemResourcePoint, Double?>
-    ) -> Double {
-        guard let end = systemPoints.last?.timestamp else { return 0 }
-        return timeWeightedAverage(
-            systemPoints.compactMap { point in
+    private func publishRecentRates(at date: Date) {
+        let disk = recentWindow(points, endingAt: date, ordered: orderedSamples, timestamp: \.timestamp)
+        let system = recentWindow(systemPoints, endingAt: date, ordered: orderedSamples, timestamp: \.timestamp)
+        func average<P>(_ slice: ArraySlice<P>, duration: KeyPath<P, Double>,
+                        timestamp: KeyPath<P, Date>, value: KeyPath<P, Double?>) -> Double {
+            timeWeightedAverage(slice.compactMap { point in
                 point[keyPath: value].map {
-                    TimedRate(timestamp: point.timestamp, duration: point.sampleDuration, value: $0)
+                    TimedRate(timestamp: point[keyPath: timestamp], duration: point[keyPath: duration], value: $0)
                 }
-            },
-            endingAt: end
+            }, endingAt: date)
+        }
+        let next = RecentRates(
+            read: average(disk, duration: \.sampleDuration, timestamp: \.timestamp, value: \.readBytesPerSecond),
+            write: average(disk, duration: \.sampleDuration, timestamp: \.timestamp, value: \.writeBytesPerSecond),
+            cpu: average(system, duration: \.sampleDuration, timestamp: \.timestamp, value: \.cpuPercent),
+            receive: average(system, duration: \.sampleDuration, timestamp: \.timestamp, value: \.networkReceiveBytesPerSecond),
+            send: average(system, duration: \.sampleDuration, timestamp: \.timestamp, value: \.networkSendBytesPerSecond),
+            attributedWrite: recentProcessWriteAverage()
         )
+        if next != rates { rates = next }
     }
 
     private struct ProcessKey: Hashable, Sendable {
@@ -388,6 +388,14 @@ public final class MonitorStore {
     }
 
     public func resetCounterBaselines() {
+        monitoringEpoch &+= 1
+        rates = RecentRates()
+        leaders = ProcessLeaders()
+        processSummaryDate = nil
+        processSummaryRange = nil
+        processSummaryGeneration &+= 1
+        processSummaryTask?.cancel()
+        processSummaryRevision &+= 1
         counterBaselineGeneration &+= 1
         priorProcesses.removeAll(keepingCapacity: true)
         processClassifications.removeAll(keepingCapacity: true)
@@ -426,6 +434,14 @@ public final class MonitorStore {
         processSummaryTask = nil
         processSummaryGeneration += 1
 
+        monitoringEpoch &+= 1
+        sampleRevision &+= 1
+        processSummaryRevision &+= 1
+        processSummaryDate = nil
+        processSummaryRange = nil
+        rates = RecentRates()
+        leaders = ProcessLeaders()
+        orderedSamples = true
         points.removeAll(keepingCapacity: true)
         systemPoints.removeAll(keepingCapacity: true)
         disks.removeAll(keepingCapacity: true)
@@ -463,6 +479,7 @@ public final class MonitorStore {
         let hasPriorSample = priorUptime != nil
         let duration = max(0.1, snapshot.uptime - (priorUptime ?? snapshot.uptime))
         priorUptime = snapshot.uptime
+        if let prior = points.last?.timestamp, snapshot.date < prior { orderedSamples = false }
         lastUpdatedAt = snapshot.date
         if (!snapshot.volumes.isEmpty || volumes.isEmpty), volumes != snapshot.volumes {
             volumes = snapshot.volumes
@@ -494,6 +511,8 @@ public final class MonitorStore {
             processes: processResult
         )
         trimHistoryIfNeeded(at: snapshot.date)
+        publishRecentRates(at: snapshot.date)
+        sampleRevision &+= 1
         scheduleProcessSummaryRebuild(at: snapshot.date, priority: .utility)
         updateHealth(at: snapshot.date)
 
@@ -1087,7 +1106,6 @@ public final class MonitorStore {
             selectedRange.seconds,
             max(1, date.timeIntervalSince(startedAt ?? date))
         )
-        selectedCoverage = min(1, observedDuration / selectedRange.seconds)
 
         processSummaryTask?.cancel()
         processSummaryGeneration += 1
@@ -1097,7 +1115,7 @@ public final class MonitorStore {
         let systemLayerSnapshot = systemLayerHistory
         let range = selectedRange
         let processNetworkAvailable = isProcessNetworkAvailable
-        let worker = Task<([ProcessActivity], SystemLayerActivity?)?, Never>.detached(
+        let worker = Task<([ProcessActivity], SystemLayerActivity?, ProcessLeaders)?, Never>.detached(
             priority: priority
         ) {
             let processes = Self.buildProcessSummaries(
@@ -1113,7 +1131,7 @@ public final class MonitorStore {
                 processes,
                 Self.buildSystemLayerSummary(
                     history: systemLayerSnapshot, at: date, range: range
-                )
+                ), ProcessLeaders(processes)
             )
         }
 
@@ -1129,6 +1147,10 @@ public final class MonitorStore {
             else { return }
             processes = result.0
             systemLayerActivity = result.1
+            leaders = result.2
+            processSummaryDate = date
+            processSummaryRange = range
+            selectedCoverage = min(1, observedDuration / range.seconds)
             processSummaryRevision &+= 1
             updateHealth(at: date)
         }
@@ -1438,7 +1460,7 @@ public final class MonitorStore {
     private func recentProcessWriteAverage() -> Double {
         guard let end = processWriteTotals.last?.timestamp else { return 0 }
         return timeWeightedAverage(
-            processWriteTotals.compactMap { sample in
+            recentWindow(processWriteTotals, endingAt: end, ordered: orderedSamples, timestamp: \.timestamp).compactMap { sample in
                 guard sample.hasBaseline else { return nil }
                 return TimedRate(
                     timestamp: sample.timestamp,
@@ -1640,4 +1662,15 @@ func timeWeightedAverage(
         observedDuration += overlap
     }
     return observedDuration > 0 ? weightedTotal / observedDuration : 0
+}
+
+/// A sample is timestamped at the end of its interval. Preserve the full interval
+/// for the first overlap and let timeWeightedAverage clip its duration.
+func recentWindow<Point>(_ points: [Point], endingAt end: Date, ordered: Bool,
+                         timestamp: KeyPath<Point, Date>) -> ArraySlice<Point> {
+    guard ordered else { return points[...] }
+    let cutoff = end.addingTimeInterval(-5)
+    var start = points.endIndex
+    while start > points.startIndex, points[start - 1][keyPath: timestamp] > cutoff { start -= 1 }
+    return points[start...]
 }

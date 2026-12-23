@@ -17,6 +17,7 @@ struct DiskTraceReportView: View {
     @State private var exportError: String?
     @State private var chartStart: Date?
     @State private var keyboardReset: Task<Void,Never>?
+    @Environment(\.instrumentReduceMotion) private var reduced
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     init(session: DiskTraceSession, coordinator: DiskTraceCoordinator, model: DiskTraceReportModel = DiskTraceReportModel()) {
@@ -53,8 +54,11 @@ struct DiskTraceReportView: View {
                                     }
                                     .overlay(alignment:.leading) { Divider() }
                                     .visualEffectShadow(color:.black.opacity(0.12),radius:12,x:-4,y:0)
+                                    .transition(.opacity.combined(with: .offset(x: 8)))
                             }
                         }
+                        .animation(reduced || geometry.size.width >= 1_100 ? nil : InstrumentDesign.Motion.disclosure,
+                                   value: model.selected != nil)
                     }
                 }
                 Divider()
@@ -237,14 +241,8 @@ struct DiskTraceReportView: View {
                         .symbolRenderingMode(.hierarchical).font(.system(size:14))
                         .frame(maxWidth:.infinity,minHeight:38,alignment:.leading)
                         .padding(.horizontal,10)
-                        .background(model.page == page ? Color.primary.opacity(0.11) : .clear,in:RoundedRectangle(cornerRadius:InstrumentDesign.Radius.control))
-                        .overlay {
-                            if model.page == page {
-                                RoundedRectangle(cornerRadius:InstrumentDesign.Radius.control)
-                                    .strokeBorder(Color.primary.opacity(0.1),lineWidth:0.5)
-                            }
-                        }
-                }.buttonStyle(.plain)
+                        .contentShape(Rectangle())
+                }.buttonStyle(SidebarItemStyle(selected: model.page == page))
                     .accessibilityAddTraits(model.page == page ? .isSelected : [])
             }
             Spacer()

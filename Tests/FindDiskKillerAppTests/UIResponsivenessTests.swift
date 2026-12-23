@@ -233,3 +233,57 @@ private struct PageLifetimeProbe: View {
     #expect(recorder.identities["a"]?.last == originalIdentity)
     #expect(recorder.departures.contains("b"))
 }
+
+@MainActor @Test func fourPageRotationKeepsThreeHostsAndOneMountedPage() async {
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 650))
+    let cache = PageHostCache<Int>(capacity: 3)
+    defer { cache.removeAll() }
+    var placeholders = 0
+    func placeholder() -> AnyView { placeholders += 1; return AnyView(Color.clear) }
+    for _ in 0..<50 {
+        for page in 0..<4 {
+            cache.present(page, in: container, placeholder: placeholder()) { AnyView(Text(String(page))) }
+            await drainPageQueue()
+            let cold = placeholders
+            cache.present(page, in: container, placeholder: placeholder()) { AnyView(Text(String(page))) }
+            #expect(cold == placeholders)
+            #expect(cache.hosts.count <= 3)
+            #expect(container.subviews.count == 1)
+            #expect(container.subviews.first === cache.hosts[page])
+        }
+    }
+    #expect(placeholders == 200)
+}
+
+// Run locally with FDK_UI_BENCHMARK=1. These intervals include worker dispatch
+// and the main-actor handoff. They deliberately make no claims about display time.
+@MainActor @Test func dashboardProjectionLatency() async {
+    guard ProcessInfo.processInfo.environment["FDK_UI_BENCHMARK"] == "1" else { return }
+    let rows = (0..<1_000).map { i in
+        ActiveAppRow.systemLayer(SystemLayerActivity(
+            id: String(i), currentCPUPercent: nil, totalWriteBytes: UInt64(i),
+            currentWriteBytesPerSecond: Double((i * 13) % 97), peakWriteBytesPerSecond: nil,
+            averageNetworkReceiveBytesPerSecond: nil, averageNetworkSendBytesPerSecond: nil))
+    }
+    let index = StorageResourceTreeIndex(nodes: [
+        responsivenessNode("root", children: (0..<10_000).map { responsivenessNode(String($0)) })
+    ])
+    let collapsed = index.flatten(expandedIDs: [])
+    var sortTimes = [UInt64](), treeTimes = [UInt64]()
+    for _ in 0..<100 {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let result = await Task.detached(priority: .userInitiated) {
+            ProcessTable.visibleRows(rows, limit: 12, sortKey: .writeCurrent, ascending: false)
+        }.value
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        let expanded = await Task.detached(priority: .userInitiated) {
+            index.updating(collapsed, from: [], to: ["root"])
+        }.value
+        let t2 = DispatchTime.now().uptimeNanoseconds
+        #expect(result.count == 12)
+        #expect(expanded.count == 10_001)
+        sortTimes.append(t1 - t0)
+        treeTimes.append(t2 - t1)
+    }
+    print("FDK_UI_BENCHMARK samples=100 rank_1000_p95_us=\(sortTimes.sorted()[94] / 1000) expand_10000_p95_us=\(treeTimes.sorted()[94] / 1000)")
+}

@@ -332,7 +332,10 @@ final class VolumeAccessTraceStore {
     private(set) var requestedWriteBytes: UInt64?
     private(set) var metadataEventCount: Int?
     private(set) var sources: [VolumeAccessTraceSourceSummary] = []
-    private(set) var directories: [VolumeAccessTraceDirectorySummary] = []
+    private(set) var directoryRevision = 0
+    private(set) var directories: [VolumeAccessTraceDirectorySummary] = [] {
+        didSet { directoryRevision &+= 1 }
+    }
     private(set) var events: [VolumeAccessTraceEventSummary] = []
     private(set) var startedAt: Date?
     private(set) var elapsed: TimeInterval = 0

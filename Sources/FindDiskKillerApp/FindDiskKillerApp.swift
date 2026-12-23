@@ -7,9 +7,11 @@ import SwiftUI
 enum MainWindowMetrics {
     static let minimumWidth: CGFloat = 820
     static let minimumHeight: CGFloat = 600
-    static let sidebarIdealWidth: CGFloat = 210
+    static let sidebarMinimumWidth: CGFloat = 176
+    static let sidebarIdealWidth: CGFloat = 206
+    static let sidebarMaximumWidth: CGFloat = 260
     static let providerOverviewContentWidth: CGFloat = 1_080
-    static let defaultWidth: CGFloat = sidebarIdealWidth + providerOverviewContentWidth + 50
+    static let defaultWidth: CGFloat = sidebarIdealWidth + providerOverviewContentWidth + 54
     static let defaultHeight: CGFloat = 760
 }
 
@@ -21,7 +23,23 @@ private struct AgentStorageBackActionKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
+private struct FindProcessActionKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
+private struct HistoryRefreshActionKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
 extension FocusedValues {
+    var findProcessAction: (() -> Void)? {
+        get { self[FindProcessActionKey.self] }
+        set { self[FindProcessActionKey.self] = newValue }
+    }
+    var historyRefreshAction: (() -> Void)? {
+        get { self[HistoryRefreshActionKey.self] }
+        set { self[HistoryRefreshActionKey.self] = newValue }
+    }
     var agentStorageRefreshAction: (() -> Void)? {
         get { self[AgentStorageRefreshActionKey.self] }
         set { self[AgentStorageRefreshActionKey.self] = newValue }
@@ -35,6 +53,8 @@ extension FocusedValues {
 
 private struct MonitoringCommands: Commands {
     let store: MonitorStore
+    @FocusedValue(\.findProcessAction) private var findProcess
+    @FocusedValue(\.historyRefreshAction) private var refreshHistory
     @FocusedValue(\.agentStorageRefreshAction) private var refreshAgentStorage
     @FocusedValue(\.agentStorageBackAction) private var leaveAgentStorageProvider
 
@@ -45,11 +65,17 @@ private struct MonitoringCommands: Commands {
             }
             .keyboardShortcut(".", modifiers: [.command])
             Divider()
-            Button(L10n.text("刷新空间地图")) {
-                refreshAgentStorage?()
+            Button(L10n.text(refreshHistory == nil ? "刷新空间地图" : "刷新历史分析")) {
+                (refreshHistory ?? refreshAgentStorage)?()
             }
             .keyboardShortcut("r", modifiers: [.command])
-            .disabled(refreshAgentStorage == nil)
+            .disabled(refreshAgentStorage == nil && refreshHistory == nil)
+        }
+        CommandGroup(after: .textEditing) {
+            if let findProcess {
+                Button(L10n.text("搜索应用或进程"), action: findProcess)
+                    .keyboardShortcut("f", modifiers: .command)
+            }
         }
         CommandGroup(after: .sidebar) {
             Button(L10n.text("返回 AI 工具")) {
@@ -96,6 +122,7 @@ struct FindDiskKillerApp: App {
                     minHeight: MainWindowMetrics.minimumHeight
                 )
                 .environment(\.locale, Locale(identifier: selectedLanguage.localeIdentifier))
+                .windowMotionScope()
                 .environment(\.visualEffectLevel, visualEffectLevel)
                 .id(appLanguage)
         }
@@ -121,6 +148,7 @@ struct FindDiskKillerApp: App {
                     traceActivityRegistry: runtime.traceActivityRegistry
                 )
                 .environment(\.locale, Locale(identifier: selectedLanguage.localeIdentifier))
+                .windowMotionScope()
                 .environment(\.visualEffectLevel, visualEffectLevel)
                 .id(appLanguage)
             } else {
@@ -137,6 +165,7 @@ struct FindDiskKillerApp: App {
             if let sessionID, let session = runtime.diskTrace.session(sessionID) {
                 DiskTraceReportView(session: session, coordinator: runtime.diskTrace)
                     .environment(\.locale, Locale(identifier: selectedLanguage.localeIdentifier))
+                    .windowMotionScope()
                     .environment(\.visualEffectLevel, visualEffectLevel)
             } else {
                 ContentUnavailableView(L10n.text("报告不可用"), systemImage: "doc.text.magnifyingglass")
@@ -146,9 +175,10 @@ struct FindDiskKillerApp: App {
         .windowResizability(.contentMinSize)
 
         MenuBarExtra {
-            MenuBarPanel(store: runtime.store)
+            MenuBarPanel(store: runtime.store, navigation: runtime.navigation)
                 .frame(width: 340)
                 .environment(\.locale, Locale(identifier: selectedLanguage.localeIdentifier))
+                .windowMotionScope()
                 .environment(\.visualEffectLevel, visualEffectLevel)
                 .id(appLanguage)
         } label: {
@@ -315,6 +345,18 @@ final class FindDiskKillerApplicationDelegate: NSObject, NSApplicationDelegate {
             }
             Self.exitCommandLineOperation(with: EXIT_SUCCESS)
         }
+        #if SWIFT_PACKAGE
+        if instanceLockNamespace != nil,
+           let iconURL = Bundle.module.url(forResource: "FindDiskKiller", withExtension: "icns"),
+           let icon = NSImage(contentsOf: iconURL) {
+            NSApp.applicationIconImage = icon
+        }
+        #endif
+        if instanceLockNamespace != nil, let scheme = ProcessInfo.processInfo.environment["FDK_REVIEW_APPEARANCE"] {
+            // Scope appearance checks to the isolated validation process.
+            if scheme == "dark" { NSApp.appearance = NSAppearance(named: .darkAqua) }
+            if scheme == "light" { NSApp.appearance = NSAppearance(named: .aqua) }
+        }
         runtime.launch()
         observeWorkspaceLifecycle()
         let forcesMainWindow = CommandLine.arguments.contains("--show-main-window")
@@ -337,7 +379,13 @@ final class FindDiskKillerApplicationDelegate: NSObject, NSApplicationDelegate {
                 try? await Task.sleep(for: .milliseconds(750))
                 self.presentDebugMainWindow()
 #else
-                _ = self.reopenMainWindow(NSApp)
+                // A command-line review launch can have no restored Window scene.
+                // Ask SwiftUI to create its own scene so commands and focus stay intact.
+                if !self.reopenMainWindow(NSApp), self.instanceLockNamespace != nil,
+                   let menu = NSApp.windowsMenu,
+                   let index = menu.items.firstIndex(where: { $0.title == "FindDiskKiller" }) {
+                    menu.performActionForItem(at: index)
+                }
 #endif
             }
         }

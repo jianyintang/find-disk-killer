@@ -46,11 +46,6 @@ enum SectionNavigationPlaceholderKind: Equatable, Sendable {
     case resources
 }
 
-private enum SidebarLayoutContract {
-    static let brandHeight: CGFloat = 84
-    static let statusHeight: CGFloat = 68
-}
-
 struct RootView: View {
     let store: MonitorStore
     let processDetailWindows: ProcessDetailWindowCoordinator
@@ -61,7 +56,9 @@ struct RootView: View {
     let storageMap: StorageMapModel
     let claudeNodeRuntime: ClaudeNodeRuntimeStatusModel
     let directoryWorkspace: DirectoryWorkspaceRuntime
+    @State private var dashboard = DashboardState()
     @State private var processSearchText = ""
+    @State private var findProcessRequest = 0
     @State private var isWindowLiveResizing = false
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
@@ -98,44 +95,32 @@ struct RootView: View {
 
                 VStack(spacing: 0) {
                     sidebarBrand
-                        .frame(height: SidebarLayoutContract.brandHeight)
-                    List {
-                        Section {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 3) {
                             ForEach(AppSection.allCases) { section in
-                                sidebarRow(
-                                    title: section.title,
-                                    symbol: section.symbol,
-                                    destination: .monitoring(section)
-                                )
+                                if section == .overview || section == .agentStorage {
+                                    Text(L10n.text(section == .overview ? "实时监测" : "存储与分析"))
+                                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                        .padding(.leading, 10).padding(.top, 14).padding(.bottom, 3)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                                sidebarRow(title: section.title, symbol: section.symbol, destination: .monitoring(section))
                             }
-                        }
-
-                        Section {
-                            sidebarRow(
-                                title: L10n.text("设置"),
-                                symbol: "gearshape",
-                                destination: .settings
-                            )
-                            sidebarRow(
-                                title: L10n.text("关于"),
-                                symbol: "info.circle",
-                                destination: .about
-                            )
-                        }
+                        }.padding(.horizontal, 12)
                     }
-                    .navigationTitle("")
-                    .listStyle(.sidebar)
-                    .tint(Color.secondary.opacity(0.74))
-                    .accentColor(Color.secondary.opacity(0.74))
-                    .scrollContentBackground(.hidden)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    sidebarStatus
-                        .frame(height: SidebarLayoutContract.statusHeight)
+                    VStack(spacing: 2) {
+                        sidebarRow(title: L10n.text("设置"), symbol: "gearshape", destination: .settings)
+                        sidebarRow(title: L10n.text("关于"), symbol: "info.circle", destination: .about)
+                    }.padding(12)
+                    if !store.isCollecting || store.lastError != nil {
+                        Label(L10n.text(store.isCollecting ? "采集需要处理" : "采集已停止"),
+                              systemImage: store.isCollecting ? "exclamationmark.triangle" : "stop.circle")
+                            .foregroundStyle(.secondary).font(.callout).padding(.bottom, 12)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationSplitViewColumnWidth(min: 220, ideal: 232, max: 260)
+            .navigationSplitViewColumnWidth(min: MainWindowMetrics.sidebarMinimumWidth, ideal: MainWindowMetrics.sidebarIdealWidth, max: MainWindowMetrics.sidebarMaximumWidth)
         } detail: {
             ZStack {
                 InstrumentCanvas()
@@ -163,6 +148,11 @@ struct RootView: View {
                     }
                 }
         }
+        .focusedSceneValue(\.findProcessAction, navigation.destination == .monitoring(.processes) ? {
+            findProcessRequest &+= 1
+        } : nil)
+        .onChange(of: store.monitoringEpoch) { _, _ in dashboard.resume() }
+        .onDisappear { dashboard.resume() }
         .tint(InstrumentDesign.ColorRole.cpu)
         .environment(\.isWindowLiveResizing, isWindowLiveResizing)
         .transaction { transaction in
@@ -189,47 +179,11 @@ struct RootView: View {
     }
 
     private var sidebarBrand: some View {
-        HStack {
-            Text("FindDiskKiller")
-                .font(.system(size: 20, weight: .semibold))
-            Spacer()
+        HStack(spacing: 8) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 32, height: 32).accessibilityHidden(true)
+            Text("FindDiskKiller").font(.system(size: 16, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.82)
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 48)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var sidebarStatus: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Circle()
-                .fill(store.isCollecting
-                    ? InstrumentDesign.ColorRole.healthy.opacity(0.82)
-                    : Color.secondary.opacity(0.48))
-                .frame(width: 8, height: 8)
-                .padding(.top, 5)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.text("现在"))
-                    .font(.system(size: 13, weight: .medium))
-                Text(L10n.text("实时监控"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
-        .background {
-            if visualEffectLevel.usesSurfaceMaterial {
-                StaticGlassMaterial()
-            } else {
-                InstrumentDesign.Palette.canvasRaised
-            }
-        }
-        .overlay(alignment: .top) {
-            Divider().opacity(0.45)
-        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 14)
     }
 
     private func sidebarRow(
@@ -237,34 +191,18 @@ struct RootView: View {
         symbol: String,
         destination: SidebarDestination
     ) -> some View {
-        Button {
-            selectSidebarDestination(destination)
+        let selected = navigation.destination == destination
+        return Button {
+            navigation.select(destination)
         } label: {
-            Label(title, systemImage: symbol)
-                .symbolRenderingMode(.hierarchical)
-                .font(.system(size: 14, weight: .regular))
-                .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-                .padding(.horizontal, 10)
-                .background(
-                    navigation.destination == destination
-                        ? Color.primary.opacity(0.11)
-                        : Color.clear,
-                    in: RoundedRectangle(cornerRadius: InstrumentDesign.Radius.control)
-                )
-                .overlay {
-                    if navigation.destination == destination {
-                        RoundedRectangle(cornerRadius: InstrumentDesign.Radius.control)
-                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                    }
-                }
-                .contentShape(Rectangle())
+            Label(title, systemImage: symbol).symbolRenderingMode(.hierarchical)
+                .font(.system(size: 14, weight: selected ? .medium : .regular))
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .padding(.horizontal, 12).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 10))
-    }
-
-    private func selectSidebarDestination(_ destination: SidebarDestination) {
-        navigation.select(destination)
+        .buttonStyle(SidebarItemStyle(selected: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(destination.id)
     }
 
     @ViewBuilder
@@ -295,8 +233,8 @@ struct RootView: View {
                     section: section,
                     snapshot: nil,
                     selectedRange: Bindable(store).selectedRange,
-                    liveVolumeCount: store.volumes.filter(\.isLocal).count,
-                    visibleProcessCount: store.visibleProcessCount,
+                    visibleProcessCount: store.processes.count,
+                    searchText: processSearchText,
                     allVolumeCount: store.volumes.count
                 )
             }
@@ -318,13 +256,14 @@ struct RootView: View {
     private func sectionDetail(_ section: AppSection) -> some View {
         switch section {
         case .overview:
-            OverviewView(store: store, processDetailWindows: processDetailWindows)
+            OverviewView(store: store, state: dashboard, navigation: navigation, processDetailWindows: processDetailWindows)
         case .disks:
             DisksView(store: store)
         case .processes:
             ProcessesView(
                 store: store,
                 searchText: $processSearchText,
+                findRequest: findProcessRequest,
                 processDetailWindows: processDetailWindows
             )
         case .directory:
@@ -485,7 +424,7 @@ private struct SettingsPagePlaceholder: View {
 private struct AboutPagePlaceholder: View {
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 20) {
                     RoundedRectangle(cornerRadius: 18)
                         .fill(.quaternary)
@@ -668,10 +607,10 @@ private struct SectionNavigationPlaceholder: View {
     let section: AppSection
     let snapshot: SectionPreviewSnapshot?
     @Binding var selectedRange: SampleRange
-    let liveVolumeCount: Int
     let visibleProcessCount: Int
+    let searchText: String
     let allVolumeCount: Int
-    @State private var processTableWidth: CGFloat = 0
+    @State private var placeholderHover = ProcessHoverCoordinator()
 
     var body: some View {
         Group {
@@ -712,416 +651,26 @@ private struct SectionNavigationPlaceholder: View {
     }
 
     private var overviewPlaceholder: some View {
-        ZStack {
-            InstrumentCanvas()
-            ScrollView {
-                LazyVStack(
-                    alignment: .leading,
-                    spacing: OverviewLayoutContract.contentSpacing
-                ) {
-                    overviewHeaderPlaceholder
-                    overviewMetricGridPlaceholder
-                    overviewDiskActivityPlaceholder
-                    overviewApplicationSectionPlaceholder
-                }
-                .padding(.horizontal, InstrumentDesign.Spacing.page)
-                .padding(.top, OverviewLayoutContract.pageTopPadding)
-                .padding(.bottom, OverviewLayoutContract.pageBottomPadding)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(sectionLoadingAccessibilityLabel)
-    }
-
-    private var overviewHeaderPlaceholder: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 18) {
-                overviewDiagnosticPlaceholder
-                Spacer(minLength: 12)
-                overviewRangePlaceholder
-                overviewLivePlaceholder
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                overviewDiagnosticPlaceholder
-                HStack(spacing: 12) {
-                    overviewRangePlaceholder
-                    Spacer(minLength: 4)
-                    overviewLivePlaceholder
-                }
-            }
-        }
-        .frame(minHeight: 62)
-    }
-
-    private var overviewDiagnosticPlaceholder: some View {
-        HStack(alignment: .center, spacing: 26) {
-            Text(L10n.text("诊断"))
-                .font(.system(size: 26, weight: .semibold))
-                .lineLimit(1)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(snapshot == nil ? L10n.text("正在建立采样") : L10n.text("应用资源行为正常"))
-                    .font(.system(size: 15, weight: .medium))
-                    .lineLimit(1)
-                statusLabel
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-        }
-        .frame(width: InstrumentDesign.Layout.diagnosticIdentityWidth, alignment: .leading)
-    }
-
-    private var overviewRangePlaceholder: some View {
-        GlassSegmentedControl("时间范围", selection: Binding.constant(SampleRange.minute)) {
-            ForEach(SampleRange.allCases) { range in
-                Text(range.localizedTitle).tag(range)
-            }
-        }
-        .frame(width: 224)
-    }
-
-    private var overviewLivePlaceholder: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(InstrumentDesign.ColorRole.healthy.opacity(0.9))
-                    .frame(width: 7, height: 7)
-                Text(L10n.text("现在"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            Button {} label: {
-                Image(systemName: "pause.fill")
-            }
-            .buttonStyle(AppIconButtonStyle(size: 32))
-        }
-    }
-
-    private var overviewMetricGridPlaceholder: some View {
-        LazyVGrid(
-            columns: Array(
-                repeating: GridItem(
-                    .flexible(minimum: 0),
-                    spacing: OverviewLayoutContract.metricSpacing
-                ),
-                count: OverviewLayoutContract.metricColumnCount
-            ),
-            spacing: OverviewLayoutContract.metricSpacing
-        ) {
-            ForEach(0..<OverviewLayoutContract.metricTileCount, id: \.self) { _ in
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(.quaternary)
-                            .frame(width: 96, height: 10)
-                        Spacer(minLength: 8)
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(.quaternary)
-                            .frame(width: 28, height: 24)
-                    }
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(.quaternary)
-                        .frame(width: 76, height: 20)
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(.quaternary.opacity(0.55))
-                        .frame(height: 48)
-                }
-                .frame(maxWidth: .infinity, minHeight: 158, alignment: .topLeading)
-                .glassSurface(padding: 16)
-            }
-        }
-    }
-
-    private var overviewDiskActivityPlaceholder: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SectionHeading("磁盘活动", subtitle: "最近 5 秒的设备读写，按挂载卷名称展示") {
-                GlassSegmentedControl("资源", selection: Binding.constant("disk")) {
-                    Text(L10n.text("磁盘 I/O")).tag("disk")
-                    Text("CPU").tag("cpu")
-                    Text(L10n.text("网络")).tag("network")
-                    Text(L10n.text("内存")).tag("memory")
-                }
-                .frame(width: OverviewLayoutContract.resourceControlWidth)
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 18) {
-                    overviewVolumeColumnPlaceholder
-                        .frame(minWidth: 270, idealWidth: 310, maxWidth: 340)
-                    Divider()
-                    overviewChartPlaceholder(height: overviewSkeletonDiskLayout.contentHeight)
-                        .frame(minWidth: 430, maxWidth: .infinity)
-                }
-
-                VStack(alignment: .leading, spacing: 14) {
-                    overviewVolumeColumnPlaceholder
-                    Divider()
-                    overviewChartPlaceholder(height: overviewSkeletonDiskLayout.contentHeight)
-                }
-            }
-        }
-        .overviewPanel()
-    }
-
-    private var overviewVolumeColumnPlaceholder: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(.quaternary)
-                    .frame(width: 84, height: 26)
-                Text(L10n.text("当前写入"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(height: OverviewDiskLayout.leadValueHeight, alignment: .topLeading)
-
-            ScrollView(.vertical) {
-                LazyVStack(spacing: 0) {
-                    ForEach(0..<previewVolumeCount, id: \.self) { _ in
-                        overviewVolumeRow
-                            .frame(height: overviewSkeletonDiskLayout.rowHeight)
-                    }
-                }
-            }
-            .scrollDisabled(true)
-            .frame(height: overviewSkeletonDiskLayout.volumeViewportHeight, alignment: .top)
-
-            overviewDiskSummaryPlaceholder
-                .frame(height: OverviewDiskLayout.summaryHeight, alignment: .top)
-        }
-        .frame(height: overviewSkeletonDiskLayout.contentHeight, alignment: .top)
-    }
-
-    private var overviewVolumeRow: some View {
-        HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 5)
-                .fill(.quaternary)
-                .frame(width: 24, height: 24)
-            VStack(alignment: .leading, spacing: 5) {
-                RoundedRectangle(cornerRadius: 2.5)
-                    .fill(.quaternary.opacity(0.8))
-                    .frame(width: 96, height: 9)
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(.quaternary.opacity(0.55))
-                    .frame(width: 64, height: 7)
-            }
-            Spacer(minLength: 8)
-            RoundedRectangle(cornerRadius: 2.5)
-                .fill(.quaternary.opacity(0.65))
-                .frame(width: 52, height: 9)
-            RoundedRectangle(cornerRadius: 2.5)
-                .fill(.quaternary.opacity(0.65))
-                .frame(width: 52, height: 9)
-        }
-        .padding(.vertical, 8)
-        .overlay(alignment: .bottom) { Divider() }
-    }
-
-    private var overviewDiskSummaryPlaceholder: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Divider()
-            Label(L10n.text("物理设备总吞吐"), systemImage: "internaldrive")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                skeletonSummaryValue("读取")
-                skeletonSummaryValue("写入")
-                skeletonSummaryValue("写入峰值")
-            }
-            HStack(spacing: 12) {
-                Text(L10n.text("读取"))
-                Text(L10n.text("写入"))
-                Spacer(minLength: 8)
-                EvidenceLabel(text: "虚拟磁盘不计入总量", symbol: "checkmark.shield")
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-        .padding(.top, 2)
-    }
-
-    private func skeletonSummaryValue(_ title: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(L10n.text(title))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            RoundedRectangle(cornerRadius: 2.5)
-                .fill(.quaternary.opacity(0.65))
-                .frame(width: 64, height: 11)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func overviewChartPlaceholder(height: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            VStack(spacing: 0) {
-                ForEach(0..<5, id: \.self) { _ in
-                    Divider()
-                    Spacer()
-                }
-            }
-            HStack(spacing: 14) {
-                Label(L10n.text("读取"), systemImage: "circle.fill")
-                Label(L10n.text("写入"), systemImage: "circle.fill")
-            }
-            .font(.caption)
-            .padding(.leading, 64)
-            .padding(.top, 4)
-        }
-        .frame(height: height)
-    }
-
-    private var overviewApplicationSectionPlaceholder: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.text("正在活动的应用"))
-                        .font(.headline)
-                    Text(L10n.text("应用与系统层的磁盘、CPU 与网络活动汇总在同一处"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text(L10n.text("点击表头排序 · 显示前 12 个"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.bottom, 8)
-
-            overviewApplicationTable
-        }
-        .overviewPanel(horizontalPadding: 16, verticalPadding: 14)
-    }
-
-    private var overviewSkeletonDiskLayout: OverviewDiskLayout {
-        OverviewDiskLayout(volumeCount: previewVolumeCount)
-    }
-
-    private var overviewApplicationTable: some View {
-        ScrollView(.horizontal) {
-            VStack(spacing: 0) {
-                previewTableHeader
-                Divider()
-                ForEach(0..<previewProcessCount, id: \.self) { _ in
-                    previewProcessRow
-                    Divider().padding(.leading, 8)
-                }
-            }
-            .frame(width: previewTableWidth, alignment: .leading)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .scrollIndicators(.automatic)
-        .background {
-            GeometryReader { geometry in
-                Color.clear.preference(
-                    key: ProcessPlaceholderWidthPreferenceKey.self,
-                    value: geometry.size.width
-                )
-            }
-        }
-        .onPreferenceChange(ProcessPlaceholderWidthPreferenceKey.self) { width in
-            guard width.isFinite, width > 0, abs(width - processTableWidth) > 0.5 else { return }
-            processTableWidth = width
-        }
+        DashboardLayout(snapshot: nil, range: $selectedRange)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(sectionLoadingAccessibilityLabel)
     }
 
     private var processPlaceholder: some View {
         VStack(spacing: 0) {
-            processHeaderPlaceholder
-
-            Group {
-                VStack(spacing: 0) {
-                    ScrollView([.horizontal, .vertical]) {
-                        VStack(spacing: 0) {
-                            previewTableHeader
-                            Divider()
-                            ForEach(0..<previewProcessCount, id: \.self) { _ in
-                                previewProcessRow
-                                Divider().padding(.leading, 14)
-                            }
-                        }
-                        .frame(width: previewTableWidth, alignment: .leading)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .scrollIndicators(.automatic)
-                    .defaultScrollAnchor(.topLeading)
-                    .background {
-                        GeometryReader { geometry in
-                            Color.clear.preference(
-                                key: ProcessPlaceholderWidthPreferenceKey.self,
-                                value: geometry.size.width
-                            )
-                        }
-                    }
-                    .onPreferenceChange(ProcessPlaceholderWidthPreferenceKey.self) { width in
-                        guard width.isFinite, width > 0, abs(width - processTableWidth) > 0.5 else { return }
-                        processTableWidth = width
-                    }
-
-                    previewPaginationPlaceholder
-                }
-            }
-            .glassSurface(padding: 0)
-            .padding(.top, InstrumentDesign.Spacing.related)
-            .padding(.horizontal, InstrumentDesign.Spacing.page)
-            .padding(.bottom, InstrumentDesign.Spacing.page)
-            .allowsHitTesting(false)
+            ProcessesPageHeader(selectedRange: $selectedRange, searchText: .constant(searchText))
+            ProcessTable(processes: [], selectedProcessID: nil, pageSize: ProcessTable.appsPageSize,
+                         scrollAxes: [.horizontal, .vertical], hoverCoordinator: placeholderHover,
+                         onSelect: { _ in }, isLoading: true, loadingCount: visibleProcessCount)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .clipShape(RoundedRectangle(cornerRadius: 12)).instrumentSurface()
+                .padding(.top, InstrumentDesign.Spacing.related)
+                .padding(.horizontal, InstrumentDesign.Spacing.page)
+                .padding(.bottom, InstrumentDesign.Spacing.page)
+        }.disabled(true).allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(processLoadingAccessibilityLabel)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private var processHeaderPlaceholder: some View {
-        InstrumentPageHeader("应用") {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(.quaternary)
-                        .frame(width: 260, height: 30)
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(.quaternary.opacity(0.7))
-                        .frame(width: 240, height: 30)
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(.quaternary.opacity(0.6))
-                        .frame(width: 150, height: 22)
-                }
-
-                HStack(spacing: 10) {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(.quaternary)
-                        .frame(width: 250, height: 30)
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(.quaternary.opacity(0.7))
-                        .frame(width: 220, height: 30)
-                }
-            }
-            .accessibilityHidden(true)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var previewPaginationPlaceholder: some View {
-        HStack(spacing: 10) {
-            Spacer()
-            RoundedRectangle(cornerRadius: 4)
-                .fill(.quaternary)
-                .frame(width: 18, height: 18)
-            RoundedRectangle(cornerRadius: 2)
-                .fill(.quaternary.opacity(0.7))
-                .frame(width: 72, height: 10)
-            RoundedRectangle(cornerRadius: 4)
-                .fill(.quaternary)
-                .frame(width: 18, height: 18)
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 42)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
-        .accessibilityHidden(true)
     }
 
     private var processLoadingAccessibilityLabel: String {
@@ -1230,16 +779,8 @@ private struct SectionNavigationPlaceholder: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var previewProcessCount: Int {
-        let limit = section == .overview
-            ? OverviewLayoutContract.applicationRowLimit
-            : ProcessTable.appsPageSize
-        return min(limit, max(visibleProcessCount, 1))
-    }
-
     private var previewVolumeCount: Int {
-        let count = section == .disks ? allVolumeCount : liveVolumeCount
-        return max(count, 1)
+        max(allVolumeCount, 1)
     }
 
     private var sectionLoadingAccessibilityLabel: String {
@@ -1252,100 +793,6 @@ private struct SectionNavigationPlaceholder: View {
         )
     }
 
-    private var previewTableHeader: some View {
-        let widths = previewColumnWidths
-        return HStack(spacing: 0) {
-            previewHeader("应用", width: widths[.application], alignment: .leading)
-            previewColumnGap
-            previewHeader("CPU · 5 秒", width: widths[.cpu])
-            previewColumnGap
-            previewHeader("写入总量", width: widths[.writeTotal])
-            previewColumnGap
-            previewHeader("当前写入", width: widths[.writeCurrent])
-            previewColumnGap
-            previewHeader("写入峰值", width: widths[.writePeak])
-            previewColumnGap
-            previewHeader("下载平均", width: widths[.networkDownload])
-            previewColumnGap
-            previewHeader("上传平均", width: widths[.networkUpload])
-            previewColumnGap
-        }
-        .padding(.horizontal, 14)
-        .frame(height: ProcessTableLayoutContract.headerHeight)
-    }
-
-    private func previewHeader(
-        _ title: String,
-        width: CGFloat,
-        alignment: Alignment = .trailing
-    ) -> some View {
-        Text(L10n.text(title))
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .frame(width: width, alignment: alignment)
-    }
-
-    private var previewProcessRow: some View {
-        let widths = previewColumnWidths
-        return HStack(spacing: 0) {
-            HStack(spacing: 9) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(.quaternary)
-                    .frame(width: 26, height: 26)
-                VStack(alignment: .leading, spacing: 5) {
-                    RoundedRectangle(cornerRadius: 2.5)
-                        .fill(.quaternary.opacity(0.8))
-                        .frame(width: 110, height: 9)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(.quaternary.opacity(0.55))
-                        .frame(width: 72, height: 7)
-                }
-            }
-            .frame(width: widths[.application], alignment: .leading)
-            previewColumnGap
-            previewSkeletonValue(width: widths[.cpu])
-            previewColumnGap
-            previewSkeletonValue(width: widths[.writeTotal])
-            previewColumnGap
-            previewSkeletonValue(width: widths[.writeCurrent])
-            previewColumnGap
-            previewSkeletonValue(width: widths[.writePeak])
-            previewColumnGap
-            previewSkeletonValue(width: widths[.networkDownload])
-            previewColumnGap
-            previewSkeletonValue(width: widths[.networkUpload])
-            previewColumnGap
-        }
-        .padding(.horizontal, 14)
-        .frame(height: ProcessTableLayoutContract.rowHeight)
-    }
-
-    private func previewSkeletonValue(width: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 2.5)
-            .fill(.quaternary.opacity(0.65))
-            .frame(width: min(44, width), height: 9)
-            .frame(width: width, alignment: .trailing)
-    }
-
-    private var previewColumnWidths: ProcessColumnWidths {
-        ProcessColumnWidths.load().adapted(to: processTableWidth)
-    }
-
-    private var previewTableWidth: CGFloat {
-        previewColumnWidths.tableWidth
-    }
-
-    private var previewColumnGap: some View {
-        Color.clear.frame(width: ProcessColumn.resizeHandleWidth)
-    }
-}
-
-private struct ProcessPlaceholderWidthPreferenceKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
 }
 
 struct StatusToolbar: ToolbarContent {
@@ -1359,6 +806,7 @@ struct StatusToolbar: ToolbarContent {
                 Image(systemName: store.isCollecting ? "stop.fill" : "play.fill")
             }
             .help(L10n.text(store.isCollecting ? "停止采集" : "开始采集"))
+            .accessibilityLabel(L10n.text(store.isCollecting ? "停止采集" : "开始采集"))
         }
     }
 

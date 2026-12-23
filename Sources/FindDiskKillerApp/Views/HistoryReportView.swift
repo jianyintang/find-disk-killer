@@ -6,6 +6,7 @@ struct HistoryReportView: View {
     let openDataSettings: () -> Void
     @State private var range: HistoryRetention = .sevenDays
     @State private var trendMetric: HistoryTrendMetric = .disk
+    @State private var reloadID = 0
     @State private var exportError: String?
 
     init(history: HistoryModel, openDataSettings: @escaping () -> Void = {}) {
@@ -16,10 +17,27 @@ struct HistoryReportView: View {
     var body: some View {
         VStack(spacing: 0) {
             reportToolbar
+            if case let .loaded(report) = history.reportState,
+               history.requestedRange != nil || history.refreshFailure != nil || report.range != range {
+                HStack(spacing: 8) {
+                    if history.requestedRange != nil {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                        if let failure = history.refreshFailure { Text(failure).textSelection(.enabled) }
+                        Button(L10n.text("重试")) { reloadID &+= 1 }
+                    }
+                    Text(L10n.format("当前显示和导出：%@", report.range.localizedAnalysisTitle))
+                    Spacer()
+                }
+                .font(.callout).padding(.horizontal, InstrumentDesign.Spacing.page)
+                .accessibilityElement(children: .contain)
+            }
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .task(id: range) {
+        .focusedSceneValue(\.historyRefreshAction, { reloadID &+= 1 })
+        .task(id: ReportRequest(range: range, reload: reloadID)) {
             await history.loadReport(range: range)
         }
         .alert(L10n.text("无法导出历史分析"), isPresented: exportErrorBinding) {
@@ -27,6 +45,11 @@ struct HistoryReportView: View {
         } message: {
             Text(exportError ?? "")
         }
+    }
+
+    private struct ReportRequest: Equatable {
+        let range: HistoryRetention
+        let reload: Int
     }
 
     private var reportToolbar: some View {
@@ -68,11 +91,13 @@ struct HistoryReportView: View {
                 }
 
                 Button {
-                    Task { await history.loadReport(range: range) }
+                    reloadID &+= 1
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(AppIconButtonStyle(size: 30))
+                .disabled(history.requestedRange != nil || history.isClearing)
+
                 .help(L10n.text("刷新分析"))
                 .accessibilityLabel(L10n.text("刷新分析"))
             }
@@ -91,7 +116,7 @@ struct HistoryReportView: View {
                 Text(message)
             } actions: {
                 Button(L10n.text("重试")) {
-                    Task { await history.loadReport(range: range) }
+                    reloadID &+= 1
                 }
                 .buttonStyle(AppActionButtonStyle(kind: .primary))
             }
@@ -105,7 +130,8 @@ struct HistoryReportView: View {
     }
 
     private var loadingView: some View {
-        HistoryReportLoadingContent()
+        HistoryReportLoadingContent(range: range)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.text("正在加载历史分析"))
     }
 
@@ -260,13 +286,10 @@ struct HistoryReportView: View {
                 .frame(width: 210)
             }
 
-            HistoryTrendChart(
-                points: report.trend,
-                metric: trendMetric,
-                coverage: metricCoverage(report.summary),
-                reportDomain: report.start...report.end
-            )
-            .id("\(report.start.timeIntervalSince1970)-\(report.end.timeIntervalSince1970)-\(trendMetric.rawValue)")
+            CommittedHistoryTrend(report: report, metric: trendMetric,
+                                  revision: history.reportRevision, coverage: metricCoverage(report.summary))
+                .equatable()
+            .id(report.range)
         }
     }
 
@@ -295,7 +318,7 @@ struct HistoryReportView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 80)
             } else {
-                HistoryApplicationTable(applications: report.applications)
+                HistoryApplicationTable(applications: report.applications, revision: history.reportRevision)
             }
         }
     }
@@ -369,7 +392,7 @@ struct HistoryReportView: View {
         let clampedCoverage = min(max(coverage, 0), 1)
         return VStack(alignment: .trailing, spacing: 5) {
             Label(
-                L10n.format("数据覆盖 %.0f%%", coverage * 100),
+                L10n.format("数据覆盖 %@", L10n.coverage(clampedCoverage)),
                 systemImage: coverage >= 0.8 ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
             )
             .font(.callout.weight(.medium))
@@ -381,7 +404,7 @@ struct HistoryReportView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.text("数据覆盖"))
-        .accessibilityValue(L10n.percent(clampedCoverage))
+        .accessibilityValue(L10n.coverage(clampedCoverage))
     }
 
     private func export(_ report: HistoryReport, as format: HistoryExportFormat) {
@@ -442,6 +465,7 @@ private struct HistoryReportLoadingToolbar: View {
 }
 
 private struct HistoryReportLoadingContent: View {
+    var range: HistoryRetention = .sevenDays
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: InstrumentDesign.Spacing.section) {
@@ -469,58 +493,46 @@ private struct HistoryReportLoadingContent: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 5) {
-                Text(HistoryRetention.sevenDays.localizedAnalysisTitle)
-                    .font(.title2.weight(.semibold))
-                Text("2026/07/21 – 2026/07/28")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                Text(range.localizedAnalysisTitle).font(.title2.weight(.semibold))
+                RoundedRectangle(cornerRadius: 4).fill(.quaternary).frame(width: 164, height: 15)
             }
-
             Spacer()
-
-            VStack(alignment: .trailing, spacing: 5) {
-                Label(L10n.format("数据覆盖 %.0f%%", 100.0), systemImage: "checkmark.circle.fill")
-                    .font(.callout.weight(.medium))
-                ProgressView(value: 1)
-                    .progressViewStyle(.linear)
-                    .frame(width: 132)
-            }
-        }
+            RoundedRectangle(cornerRadius: 4).fill(.quaternary).frame(width: 132, height: 26)
+        }.accessibilityHidden(true)
     }
 
     private var metricBand: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
-                metric(L10n.text("物理写入"), "000 GB")
+                metric(L10n.text("物理写入"))
                 metricDivider
-                metric(L10n.text("物理读取"), "000 GB")
+                metric(L10n.text("物理读取"))
                 metricDivider
-                metric(L10n.text("平均 CPU"), "00.0%")
+                metric(L10n.text("平均 CPU"))
                 metricDivider
-                metric(L10n.text("网络传输"), "000 GB")
+                metric(L10n.text("网络传输"))
             }
             .frame(minWidth: 680)
 
             Grid(horizontalSpacing: 32, verticalSpacing: 20) {
                 GridRow {
-                    metric(L10n.text("物理写入"), "000 GB")
-                    metric(L10n.text("物理读取"), "000 GB")
+                    metric(L10n.text("物理写入"))
+                    metric(L10n.text("物理读取"))
                 }
                 GridRow {
-                    metric(L10n.text("平均 CPU"), "00.0%")
-                    metric(L10n.text("网络传输"), "000 GB")
+                    metric(L10n.text("平均 CPU"))
+                    metric(L10n.text("网络传输"))
                 }
             }
             .frame(maxWidth: .infinity)
         }
     }
 
-    private func metric(_ title: String, _ value: String) -> some View {
+    private func metric(_ title: String) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(title)
                 .font(.caption)
-            Text(value)
-                .font(.title2.weight(.semibold).monospacedDigit())
+            RoundedRectangle(cornerRadius: 4).fill(.quaternary).frame(width: 88, height: 20)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -626,5 +638,19 @@ private struct ReportMetric: View {
                 .minimumScaleFactor(0.72)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// Keep refresh indicators and export state out of the chart preparation path.
+private struct CommittedHistoryTrend: View, Equatable {
+    let report: HistoryReport
+    let metric: HistoryTrendMetric
+    let revision: Int
+    let coverage: Double
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.revision == rhs.revision && lhs.metric == rhs.metric && lhs.report.range == rhs.report.range
+    }
+    var body: some View {
+        HistoryTrendChart(points: report.trend, metric: metric, coverage: coverage, reportDomain: report.start...report.end)
     }
 }

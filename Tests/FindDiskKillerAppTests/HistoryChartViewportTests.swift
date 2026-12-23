@@ -172,3 +172,80 @@ import Testing
     #expect(viewport.scrollPosition == start.addingTimeInterval(500))
     #expect(viewport.visibleDomain.upperBound.timeIntervalSince(viewport.visibleDomain.lowerBound) == 200)
 }
+
+@Test func sampleTimeIndexHandlesTiesGapsAndClockReversal() {
+    let t = Date(timeIntervalSince1970: 1_000)
+    let times = [t, t.addingTimeInterval(10), t.addingTimeInterval(40)]
+    let ordered = SampleTimeIndex(times)
+    #expect(ordered.nearest(t.addingTimeInterval(5)) == 0)
+    #expect(ordered.nearest(t.addingTimeInterval(26)) == 2)
+    #expect(ordered.nearest(.distantFuture) == 2)
+    #expect(SampleTimeIndex([]).nearest(t) == nil)
+    #expect(SampleTimeIndex(Array(times.reversed())).nearest(t) == 2)
+}
+
+@Test func dashboardHourlyWindowPreservesInspectionSamplesAndPeak() {
+    let first = Date(timeIntervalSince1970: 1_000)
+    let points = (0...3_601).map { offset in
+        ThroughputPoint(timestamp: first.addingTimeInterval(Double(offset)), sampleDuration: 1,
+                        readBytesPerSecond: nil, writeBytesPerSecond: offset == 803 ? 900 : 1, segment: 0)
+    }
+    let hour = DiskWindow(points: points, range: .hour)
+    #expect(hour.raw.count == 3_601)
+    #expect(hour.plotted.count <= 360)
+    #expect(hour.peak == 900)
+    #expect(hour.domain.upperBound == points.last?.timestamp)
+    #expect(hour.domain.upperBound.timeIntervalSince(hour.domain.lowerBound) == 3600)
+    #expect(hour.sampleIndex.nearest(points[803].timestamp) == 802)
+    #expect(hour.maximum == 900)
+    #expect(hour.plotted.contains { $0.writeBytesPerSecond == 900 })
+    #expect(DiskWindow(points: points, range: .minute).peak == 1)
+    #expect(DiskWindow(points: [], range: .minute).peak == nil)
+    let tail = recentWindow(points, endingAt: points.last!.timestamp, ordered: true, timestamp: \.timestamp)
+    #expect(tail.count == 5)
+    #expect(recentWindow(points, endingAt: first, ordered: false, timestamp: \.timestamp).count == points.count)
+}
+
+@MainActor @Test func pausedDashboardKeepsItsRangeAcrossLiveChanges() {
+    let state = DashboardState(), store = MonitorStore()
+    store.selectedRange = .hour
+    state.pause(DashboardSnapshot(store))
+    store.selectedRange = .minute
+    #expect(state.frozen?.range == .hour)
+    let epoch = store.monitoringEpoch
+    store.resetCounterBaselines()
+    #expect(epoch != store.monitoringEpoch)
+    state.resume()
+    #expect(state.frozen == nil)
+}
+
+@MainActor @Test func reportRefreshKeepsSnapshotAndClearInvalidatesWork() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let history = HistoryModel(databaseURL: folder.appendingPathComponent("history.sqlite"))
+    await history.loadReport(range: .sevenDays)
+    guard case .loaded(let report) = history.reportState else { Issue.record("Missing initial report"); return }
+    #expect(report.range == .sevenDays)
+    let old = Task { await history.loadReport(range: .oneYear) }
+    await Task.yield()
+    if history.requestedRange != nil, case .loaded(let shown) = history.reportState {
+        #expect(shown.range == .sevenDays)
+    }
+    await history.loadReport(range: .thirtyDays)
+    await old.value
+    guard case .loaded(let latest) = history.reportState else { Issue.record("Missing current report"); return }
+    #expect(latest.range == .thirtyDays)
+    let refresh = Task { await history.loadReport(range: .sevenDays) }
+    await Task.yield()
+    await history.clearSavedHistory()
+    await refresh.value
+    if case .idle = history.reportState {} else { Issue.record("Obsolete report restored after clear") }
+    #expect(history.requestedRange == nil)
+}
+
+@Test func smallNonzeroCoverageIsDistinctFromEmptyAndComplete() {
+    #expect(L10n.coverage(0.00001) != L10n.coverage(0))
+    #expect(L10n.coverage(0.99999) != L10n.coverage(1))
+    #expect(L10n.coverage(0.5) == L10n.percent(0.5))
+}

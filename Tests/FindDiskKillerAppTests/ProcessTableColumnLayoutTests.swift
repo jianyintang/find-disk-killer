@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import FindDiskKillerCore
+@testable import FindDiskKillerCore
 @testable import FindDiskKillerApp
 
 private func warningSample(_ offset: TimeInterval, _ value: Double?, segment: Int = 0) -> WarningThroughputSample {
@@ -79,39 +79,22 @@ private func warningSample(_ offset: TimeInterval, _ value: Double?, segment: In
     #expect(fifteenMinutes.compactMap(\.send).max() == 8)
 }
 
-@Test func overviewDiskLayoutFitsOneInternalVolumeWithoutAnEmptyGap() {
-    let layout = OverviewDiskLayout(volumeCount: 1)
-
-    #expect(layout.rowHeight == OverviewDiskLayout.singleVolumeRowHeight)
-    #expect(layout.volumeViewportHeight == OverviewDiskLayout.singleVolumeRowHeight)
-    #expect(abs(layout.contentHeight
-        - OverviewDiskLayout.leadValueHeight
-        - OverviewDiskLayout.singleVolumeRowHeight
-        - OverviewDiskLayout.summaryHeight) < 0.001)
-    #expect(!layout.isScrollable)
-}
-
-@Test func overviewDiskLayoutGrowsForSeveralExternalVolumes() {
-    let layout = OverviewDiskLayout(volumeCount: 4)
-
-    #expect(layout.visibleRowCount == 4)
-    #expect(abs(layout.volumeViewportHeight
-        - 4 * OverviewDiskLayout.standardVolumeRowHeight) < 0.001)
-    #expect(abs(layout.contentHeight
-        - OverviewDiskLayout.leadValueHeight
-        - layout.volumeViewportHeight
-        - OverviewDiskLayout.summaryHeight) < 0.001)
-    #expect(!layout.isScrollable)
-}
-
-@Test func overviewDiskLayoutCapsManyVolumesAndEnablesLocalScrolling() {
-    let fiveVolumes = OverviewDiskLayout(volumeCount: 5)
-    let eightVolumes = OverviewDiskLayout(volumeCount: 8)
-
-    #expect(eightVolumes.visibleRowCount == OverviewDiskLayout.maximumVisibleVolumeRows)
-    #expect(eightVolumes.volumeViewportHeight == fiveVolumes.volumeViewportHeight)
-    #expect(eightVolumes.contentHeight == fiveVolumes.contentHeight)
-    #expect(eightVolumes.isScrollable)
+@Test(arguments: [0, 1, 2, 5, 6, 8])
+func volumeTopologyKeepsAllMappedVolumesAndMarksSharedThroughput(count: Int) {
+    let device = DiskActivity(id: 1, name: "Device", readBytesPerSecond: 50, writeBytesPerSecond: 100,
+                              readOperationsPerSecond: 1, writeOperationsPerSecond: 1, capacity: 1000,
+                              bsdName: "disk1", isPhysical: true)
+    let volumes = (0..<count).map { i in
+        VolumeInfo(id: String(i), name: String(i), mountPath: "/volume/\(i)", totalCapacity: 100,
+                   availableCapacity: 30, isLocal: true, isWritable: true, hasStableIdentity: true,
+                   isRemovable: false, physicalDiskBSDNames: [device.bsdName])
+    }
+    let topology = DiskTopology(disks: [device], volumes: volumes)
+    #expect(topology.volumeNames(for: device) == volumes.map(\.name))
+    for volume in volumes {
+        #expect(topology.physicalDisks(for: volume).map(\.id) == [device.id])
+        #expect(topology.sharesPhysicalDevice(volume) == (count > 1))
+    }
 }
 
 @Test func processTableCompressesToTheViewportBeforeEnablingHorizontalScroll() {
@@ -439,4 +422,23 @@ private func paginationRow(_ index: Int) -> ActiveAppRow {
     #expect(presentation.currentWrite == nil)
     #expect(presentation.networkUpload == ByteRateFormatter.rate(8_000))
     #expect(presentation.accessibilityValue.contains(L10n.text("缺口")))
+}
+
+@Test func compactReadingOrderAndPagingAreStableForOneThousandTies() {
+    let input = (0..<1_000).map(paginationRow)
+    let rows = ProcessTable.visibleRows(input, limit: nil, sortKey: .readCurrent, ascending: true)
+    let reversed = ProcessTable.visibleRows(Array(input.reversed()), limit: nil, sortKey: .readCurrent, ascending: false)
+    #expect(rows.map(\.id) == reversed.map(\.id))
+    #expect(ProcessTable.page(rows, pageSize: 20, requestedPage: 49).rows.map(\.id) == Array(rows.suffix(20)).map(\.id))
+}
+
+@Test func compactSystemLayerPreservesIntegerBytesWhenSortingAndFormatting() {
+    let row = ActiveAppRow.systemLayer(SystemLayerActivity(
+        currentCPUPercent: nil, totalWriteBytes: 423_432, currentWriteBytesPerSecond: nil,
+        peakWriteBytesPerSecond: nil, averageNetworkReceiveBytesPerSecond: nil,
+        averageNetworkSendBytesPerSecond: nil
+    ))
+    #expect(row.metric(for: .writeTotal) == 423_432)
+    #expect(row.writtenBytes == 423_432)
+    #expect(row.metric(for: .readCurrent) == nil)
 }

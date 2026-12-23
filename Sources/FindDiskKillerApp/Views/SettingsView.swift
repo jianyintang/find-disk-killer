@@ -190,7 +190,8 @@ struct SettingsPage: View {
                             Text(level.localizedTitle).tag(level.rawValue)
                         }
                     }
-                    .pickerStyle(.menu)
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 360)
 
                     let selectedLevel = VisualEffectLevel(rawValue: visualEffectLevelRaw) ?? .balanced
                     Text(selectedLevel.localizedSummary)

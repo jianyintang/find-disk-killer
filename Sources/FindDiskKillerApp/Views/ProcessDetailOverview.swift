@@ -275,7 +275,7 @@ private struct ProcessDiskLegend: View {
 
 private struct RecentWriteActivitySegments: View {
     let values: [Double?]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 4) {
@@ -321,7 +321,7 @@ private struct RecentWriteActivitySegments: View {
 private struct PeakWriteScale: View {
     let current: Double
     let peak: Double
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geometry in

@@ -4,7 +4,10 @@ import SwiftUI
 
 struct HistoryApplicationTable: View {
     let applications: [HistoryApplicationReport]
+    var revision = 0
     var isLoading = false
+    @State private var projection = HistoryRanking()
+    private var sortedApplications: [HistoryApplicationReport] { projection.rows }
 
     @State private var sortMetric: ApplicationHistorySortMetric = .write
     @State private var ascending = false
@@ -20,17 +23,16 @@ struct HistoryApplicationTable: View {
                 .frame(minWidth: 700)
             compactLayout
         }
-        .onChange(of: applications, initial: true) { _, newValue in
-            guard !newValue.isEmpty else {
-                selectedApplicationID = nil
-                return
+        .task(id: RankingRequest(revision: revision, metric: sortMetric, ascending: ascending)) {
+            guard !isLoading else { return }
+            let input = applications, metric = sortMetric, increasing = ascending
+            let other = L10n.text("其他应用汇总")
+            let task = Task.detached(priority: .userInitiated) {
+                HistoryRanking(input, metric: metric, ascending: increasing, other: other)
             }
-            ensureVisibleSelection()
-        }
-        .onChange(of: sortMetric) { _, _ in
-            ensureVisibleSelection()
-        }
-        .onChange(of: ascending) { _, _ in
+            let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            guard !Task.isCancelled else { return }
+            projection = result
             ensureVisibleSelection()
         }
         .redacted(reason: isLoading ? .placeholder : [])
@@ -74,7 +76,7 @@ struct HistoryApplicationTable: View {
             }
             Divider()
 
-            if isLoading {
+            if isLoading || (projection.rows.isEmpty && !applications.isEmpty) {
                 ForEach(0..<5, id: \.self) { index in
                     loadingApplicationRow(rank: index + 1, compact: compact)
                         .frame(height: 44)
@@ -470,34 +472,18 @@ struct HistoryApplicationTable: View {
         )
     }
 
-    private var sortedApplications: [HistoryApplicationReport] {
-        Array(applications.sorted { lhs, rhs in
-            let lhsAvailable = sortMetric.isAvailable(for: lhs)
-            let rhsAvailable = sortMetric.isAvailable(for: rhs)
-            if lhsAvailable != rhsAvailable { return lhsAvailable }
-            let lhsValue = sortMetric.value(for: lhs)
-            let rhsValue = sortMetric.value(for: rhs)
-            if lhsValue != rhsValue {
-                return ascending ? lhsValue < rhsValue : lhsValue > rhsValue
-            }
-            let comparison = displayName(for: lhs).localizedStandardCompare(displayName(for: rhs))
-            if comparison != .orderedSame { return comparison == .orderedAscending }
-            return lhs.id < rhs.id
-        }.prefix(20))
-    }
-
     private var selectedApplication: HistoryApplicationReport? {
         guard let selectedApplicationID else { return sortedApplications.first }
-        return applications.first { $0.id == selectedApplicationID }
+        return projection.indices[selectedApplicationID].map { sortedApplications[$0] }
     }
 
     private var selectedRank: Int? {
         guard let selectedApplicationID else { return nil }
-        return sortedApplications.firstIndex { $0.id == selectedApplicationID }.map { $0 + 1 }
+        return projection.indices[selectedApplicationID].map { $0 + 1 }
     }
 
     private var totalWriteBytes: Double {
-        applications.reduce(0) { $0 + Double($1.writeBytes) }
+        projection.totalWriteBytes
     }
 
     private func writeShare(for application: HistoryApplicationReport) -> Double {
@@ -572,7 +558,7 @@ struct HistoryApplicationTable: View {
     private func moveSelection(by offset: Int) {
         guard !sortedApplications.isEmpty else { return }
         let currentIndex = selectedApplicationID
-            .flatMap { selectedID in sortedApplications.firstIndex { $0.id == selectedID } }
+            .flatMap { projection.indices[$0] }
             ?? 0
         let nextIndex = min(max(0, currentIndex + offset), sortedApplications.count - 1)
         selectedApplicationID = sortedApplications[nextIndex].id
@@ -645,7 +631,38 @@ private struct HistoryApplicationIcon: View {
     }
 }
 
-private enum ApplicationHistorySortMetric: String, CaseIterable, Identifiable {
+private struct RankingRequest: Equatable {
+    let revision: Int
+    let metric: ApplicationHistorySortMetric
+    let ascending: Bool
+}
+
+struct HistoryRanking: Sendable {
+    let rows: [HistoryApplicationReport]
+    let indices: [String: Int]
+    let totalWriteBytes: Double
+
+    init(_ applications: [HistoryApplicationReport] = [], metric sortMetric: ApplicationHistorySortMetric = .write,
+         ascending: Bool = false, other: String = "") {
+        totalWriteBytes = applications.reduce(0) { $0 + Double($1.writeBytes) }
+        rows = Array(applications.sorted { lhs, rhs in
+            let lhsAvailable = sortMetric.isAvailable(for: lhs)
+            let rhsAvailable = sortMetric.isAvailable(for: rhs)
+            if lhsAvailable != rhsAvailable { return lhsAvailable }
+            let lhsValue = sortMetric.value(for: lhs)
+            let rhsValue = sortMetric.value(for: rhs)
+            if lhsValue != rhsValue {
+                return ascending ? lhsValue < rhsValue : lhsValue > rhsValue
+            }
+            let comparison = (lhs.id == "other" ? other : lhs.name).localizedStandardCompare(rhs.id == "other" ? other : rhs.name)
+            if comparison != .orderedSame { return comparison == .orderedAscending }
+            return lhs.id < rhs.id
+        }.prefix(20))
+        indices = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($1.id, $0) })
+    }
+}
+
+enum ApplicationHistorySortMetric: String, CaseIterable, Identifiable, Sendable {
     case write
     case read
     case cpu

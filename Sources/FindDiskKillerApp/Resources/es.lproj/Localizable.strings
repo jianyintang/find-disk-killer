@@ -1,5 +1,5 @@
 "跟随系统" = "Seguir el sistema";
-"目录" = "Directory";
+"目录" = "Carpetas";
 "目录工作区" = "Directory workspace";
 "排行排序" = "Rank ordering";
 "写入优先" = "Writes first";
@@ -1110,7 +1110,7 @@
 "Git Workspaces" = "Espacios de trabajo Git";
 "警告阈值" = "Warning threshold";
 "警告 80%" = "Warning 80%";
-"已用内存" = "Used memory";
+"已用内存" = "Memoria usada";
 "内存" = "Memory";
 "CPU 当前 %@" = "CPU now %@";
 "CPU 采样缺口" = "CPU sample unavailable";
@@ -1528,3 +1528,30 @@
 "报告信息" = "Información del informe";
 
 "非分析系统调用 · 已排除" = "Llamadas al sistema fuera del análisis · excluidas";
+"刷新历史分析" = "Actualizar historial";
+"实时监测" = "En tiempo real";
+"存储与分析" = "Espacio y análisis";
+"有可清理项" = "Solo con elementos eliminables";
+"来源占用构成" = "Espacio por origen";
+"暂无容量数据" = "Sin datos de tamaño";
+"定位 %@ · %@" = "Localizar %@ · %@";
+"可清理" = "Liberable";
+"筛选外已选 %d 项" = "%d seleccionados fuera del filtro";
+"读取 · 5 秒" = "Lectura · 5 s";
+"区间写入峰值" = "Pico de escritura";
+"写入最高" = "Mayor escritura";
+"查看应用详情" = "Detalles de la app";
+"暂无可归因的应用写入" = "Sin escrituras atribuidas a apps";
+"系统卷已用" = "Volumen del sistema usado";
+"%d 个应用 · %d 个进程" = "%d apps · %d procesos";
+"有更新" = "Nuevos datos";
+"全部应用" = "Todas las apps";
+"当前读取" = "Lectura actual";
+"累计写入" = "Total escrito";
+"暂无活动的应用" = "Sin apps activas";
+"读取虚线、写入实线" = "Lectura discontinua, escritura continua";
+"当前显示和导出：%@" = "Vista y exportación de %@";
+"空间地图" = "Mapa de espacio";
+"历史分析" = "Historial";
+"数据覆盖 %@" = "Cobertura %@";
+"已观测 %@" = "Observado %@";

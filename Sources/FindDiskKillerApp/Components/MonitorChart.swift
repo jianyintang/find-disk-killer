@@ -4,17 +4,6 @@ import FindDiskKillerCore
 import Observation
 import SwiftUI
 
-/// Suppresses chart sweep animations while no window of the app is visible on
-/// screen (occluded, minimized or on another Space). Rendering work — and the
-/// system-wide compositing cost of the sweep — only matters when the user can
-/// actually see it, so background updates switch to instant replacements.
-@MainActor
-private enum ChartAnimationGate {
-    static var hasVisibleWindow: Bool {
-        NSApp.windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
-    }
-}
-
 @Observable
 private final class StreamingChartBuffer<Point> {
     var renderedPoints: [Point]
@@ -267,6 +256,7 @@ struct LayerPlotSeries: Equatable {
     let color: Color
     let fillOpacity: Double
     var baseline: Double = 0
+    var dashed = false
 }
 
 private func diskPlotSeries(
@@ -275,16 +265,16 @@ private func diskPlotSeries(
 ) -> [LayerPlotSeries] {
     var result = [
         LayerPlotSeries(points: points.map { .init(date: $0.timestamp, value: $0.readBytesPerSecond, segment: $0.segment) },
-                        color: InstrumentDesign.ColorRole.diskRead, fillOpacity: fills ? 0.12 : 0),
+                        color: InstrumentDesign.ColorRole.diskRead, fillOpacity: fills ? 0.028 : 0, dashed: true),
         LayerPlotSeries(points: points.map { .init(date: $0.timestamp, value: $0.writeBytesPerSecond, segment: $0.segment) },
-                        color: InstrumentDesign.ColorRole.diskWrite, fillOpacity: fills ? 0.12 : 0)
+                        color: InstrumentDesign.ColorRole.diskWrite, fillOpacity: fills ? 0.085 : 0)
     ]
     if let warningThreshold {
         let warningPoints = warningSegments.enumerated().flatMap { index, segment in
             segment.points.map { LayerPlotPoint(date: $0.timestamp, value: $0.value, segment: index) }
         }
         result.append(LayerPlotSeries(points: warningPoints, color: InstrumentDesign.ColorRole.warning,
-                                      fillOpacity: fills ? 0.10 : 0, baseline: warningThreshold))
+                                      fillOpacity: fills ? 0.085 : 0, baseline: warningThreshold))
     }
     return result
 }
@@ -417,7 +407,17 @@ private final class LayerTimeSeriesView: NSView {
 
         let duration = domain.upperBound.timeIntervalSince(domain.lowerBound)
         let shift = domain.lowerBound.timeIntervalSince(previousDomain.lowerBound)
-        // Range changes, resize, hidden windows and Reduce Motion use one immediate commit.
+        let oldDuration = previousDomain.upperBound.timeIntervalSince(previousDomain.lowerBound)
+        if animates, sameSize, previousTimestamp != nil, latestTimestamp != nil,
+           abs(duration - oldDuration) >= 0.001, window?.occlusionState.contains(.visible) == true {
+            // Fade only the trace overlay. Axes, labels, and selection stay at their final geometry.
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.16
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            traces.add(fade, forKey: "range")
+        }
+        // A range change never uses a scrolling translation.
         if animates, sameSize, window?.occlusionState.contains(.visible) == true,
            let previousTimestamp, let latestTimestamp, latestTimestamp > previousTimestamp,
            abs(duration - previousDomain.upperBound.timeIntervalSince(previousDomain.lowerBound)) < 0.001,
@@ -487,41 +487,31 @@ private final class LayerTimeSeriesView: NSView {
                 lineLayer.path = line
                 lineLayer.fillColor = nil
                 lineLayer.strokeColor = color
-                lineLayer.lineWidth = InstrumentDesign.Stroke.chart
+                lineLayer.lineWidth = series.dashed ? 1.45 : InstrumentDesign.Stroke.chart
                 lineLayer.lineJoin = .round
+                lineLayer.lineDashPattern = series.dashed ? [4, 3] : nil
             }
         }
         CATransaction.commit()
     }
 }
 
-struct MonitorChart: View {
-    let points: [ThroughputPoint]
-    var height: CGFloat = 210
-    var warningThreshold: Double? = nil
-    let windowDuration: TimeInterval
-    @State private var timeline: StreamingChartBuffer<ThroughputPoint>
+struct MonitorChart: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.window === rhs.window && lhs.height == rhs.height && lhs.warningThreshold == rhs.warningThreshold
+    }
+
+    let window: DiskWindow
+    let height: CGFloat
+    let warningThreshold: Double?
     @State private var hoverDate: Date?
     @State private var hoverLocation: CGPoint?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
-    init(
-        points: [ThroughputPoint],
-        height: CGFloat = 210,
-        warningThreshold: Double? = nil,
-        windowDuration: TimeInterval = SampleRange.minute.seconds
-    ) {
-        self.points = points
-        self.height = height
-        self.warningThreshold = warningThreshold
-        self.windowDuration = windowDuration
-        _timeline = State(initialValue: StreamingChartBuffer(
-            points: points,
-            timestamp: \.timestamp,
-            windowDuration: windowDuration
-        ))
-    }
+    private var points: [ThroughputPoint] { window.plotted }
+    private var source: [ThroughputPoint] { window.raw }
+    private var index: SampleTimeIndex { window.sampleIndex }
 
     var body: some View {
         // Resolve constant chart labels once per update, not once per mark.
@@ -531,7 +521,8 @@ struct MonitorChart: View {
         let writeLabel = L10n.text("写入")
         let selectedTimeLabel = L10n.text("选中时间")
         let warningLabel = L10n.text("警告阈值")
-        let chartPoints = timeline.renderedPoints
+        let chartPoints = points
+        let domain = window.domain
         let warningSegments = warningThroughputSegments(
             samples: chartPoints.map {
                 WarningThroughputSample(
@@ -544,12 +535,11 @@ struct MonitorChart: View {
         )
         let traces = diskPlotSeries(points: chartPoints, warningSegments: warningSegments,
                                     warningThreshold: warningThreshold, fills: visualEffectLevel.usesChartFills)
-        let maximum = max(1, warningThreshold ?? 0,
-                          chartPoints.reduce(0) { max($0, $1.readBytesPerSecond ?? 0, $1.writeBytesPerSecond ?? 0) })
+        let maximum = max(1, warningThreshold ?? 0, window.maximum)
         Chart {
-            PointMark(x: .value(timeLabel, timeline.domain.lowerBound), y: .value(readLabel, 0))
+            PointMark(x: .value(timeLabel, domain.lowerBound), y: .value(readLabel, 0))
                 .foregroundStyle(.clear).symbolSize(0)
-            PointMark(x: .value(timeLabel, timeline.domain.upperBound), y: .value(writeLabel, maximum))
+            PointMark(x: .value(timeLabel, domain.upperBound), y: .value(writeLabel, maximum))
                 .foregroundStyle(.clear).symbolSize(0)
             if let point = selectedPoint {
                 RuleMark(x: .value(selectedTimeLabel, point.timestamp))
@@ -566,7 +556,7 @@ struct MonitorChart: View {
             }
             if let warningThreshold {
                 RuleMark(y: .value(warningLabel, warningThreshold))
-                    .foregroundStyle(InstrumentDesign.ColorRole.warning.opacity(0.58))
+                    .foregroundStyle(InstrumentDesign.ColorRole.write.opacity(0.95))
                     .lineStyle(StrokeStyle(lineWidth: 0.75, dash: [5, 4]))
                     .annotation(position: .top, alignment: .trailing) {
                         Text(ByteRateFormatter.rate(warningThreshold))
@@ -593,14 +583,12 @@ struct MonitorChart: View {
             AxisMarks(values: .automatic(desiredCount: 5)) { value in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5))
                     .foregroundStyle(Color.secondary.opacity(0.10))
-                AxisValueLabel(format: .dateTime.hour().minute().second())
+                AxisValueLabel(format: .dateTime.hour().minute().second(), centered: false, anchor: .topTrailing, collisionResolution: .greedy)
                     .font(.caption2)
             }
         }
-        .chartXScale(domain: timeline.domain)
-        .chartPlotStyle { plotArea in
-            plotArea.background(Color.primary.opacity(0.012))
-        }
+        .chartXScale(domain: domain)
+        .padding(.top, 4)
         .chartBackground { proxy in
             GeometryReader { geometry in
                 if let anchor = proxy.plotFrame,
@@ -608,7 +596,7 @@ struct MonitorChart: View {
                    let maximumY = proxy.position(forY: maximum) {
                     let frame = geometry[anchor]
                     LayerTimeSeriesPlot(
-                        series: traces, domain: timeline.domain,
+                        series: traces, domain: domain,
                         yOrigin: zeroY, yScale: (maximumY - zeroY) / maximum,
                         latestTimestamp: chartPoints.last?.timestamp,
                         animates: hoverDate == nil && !reduceMotion && !visualEffectLevel.disablesMotion
@@ -620,22 +608,11 @@ struct MonitorChart: View {
                 }
             }
         }
-        .chartHoverSelection($hoverDate, location: $hoverLocation)
+        .chartHoverSelection($hoverDate, location: $hoverLocation, index: index, duration: window.range.seconds)
         .frame(height: height)
-        .onChange(of: TimelineUpdateKey(
-            timestamps: points.map(\.timestamp),
-            windowDuration: windowDuration
-        )) { _, _ in
-            timeline.update(
-                with: points,
-                reduceMotion: true,
-                windowDuration: windowDuration
-            )
-        }
-        .onDisappear { timeline.cancelTransition() }
         .accessibilityLabel(L10n.text("磁盘吞吐趋势"))
         .accessibilityValue(accessibilitySummary)
-        .accessibilityChartDescriptor(DiskPlotAccessibility(points: chartPoints, domain: timeline.domain, maximum: maximum))
+        .accessibilityChartDescriptor(DiskPlotAccessibility(points: source, domain: domain, maximum: maximum))
         .overlay {
             if points.count < 2 {
                 ContentUnavailableView(
@@ -677,7 +654,8 @@ struct MonitorChart: View {
     }
 
     private var selectedPoint: ThroughputPoint? {
-        nearestPoint(points, to: hoverDate, timestamp: \.timestamp)
+        guard let hoverDate, let i = index.nearest(hoverDate), source[i].timestamp == hoverDate else { return nil }
+        return source[i]
     }
 }
 
@@ -688,7 +666,7 @@ struct SystemCPUChart: View {
     @State private var timeline: StreamingChartBuffer<SystemResourcePoint>
     @State private var hoverDate: Date?
     @State private var hoverLocation: CGPoint?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     init(
@@ -784,7 +762,7 @@ struct SystemCPUChart: View {
         .resourceTimeAxis()
         .chartXScale(domain: timeline.domain)
         .chartPlotStyle { $0.background(Color.secondary.opacity(0.035)) }
-        .chartHoverSelection($hoverDate, location: $hoverLocation)
+        .chartHoverSelection($hoverDate, location: $hoverLocation, index: SampleTimeIndex(points.map(\.timestamp)))
         .frame(height: height)
         .drawingGroup()
         .onChange(of: TimelineUpdateKey(
@@ -793,7 +771,6 @@ struct SystemCPUChart: View {
         )) { _, _ in
             let suppressSweep = reduceMotion
                 || visualEffectLevel.disablesMotion
-                || !ChartAnimationGate.hasVisibleWindow
                
             timeline.update(
                 with: points,
@@ -827,7 +804,7 @@ struct SystemNetworkChart: View {
     @State private var timeline: StreamingChartBuffer<SystemResourcePoint>
     @State private var hoverDate: Date?
     @State private var hoverLocation: CGPoint?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     init(
@@ -908,7 +885,7 @@ struct SystemNetworkChart: View {
         .resourceTimeAxis()
         .chartXScale(domain: timeline.domain)
         .chartPlotStyle { $0.background(Color.secondary.opacity(0.035)) }
-        .chartHoverSelection($hoverDate, location: $hoverLocation)
+        .chartHoverSelection($hoverDate, location: $hoverLocation, index: SampleTimeIndex(points.map(\.timestamp)))
         .frame(height: height)
         .drawingGroup()
         .onChange(of: TimelineUpdateKey(
@@ -917,7 +894,6 @@ struct SystemNetworkChart: View {
         )) { _, _ in
             let suppressSweep = reduceMotion
                 || visualEffectLevel.disablesMotion
-                || !ChartAnimationGate.hasVisibleWindow
                
             timeline.update(
                 with: points,
@@ -962,7 +938,7 @@ struct SystemMemoryChart: View {
     @State private var timeline: StreamingChartBuffer<SystemResourcePoint>
     @State private var hoverDate: Date?
     @State private var hoverLocation: CGPoint?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     init(
@@ -1018,7 +994,7 @@ struct SystemMemoryChart: View {
         .resourceTimeAxis()
         .chartXScale(domain: timeline.domain)
         .chartPlotStyle { $0.background(Color.secondary.opacity(0.035)) }
-        .chartHoverSelection($hoverDate, location: $hoverLocation)
+        .chartHoverSelection($hoverDate, location: $hoverLocation, index: SampleTimeIndex(points.map(\.timestamp)))
         .frame(height: height)
         .drawingGroup()
         .onChange(of: TimelineUpdateKey(
@@ -1027,7 +1003,6 @@ struct SystemMemoryChart: View {
         )) { _, _ in
             let suppressSweep = reduceMotion
                 || visualEffectLevel.disablesMotion
-                || !ChartAnimationGate.hasVisibleWindow
                
             timeline.update(
                 with: points,
@@ -1109,7 +1084,7 @@ struct ProcessMetricChart: View {
     @State private var timeline: StreamingChartBuffer<ProcessMetricPoint>
     @State private var hoverDate: Date?
     @State private var hoverLocation: CGPoint?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     init(
@@ -1328,7 +1303,7 @@ struct ProcessMetricChart: View {
         .resourceTimeAxis()
         .chartXScale(domain: timeline.domain)
         .chartPlotStyle { $0.background(Color.secondary.opacity(0.035)) }
-        .chartHoverSelection($hoverDate, location: $hoverLocation)
+        .chartHoverSelection($hoverDate, location: $hoverLocation, index: SampleTimeIndex(points.map(\.timestamp)))
         .frame(height: height)
         .drawingGroup()
         .onChange(of: TimelineUpdateKey(
@@ -1337,7 +1312,6 @@ struct ProcessMetricChart: View {
         )) { _, _ in
             let suppressSweep = reduceMotion
                 || visualEffectLevel.disablesMotion
-                || !ChartAnimationGate.hasVisibleWindow
                
             timeline.update(
                 with: points,
@@ -1430,32 +1404,90 @@ extension View {
 
     func chartHoverSelection(
         _ selection: Binding<Date?>,
-        location hoverLocation: Binding<CGPoint?>
+        location hoverLocation: Binding<CGPoint?>,
+        index: SampleTimeIndex, duration: TimeInterval? = nil
     ) -> some View {
         chartOverlay { proxy in
             GeometryReader { geometry in
-                Rectangle()
-                    .fill(.clear)
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case let .active(pointer):
-                            guard let anchor = proxy.plotFrame else { return }
-                            let frame = geometry[anchor]
-                            guard frame.contains(pointer) else {
-                                selection.wrappedValue = nil
-                                hoverLocation.wrappedValue = nil
-                                return
-                            }
-                            selection.wrappedValue = proxy.value(atX: pointer.x - frame.minX)
-                            hoverLocation.wrappedValue = pointer
-                        case .ended:
-                            selection.wrappedValue = nil
-                            hoverLocation.wrappedValue = nil
-                        }
-                    }
+                if let anchor = proxy.plotFrame {
+                    SampleInspection(proxy: proxy, frame: geometry[anchor], index: index, duration: duration,
+                                     selection: selection, location: hoverLocation)
+                }
             }
         }
+    }
+}
+
+private struct SampleInspection: View {
+    let proxy: ChartProxy
+    let frame: CGRect
+    let index: SampleTimeIndex
+    let duration: TimeInterval?
+    @Binding var selection: Date?
+    @Binding var location: CGPoint?
+    @State private var pinned = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Rectangle().fill(.clear).contentShape(Rectangle())
+            .focusable().focusEffectDisabled().focused($focused)
+            .overlay(alignment: .bottomTrailing) {
+                if focused && selection == nil {
+                    Image(systemName: "arrow.left.and.right").font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor).padding(4).background(.background, in: Capsule())
+                        .accessibilityHidden(true).allowsHitTesting(false)
+                }
+            }
+            .onContinuousHover { phase in
+                guard !pinned else { return }
+                if case let .active(point) = phase, frame.contains(point) { inspect(point) }
+                else { clear() }
+            }
+            .onTapGesture { point in
+                guard frame.contains(point) else { clear(); return }
+                focused = true
+                inspect(point)
+                pinned = selection != nil
+            }
+            .onKeyPress(.leftArrow) { step(-1) }
+            .onKeyPress(.rightArrow) { step(1) }
+            .onKeyPress(.return) { if pinned { clear(); return .handled }; return step(0) }
+            .onKeyPress(.escape) { guard pinned else { return .ignored }; clear(); return .handled }
+            .onChange(of: duration) { _, _ in clear() }
+            .onChange(of: index.times.last) { _, _ in
+                if !pinned {
+                    if let location { inspect(location) }
+                    return
+                }
+                guard let selection, let i = index.nearest(selection), index.times[i] == selection else { clear(); return }
+                position(selection)
+            }
+            .onChange(of: frame) { _, _ in if pinned, let selection { position(selection) } }
+            .accessibilityLabel(L10n.text("选中时间"))
+            .accessibilityValue(selection.map { L10n.date($0, date: .omitted, time: .standard) } ?? "")
+            .accessibilityAdjustableAction { direction in _ = step(direction == .increment ? 1 : -1) }
+    }
+
+    private func clear() { pinned = false; selection = nil; location = nil }
+    private func inspect(_ point: CGPoint) {
+        guard let time: Date = proxy.value(atX: point.x - frame.minX), let i = index.nearest(time) else { return }
+        let date = index.times[i]
+        guard date != selection || location == nil else { return }
+        selection = date
+        location = point
+    }
+    private func position(_ date: Date) {
+        guard let x = proxy.position(forX: date) else { return }
+        location = CGPoint(x: frame.minX + x, y: frame.midY)
+    }
+    private func step(_ delta: Int) -> KeyPress.Result {
+        guard !index.times.isEmpty else { return .ignored }
+        let i = selection.flatMap(index.nearest) ?? index.times.count - 1
+        let date = index.times[min(max(0, i + delta), index.times.count - 1)]
+        pinned = true
+        selection = date
+        position(date)
+        return .handled
     }
 }
 

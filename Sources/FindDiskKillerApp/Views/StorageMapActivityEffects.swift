@@ -35,12 +35,13 @@ struct StorageMapLightSweep: View {
 struct StorageMapTextShimmer: ViewModifier {
     let isActive: Bool
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.visualEffectLevel) private var level
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         content.overlay {
-            if isActive, !reduceMotion {
+            if isActive, !reduceMotion, level == .full {
                 StorageMapLightSweep(strength: colorScheme == .dark ? 1 : 0.8)
                     .mask(content)
                     .allowsHitTesting(false)
@@ -57,7 +58,7 @@ struct StorageMapNumberText: View {
     let weight: Font.Weight
     let rounded: Bool
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     init(_ value: String, size: CGFloat, weight: Font.Weight = .regular, rounded: Bool = false) {
         self.value = value

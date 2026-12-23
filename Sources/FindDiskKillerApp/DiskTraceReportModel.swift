@@ -25,12 +25,12 @@ enum DiskTracePage: String, CaseIterable, Identifiable {
 
 @MainActor @Observable
 final class DiskTraceReportModel {
-    var page: DiskTracePage = .overview
+    var page: DiskTracePage = .overview { didSet { invalidateRows() } }
     var query = DiskTraceQuery()
     var applicationGrouping = false
-    var flatDirectories = false
-    var expanded: Set<String> = []
-    var directoryPages: [String:Int] = [:]
+    var flatDirectories = false { didSet { invalidateRows() } }
+    var expanded: Set<String> = [] { didSet { invalidateRows() } }
+    var directoryPages: [String:Int] = [:] { didSet { invalidateRows() } }
     var selected: DiskTraceRank?
     var selectedEvent: Int64?
     var hovered = false
@@ -44,10 +44,10 @@ final class DiskTraceReportModel {
     private(set) var rankedTotals = DiskTraceTotals()
     private(set) var points: [DiskTracePoint] = []
     private(set) var devicePoints: [DiskTracePoint] = []
-    private(set) var rows: [DiskTraceRank] = []
+    private(set) var rows: [DiskTraceRank] = [] { didSet { invalidateRows() } }
     private(set) var events: [DiskTraceEvent] = []
     private(set) var quality: [DiskTraceQuality] = []
-    private(set) var directoryChildren: [String:[DiskTraceRank]] = [:]
+    private(set) var directoryChildren: [String:[DiskTraceRank]] = [:] { didSet { invalidateRows() } }
     private(set) var topReadDirectories: [DiskTraceRank] = []
     private(set) var topWriteDirectories: [DiskTraceRank] = []
     private(set) var topReadProcesses: [DiskTraceRank] = []
@@ -74,7 +74,20 @@ final class DiskTraceReportModel {
         default: .file
         }
     }
+    @ObservationIgnored private var cachedRows: [(DiskTraceRank,Int,[String])]?
+    private var rowRevision = 0
+    private func invalidateRows() {
+        cachedRows = nil
+        rowRevision &+= 1
+    }
     var visibleRows: [(DiskTraceRank,Int,[String])] {
+        _ = rowRevision
+        if let cachedRows { return cachedRows }
+        let result = projectRows()
+        cachedRows = result
+        return result
+    }
+    private func projectRows() -> [(DiskTraceRank,Int,[String])] {
         guard page == .directories && !flatDirectories else { return rows.map { ($0,0,[]) } }
         var result: [(DiskTraceRank,Int,[String])] = []
         func append(_ items: [DiskTraceRank], depth: Int) {
@@ -136,7 +149,9 @@ final class DiskTraceReportModel {
         let flat = flatDirectories; let expanded = expanded; let pages = directoryPages
         loading = loading || (rows.isEmpty && events.isEmpty && totals.events == 0)
         task = Task { [weak self] in
-            guard let self else { return }
+            // A navigation action and its SwiftUI observer may request the same page.
+            await Task.yield()
+            guard let self, !Task.isCancelled, self.generation == generation else { return }
             do {
                 var request = DiskTraceAnalysisRequest(query:query)
                 if [.directories,.processes,.files].contains(page) {

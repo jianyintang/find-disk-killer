@@ -51,7 +51,10 @@ struct HistoryTrendChart: View {
     let metric: HistoryTrendMetric
     let coverage: Double
 
+    private let index: SampleTimeIndex
+    private let initialViewport: HistoryChartViewport
     private let series: [HistoryChartValue]
+    private let isolated: [HistoryChartValue]
     @State private var viewport: HistoryChartViewport
     @State private var selectedDate: Date?
     @State private var plotFrame: CGRect = .zero
@@ -64,27 +67,42 @@ struct HistoryTrendChart: View {
         reportDomain: ClosedRange<Date>
     ) {
         self.points = points
+        index = SampleTimeIndex(points.map(\.timestamp))
         self.metric = metric
         self.coverage = coverage
-        series = Self.makeSeries(points: points, metric: metric)
+        let values = Self.makeSeries(points: points, metric: metric)
+        series = values
+        // A one-bucket segment has no line to draw. Keep it visible without
+        // joining samples across an unobserved interval.
+        var counts: [String: Int] = [:]
+        for value in values { counts[value.series + value.segment, default: 0] += 1 }
+        isolated = values.filter { counts[$0.series + $0.segment] == 1 }
 
         let dataStart = min(reportDomain.lowerBound, points.first?.timestamp ?? reportDomain.lowerBound)
         let dataEnd = max(reportDomain.upperBound, points.last?.timestamp ?? reportDomain.upperBound)
         let totalDuration = max(60, dataEnd.timeIntervalSince(dataStart))
         let initialDuration = min(totalDuration, max(6 * 3_600, min(totalDuration * 0.28, 30 * 86_400)))
         let minimumDuration = Self.recommendedMinimumDuration(points: points)
-        _viewport = State(initialValue: HistoryChartViewport(
+        initialViewport = HistoryChartViewport(
             dataDomain: dataStart...dataEnd,
             visibleDuration: initialDuration,
             trailingBlankFraction: 0.15,
             minimumVisibleDuration: minimumDuration
-        ))
+        )
+        _viewport = State(initialValue: initialViewport)
     }
 
     var body: some View {
         VStack(spacing: 10) {
             chart
             timelineControls
+        }
+        .onChange(of: initialViewport) { _, next in
+            var updated = HistoryChartViewport(dataDomain: next.dataDomain, visibleDuration: viewport.visibleDuration,
+                                               minimumVisibleDuration: next.minimumVisibleDuration)
+            if viewport.scrollPosition < viewport.maximumScrollPosition { updated.scroll(to: viewport.scrollPosition) }
+            viewport = updated
+            if let date = selectedDate, !updated.dataDomain.contains(date) { selectedDate = nil }
         }
         .accessibilityElement(children: .contain)
     }
@@ -101,6 +119,11 @@ struct HistoryTrendChart: View {
                 .interpolationMethod(.monotone)
             }
 
+            ForEach(isolated) { value in
+                PointMark(x: .value(L10n.text("时间"), value.timestamp), y: .value(value.series, value.value))
+                    .foregroundStyle(by: .value(L10n.text("指标"), value.series))
+                    .symbolSize(30)
+            }
             if let selectedPoint {
                 RuleMark(x: .value(L10n.text("选定时间"), selectedPoint.timestamp))
                     .foregroundStyle(.secondary.opacity(0.7))
@@ -153,10 +176,7 @@ struct HistoryTrendChart: View {
                     let isClick = abs(value.translation.width) < 4 && abs(value.translation.height) < 4
                     guard isClick,
                           let date: Date = proxy.value(atX: value.location.x) else { return }
-                    selectedDate = viewport.nearestDate(
-                        to: date,
-                        candidates: points.map(\.timestamp)
-                    )
+                    selectedDate = index.nearest(date).map { points[$0].timestamp }
                 }
         }
         .onPreferenceChange(HistoryChartPlotFrameKey.self) { frame in
@@ -258,10 +278,7 @@ struct HistoryTrendChart: View {
 
     private var selectedPoint: HistoryTrendPoint? {
         guard let selectedDate else { return nil }
-        return points.min {
-            abs($0.timestamp.timeIntervalSince(selectedDate))
-                < abs($1.timestamp.timeIntervalSince(selectedDate))
-        }
+        return index.nearest(selectedDate).map { points[$0] }
     }
 
     private var navigatorVisibleFraction: Double {
