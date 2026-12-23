@@ -616,7 +616,9 @@ private struct SpaceResultRow: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(row.name).fontWeight(row.nested ? .regular : .semibold).truncationMode(.middle)
-                        Text(caption).font(.caption).foregroundStyle(InstrumentInk.secondary).truncationMode(.middle)
+                        AgentTaskStatus(source: row.source) {
+                            Text(caption).font(.caption).foregroundStyle(InstrumentInk.secondary).truncationMode(.middle)
+                        }.frame(height: 21, alignment: .leading)
                     }.lineLimit(1)
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())

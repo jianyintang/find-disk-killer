@@ -12,7 +12,8 @@ enum StorageSourceDestination: Equatable {
 
 extension StorageSourceID {
     var agentStorageProvider: AgentStorageProvider? {
-        AgentStorageProvider(rawValue: rawValue)
+        guard let provider = AgentStorageProvider(rawValue: rawValue), !provider.isModelLibrary else { return nil }
+        return provider
     }
 }
 
@@ -359,7 +360,11 @@ struct StorageSourceActivityPresentation: Equatable {
         case .measuringEntries:
             L10n.format("已检查 %d 个文件与目录", progress.completedCount)
         case .validatingEntries:
-            L10n.text("正在确认扫描期间发生的文件变化")
+            if let total = progress.totalCount, total > 0 {
+                L10n.format("进度 %d / %d", min(progress.completedCount, total), total)
+            } else {
+                L10n.text("正在确认扫描期间发生的文件变化")
+            }
         case .attributingDatabase:
             switch progress.databaseStage {
             case .readingRecords:
@@ -430,7 +435,7 @@ struct StorageMapAnalysisActivity: Equatable {
         }
 
         if agentRunning {
-            for provider in AgentStorageProvider.allCases where agentStorage.isAnalyzing(provider) {
+            for provider in AgentStorageProvider.conversationProviders where agentStorage.isAnalyzing(provider) {
                 guard let progress = agentStorage.progressByProvider[provider] else { continue }
                 // The model seeds zero-count discovery events for queued providers.
                 guard progress.phase != .discoveringSources || progress.completedCount > 0 else { continue }

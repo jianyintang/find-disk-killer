@@ -77,6 +77,7 @@ public enum StorageSourceCatalog {
             definitions[sourceID] = []
         }
         for location in agentLocations {
+            if location.provider.isModelLibrary && location.kind != .modelLibrary { continue }
             let sourceID = StorageSourceID(rawValue: location.provider.rawValue)
             if definitions[sourceID]?.contains(where: { $0.path == location.resolvedPath || $0.path == location.configuredPath }) == true { continue }
             definitions[sourceID, default: []].append(StorageSourceRoot(

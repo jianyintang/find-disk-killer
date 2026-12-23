@@ -747,7 +747,7 @@ enum AgentStorageProjectionEngine {
         return lhs.id < rhs.id
     }
 
-    private static func visibleFamilyTitle(
+    static func visibleFamilyTitle(
         _ family: AgentStorageThreadFamily,
         hidesPrivateDetails: Bool,
         usesMockTitles: Bool
@@ -1034,7 +1034,7 @@ struct AgentStorageView: View {
         }
         .onChange(of: cleanupSelectedIDs) { _, _ in scheduleCleanupReview() }
         .onChange(of: selection) { _, newValue in
-            guard let newValue, resolvedDetail(id: newValue) != nil else { return }
+            guard cleanupSession == nil, let newValue, resolvedDetail(id: newValue) != nil else { return }
             presentDetail(id: newValue)
         }
     }
@@ -1542,12 +1542,17 @@ struct AgentStorageView: View {
             }
             .menuStyle(.borderlessButton)
 
+            if StorageReadScope.isReadOnly {
+                InstrumentGlyph.shield.label(L10n.text("只读验收"), size: 13)
+                    .font(.caption).foregroundStyle(InstrumentInk.secondary)
+                    .help(L10n.text("可检查所选对话，验收模式不会删除任何数据。"))
+            }
             Button(action: presentCleanupReview) {
                 InstrumentGlyph.shield.label(L10n.text("检查并清理"))
             }
             .buttonStyle(AppActionButtonStyle(kind: .primary, size: .compact))
             .disabled(
-                StorageReadScope.isReadOnly || cleanupReview == nil
+                cleanupReview == nil
                     || isCleanupReviewUpdating
             )
             .help(L10n.text("最终提交前会再次核验活动状态和官方清理能力。"))
@@ -1872,10 +1877,9 @@ struct AgentStorageView: View {
                 accessibilityIdentifier: "agent-storage-chat-detail-\(row.id)",
                 action: { activateDetail(id: row.id) }
             )
-            if row.isFamily, row.provider.usesTranscriptTrash || row.provider == .openCode {
+            if row.isFamily, row.provider.supportsConversationCleanup {
                 Button {
                     guard cleanupSession == nil, let family = familyIndex[row.familyID] else { return }
-                    selection = row.id
                     cleanupSession = AgentStorageCleanupSession(review: AgentStorageCleanupReview(families: [family]))
                 } label: {
                     Image(systemName: "trash").frame(width: 24, height: 24).contentShape(Rectangle())
@@ -2004,7 +2008,7 @@ struct AgentStorageView: View {
                 })
             }
             .width(min: 112, ideal: 136)
-            TableColumn(L10n.text("预计立即释放")) { row in
+            TableColumn(L10n.text(selectedProvider?.usesTranscriptTrash == true ? "移到废纸篓" : "预计立即释放")) { row in
                 if row.isFamily {
                     Text(AgentStorageSizeFormatter.string(cleanupReclaimableBytes(for: row)))
                         .font(.body.weight(.medium).monospacedDigit())
@@ -2694,6 +2698,7 @@ struct AgentStorageView: View {
             cleanupBytesByFamilyID = index.cleanupBytesByFamilyID
             expandingFamilies.formIntersection(Set(index.familyIndex.keys))
             reconcileWorkspaceState(with: dataset)
+            scheduleCleanupReview()
             indexTask = nil
             scheduleProjection()
         }
@@ -2978,8 +2983,9 @@ struct AgentStorageView: View {
         cleanupReviewTask?.cancel()
         cleanupReviewGeneration &+= 1
         let requestedGeneration = cleanupReviewGeneration
-        let families = cleanupSelectedFamilies
-        guard !families.isEmpty else {
+        let ids = cleanupSelectedIDs
+        let snapshot = familyIndex
+        guard !ids.isEmpty else {
             cleanupReview = nil
             isCleanupReviewUpdating = false
             return
@@ -2988,7 +2994,8 @@ struct AgentStorageView: View {
         cleanupReviewTask = Task { @MainActor in
             await Task.yield()
             let worker = Task.detached(priority: .userInitiated) {
-                AgentStorageCleanupReview(families: families)
+                let families = ids.compactMap { snapshot[$0] }
+                return families.count == ids.count ? AgentStorageCleanupReview(families: families) : nil
             }
             let review = await worker.value
             guard !Task.isCancelled,
@@ -3000,7 +3007,9 @@ struct AgentStorageView: View {
     }
 
     private func presentCleanupReview() {
-        guard let cleanupReview, !isCleanupReviewUpdating else { return }
+        guard let cleanupReview, !isCleanupReviewUpdating,
+              cleanupReview.families.count == cleanupSelectedIDs.count,
+              cleanupReview.families.allSatisfy({ cleanupSelectedIDs.contains($0.id) }) else { return }
         cleanupSession = AgentStorageCleanupSession(review: cleanupReview)
     }
 
@@ -4877,15 +4886,8 @@ private struct AgentMapControls: View {
                 .keyboardShortcut("[", modifiers: .command)
             Spacer(minLength: 0)
             if running {
-                let progress = model.progressByProvider[provider]
-                VStack(alignment: .trailing, spacing: 3) {
-                    Text(paused ? L10n.text("已暂停") : progress.map(StorageSourceActivityPresentation.agentPhaseTitle) ?? L10n.text("正在定位数据位置"))
-                        .font(.callout.weight(.medium))
-                    if let progress {
-                        Text(StorageSourceActivityPresentation.agentWorkDetail(progress))
-                            .font(.caption).foregroundStyle(InstrumentInk.secondary).monospacedDigit()
-                    }
-                }.lineLimit(1).truncationMode(.middle)
+                AgentScanBadge(model: model, provider: provider, detailed: true)
+                Spacer(minLength: 0)
                 Button { model.setPaused(!paused, for: provider) } label: {
                     (paused ? InstrumentGlyph.play : .pause).label(paused ? L10n.text("继续分析") : L10n.text("暂停分析"))
                 }.buttonStyle(AppActionButtonStyle(kind: .primary))
@@ -5097,7 +5099,7 @@ struct AgentStorageOverviewSkeleton: View {
                     alignment: .center,
                     spacing: 16
                 ) {
-                    ForEach(AgentStorageProvider.allCases) { _ in
+                    ForEach(AgentStorageProvider.conversationProviders) { _ in
                         providerCard
                     }
                 }
@@ -5508,7 +5510,7 @@ private struct AgentStorageLiveProgressView: View {
     }
 
     private func providerProgressTint(_ provider: AgentStorageProvider) -> Color {
-        InstrumentInk.rank(AgentStorageProvider.allCases.firstIndex(of: provider) ?? 0)
+        InstrumentInk.rank(AgentStorageProvider.conversationProviders.firstIndex(of: provider) ?? 0)
     }
 
     @ViewBuilder
@@ -5547,7 +5549,7 @@ private struct AgentStorageLiveProgressView: View {
     }
 
     private var orderedProviders: [AgentStorageProvider] {
-        AgentStorageProvider.allCases
+        AgentStorageProvider.conversationProviders
             .filter { progressByProvider[$0] != nil }
             .sorted { lhs, rhs in
                 guard let lhsProgress = progressByProvider[lhs],
@@ -5612,7 +5614,7 @@ private struct AgentStorageLiveProgressView: View {
         _ lhs: AgentStorageProvider,
         _ rhs: AgentStorageProvider
     ) -> Bool {
-        let allProviders = AgentStorageProvider.allCases
+        let allProviders = AgentStorageProvider.conversationProviders
         return (allProviders.firstIndex(of: lhs) ?? 0) < (allProviders.firstIndex(of: rhs) ?? 0)
     }
 
@@ -5780,7 +5782,7 @@ private struct AgentStorageLiveProgressView: View {
 
     private var accessibilitySummary: String {
         if !progressByProvider.isEmpty {
-            let providerSummaries = AgentStorageProvider.allCases.compactMap { provider -> String? in
+            let providerSummaries = AgentStorageProvider.conversationProviders.compactMap { provider -> String? in
                 guard let value = progressByProvider[provider] else { return nil }
                 return [
                     provider.displayName,

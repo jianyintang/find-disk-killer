@@ -169,16 +169,11 @@ public struct AgentDataLocationDiscovery {
             (.gemini, .localChats, ".gemini/tmp"), (.gemini, .modelLibrary, ".gemini/history"),
             (.ollama, .modelLibrary, ".ollama/models"),
             (.lmStudio, .modelLibrary, ".lmstudio/models"), (.lmStudio, .modelLibrary, ".cache/lm-studio/models"),
-            (.lmStudio, .localChats, ".lmstudio/conversations"), (.lmStudio, .localChats, ".cache/lm-studio/conversations"),
             (.huggingFace, .modelLibrary, ".cache/huggingface")
         ]
         for (provider, kind, path) in roots {
             candidates.append(candidate(provider.rawValue + "." + stablePathHash(path), provider, kind,
                                         provider.productName, home.appending(path: path), .officialDefault))
-        }
-        let history = home.appending(path: "chat_history")
-        if LocalChatReader.provider(at: history) == .huggingFace {
-            candidates.append(candidate("huggingFace.chats", .huggingFace, .localChats, "Hugging Face", history, .officialDefault))
         }
         if configuration.includesDesktopData {
             let app = home.appending(path: "Library/Application Support/Ollama")

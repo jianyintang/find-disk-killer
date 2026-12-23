@@ -19,9 +19,13 @@ public enum AgentStorageProvider: String, CaseIterable, Codable, Hashable, Ident
         }
     }
 
+    // Retain every raw value for source discovery and decoding older inventory files.
+    public var isModelLibrary: Bool { self == .huggingFace || self == .lmStudio }
+    public static let conversationProviders = allCases.filter { !$0.isModelLibrary }
+
     public var usesTranscriptTrash: Bool { self == .pi || self == .gemini }
 
-    public var supportsBatchCleanup: Bool { supportsConversationCleanup && !usesTranscriptTrash }
+    public var supportsBatchCleanup: Bool { supportsConversationCleanup }
     public var supportsConversationCleanup: Bool {
         usesTranscriptTrash || self == .codex || self == .claude || self == .openCode
     }
@@ -847,7 +851,7 @@ public struct AgentStorageSnapshot: Codable, Equatable, Sendable {
         self.sources = sources
         self.coverage = coverage
         self.crossAgentSharedBytes = crossAgentSharedBytes
-        self.providerDatasets = providerDatasets ?? AgentStorageProvider.allCases.map { provider in
+        self.providerDatasets = providerDatasets ?? AgentStorageProvider.conversationProviders.map { provider in
             AgentStorageProviderDataset(
                 provider: provider,
                 families: families.filter { $0.provider == provider },

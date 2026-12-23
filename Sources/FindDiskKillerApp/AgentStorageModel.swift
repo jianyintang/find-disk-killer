@@ -28,6 +28,11 @@ final class AgentStorageModel {
     private var activeProviders = Set<AgentStorageProvider>()
     @ObservationIgnored private var scanControls = [AgentStorageProvider: AgentScanControl]()
 
+    var runningProviders: [AgentStorageProvider] {
+        let current = AgentStorageProvider.conversationProviders.filter { isRunningDetail($0) }
+        return current.filter { !pausedProviders.contains($0) } + current.filter(pausedProviders.contains)
+    }
+
     func isRunningDetail(_ provider: AgentStorageProvider) -> Bool {
         (isScanning && activeProviders.contains(provider)) || reanalyzingProviders.contains(provider)
     }
@@ -145,7 +150,7 @@ final class AgentStorageModel {
         resultRevisionsByProvider[provider, default: 0]
     }
 
-    func startAnalysis() { startAnalysis(providers: Set(AgentStorageProvider.allCases)) }
+    func startAnalysis() { startAnalysis(providers: Set(AgentStorageProvider.conversationProviders)) }
 
     private func startAnalysis(providers: Set<AgentStorageProvider>) {
         cancelProviderAnalyses()
@@ -218,7 +223,7 @@ final class AgentStorageModel {
     }
 
     func startAnalysis(provider: AgentStorageProvider) {
-        guard !isScanning, !reanalyzingProviders.contains(provider) else { return }
+        guard !provider.isModelLibrary, !isScanning, !reanalyzingProviders.contains(provider) else { return }
         // Each map detail owns a provider job, including the first one. A paused
         // job must not prevent a different tool from getting its first dataset.
         cacheLoadTask?.cancel()
@@ -529,7 +534,7 @@ final class AgentStorageModel {
     nonisolated static var defaultCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appending(path: "FindDiskKiller", directoryHint: .isDirectory)
-            .appending(path: "agent-storage-v3.json", directoryHint: .notDirectory)
+            .appending(path: "agent-storage-v4.json", directoryHint: .notDirectory)
     }
 
     nonisolated private static func loadSnapshot(from url: URL?) async -> AgentStorageSnapshot? {

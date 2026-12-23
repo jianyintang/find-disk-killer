@@ -5,6 +5,61 @@ import Testing
 
 @Suite(.serialized)
 struct StorageAnalyzerTests {
+    @Test func modelLibrariesUseMapLedgerAndNeverFollowSnapshotLinks() async throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        let repo = ".cache/huggingface/hub/models--team--small"
+        let weights = repo + "/blobs/digest"
+        try fixture.writeFile(weights, byteCount: 40960)
+        let snapshots = try fixture.createDirectory(repo + "/snapshots/rev")
+        let fm = FileManager.default
+        try fm.linkItem(at: fixture.home.appending(path: weights), to: snapshots.appending(path: "weights"))
+        try fixture.writeFile("ignored", byteCount: 2_000_000)
+        try fm.createSymbolicLink(at: snapshots.appending(path: "outside"), withDestinationURL: fixture.home.appending(path: "ignored"))
+        try fixture.writeFile(repo + "/blobs/temp.incomplete")
+        try fixture.writeFile(".cache/huggingface/hub/datasets--org--data/blobs/one")
+        try fixture.writeFile(".cache/huggingface/xet/part")
+        try fixture.writeFile(".cache/huggingface/hub/blobs/content", byteCount: 8192)
+        // The longer root would otherwise win the same inode over the shared pool.
+        let external = "longer-alternate-root/secondary-cache"
+        let alternate = try fixture.createDirectory(external + "/models--alias/blobs")
+        try fm.linkItem(at: fixture.home.appending(path: ".cache/huggingface/hub/blobs/content"),
+                        to: alternate.appending(path: "shared-link"))
+        try fixture.writeFile(".lmstudio/models/org/MLX/a.safetensors")
+        try fixture.writeFile(".lmstudio/models/org/MLX/b.safetensors")
+        try fixture.writeFile(".lmstudio/models/org/quant/model.gguf")
+        try fixture.writeFile(".lmstudio/models/org/quant/partial.gguf.part")
+        try fixture.writeFile(".lmstudio/conversations/chat.json", byteCount: 1_000_000)
+        let snapshot = try await StorageAnalyzer(configuration: .init(homeDirectory: fixture.home,
+            environment: ["HF_HUB_CACHE": fixture.home.appending(path: ".cache/huggingface/hub").path,
+                          "HF_HOME": fixture.home.appending(path: external).path],
+            providerInventoryEnabled: false, discoversCodeRepositories: false, agentRootsAggregationOnly: true)).scan()
+        let hf = try #require(snapshot.result(for: .huggingFace))
+        let lm = try #require(snapshot.result(for: .lmStudio))
+        for result in [hf, lm] {
+            #expect(result.components.allSatisfy { $0.isProtected && $0.modelAsset != nil })
+            #expect(result.components.contains { $0.modelAsset?.kind == .incomplete })
+            #expect(result.components.reduce(UInt64(0)) { $0 + $1.allocatedBytes } == result.allocatedBytes)
+            #expect(result.reclaimableCandidateBytes == 0)
+            #expect(result.allocatedBytes < 1_000_000)
+        }
+        #expect(hf.components.filter { $0.modelAsset?.name == "team/small" }.count == 1)
+        #expect(hf.components.contains { $0.modelAsset?.name == "org/data" && $0.modelAsset?.kind == .dataset })
+        #expect(hf.components.contains { $0.modelAsset?.kind == .transfer })
+        #expect(hf.components.contains { $0.modelAsset?.kind == .shared && $0.allocatedBytes > 0 })
+        #expect(hf.components.contains { $0.modelAsset?.name == "alias" && $0.allocatedBytes == 0 })
+        #expect(StorageModelAsset.classify(.huggingFace, relative: "hub/blobs/digest", mode: S_IFREG)?.kind == .shared)
+        #expect(StorageModelAsset.classify(.huggingFace, relative: "hub/models--org--name/blobs/digest", mode: S_IFREG)?.kind == .model)
+        let modelBytes = try #require(hf.components.first { $0.modelAsset?.name == "team/small" }?.allocatedBytes)
+        var info = stat()
+        #expect(lstat(fixture.home.appending(path: weights).path, &info) == 0)
+        let allocated = UInt64(info.st_blocks) * 512
+        #expect(allocated > 0 && modelBytes >= allocated && modelBytes < allocated * 2)
+        #expect(lm.components.filter { $0.modelAsset?.kind == .model }.count == 2)
+        #expect(lm.components.first { $0.modelAsset?.name == "org/MLX" }?.entryCount == 2)
+        #expect(try JSONDecoder().decode(StorageSourceResult.self, from: JSONEncoder().encode(lm)) == lm)
+    }
+
     @Test func storageScopePreservesDedicatedClaimsAndAccountsConflictsByVolume() async throws {
         let fixture = try StorageFixture()
         defer { fixture.remove() }

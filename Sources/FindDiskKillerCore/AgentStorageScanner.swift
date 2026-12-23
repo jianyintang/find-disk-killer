@@ -110,7 +110,7 @@ public actor AgentStorageScanner {
             homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
             additionalRoots: [URL] = [],
             includesDesktopData: Bool = true,
-            providers: Set<AgentStorageProvider> = Set(AgentStorageProvider.allCases),
+            providers: Set<AgentStorageProvider> = Set(AgentStorageProvider.conversationProviders),
             maximumConcurrentProviders: Int? = nil,
             agentDataLocations: [AgentDataLocation]? = nil,
             environment: [String: String]? = nil
@@ -140,7 +140,7 @@ public actor AgentStorageScanner {
             self.agentDataLocations = agentDataLocations
             self.includesDesktopData = includesDesktopData
             self.environment = Self.environment(environment, for: homeDirectory)
-            providers = Set(AgentStorageProvider.allCases)
+            providers = Set(AgentStorageProvider.conversationProviders)
             maximumConcurrentProviders = nil
             self.beforePhysicalValidation = beforePhysicalValidation
             databaseReadConcurrency = Self.defaultDatabaseReadConcurrency
@@ -161,7 +161,7 @@ public actor AgentStorageScanner {
             self.agentDataLocations = agentDataLocations
             self.includesDesktopData = includesDesktopData
             self.environment = Self.environment(environment, for: homeDirectory)
-            providers = Set(AgentStorageProvider.allCases)
+            providers = Set(AgentStorageProvider.conversationProviders)
             maximumConcurrentProviders = nil
             beforePhysicalValidation = nil
             self.databaseReadConcurrency = max(1, databaseReadConcurrency)
@@ -366,7 +366,7 @@ private struct AgentStorageScanEngine {
             action: configuration.beforePhysicalValidation
         )
 
-        let providers = AgentStorageProvider.allCases.filter(configuration.providers.contains)
+        let providers = AgentStorageProvider.conversationProviders.filter(configuration.providers.contains)
         let discovered = configuration.agentDataLocations ?? AgentDataLocationDiscovery(configuration: .init(
             homeDirectory: configuration.homeDirectory, additionalRoots: configuration.additionalRoots,
             includesDesktopData: configuration.includesDesktopData, environment: configuration.environment
@@ -1894,8 +1894,10 @@ private struct AgentStorageScanEngine {
             }
             var checkedObservations: Set<String> = []
             for observation in entry.observations {
-                let observationKey = "\(observation.provider.rawValue)\0\(observation.path)"
-                guard checkedObservations.insert(observationKey).inserted else { continue }
+                if entry.observations.count > 1 {
+                    let observationKey = "\(observation.provider.rawValue)\0\(observation.path)"
+                    guard checkedObservations.insert(observationKey).inserted else { continue }
+                }
                 var current = stat()
                 let isStable = lstat(observation.path, &current) == 0
                     && (current.st_mode & S_IFMT) == observation.fileType
@@ -1914,7 +1916,9 @@ private struct AgentStorageScanEngine {
                     continue
                 }
             }
-            physicalLedger[identity] = entry
+            // Avoid copying the whole ledger on the first write when every
+            // observation is stable, which is common for large model stores.
+            if entry.isStable != originalEntry.isStable { physicalLedger[identity] = entry }
         }
         reportProgress(
             .validatingEntries,
@@ -3068,7 +3072,7 @@ private struct AgentStorageScanEngine {
             item.provider.map { ($0, item) }
         }, by: \.0)
         let unattributedByProvider = Dictionary(grouping: finalUnattributed, by: \.provider)
-        let providerDatasets = AgentStorageProvider.allCases
+        let providerDatasets = AgentStorageProvider.conversationProviders
             .filter { configuration.providers.contains($0) }
             .map { provider in
             AgentStorageProviderDataset(

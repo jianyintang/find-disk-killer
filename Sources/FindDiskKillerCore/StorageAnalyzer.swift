@@ -500,7 +500,7 @@ public actor StorageAnalyzer {
 
     private nonisolated static func isAgentStorageSource(_ sourceID: StorageSourceID) -> Bool {
         switch sourceID {
-        case .codex, .claude, .openCode, .pi, .gemini, .ollama, .lmStudio, .huggingFace: true
+        case .codex, .claude, .openCode, .pi, .gemini, .ollama: true
         default: false
         }
     }
@@ -655,6 +655,7 @@ public actor StorageAnalyzer {
                 rootID: root.id,
                 relativePath: relativePath
             ),
+            modelAsset: StorageModelAsset.classify(root.sourceID, relative: relativePath, mode: before.st_mode),
             category: classification.category,
             risk: classification.risk,
             isProtected: classification.isProtected
@@ -742,6 +743,7 @@ public actor StorageAnalyzer {
             let key = StorageComponentKey(
                 sourceID: claim.sourceID,
                 rootID: claim.rootID,
+                modelAsset: claim.modelAsset,
                 category: claim.category,
                 risk: claim.risk,
                 isProtected: claim.isProtected
@@ -787,7 +789,8 @@ public actor StorageAnalyzer {
             let components = componentPairs.map { key, value in
                 let root = rootsByID[key.rootID]
                 return StorageComponent(
-                    id: "\(key.sourceID.rawValue).\(key.rootID).\(key.category)",
+                    id: "\(key.sourceID.rawValue).\(key.rootID).\(key.category)" + (key.modelAsset.map { ".\($0.kind.rawValue).\($0.relativePath)" } ?? ""),
+                    modelAsset: key.modelAsset,
                     title: key.category,
                     rootDisplayName: value.rootDisplayName,
                     rootID: key.rootID,
@@ -2057,6 +2060,7 @@ fileprivate struct StorageLedgerClaim: Hashable, Sendable {
     let rootID: String
     let rootPath: String
     let simulatorObjectIdentifier: String?
+    let modelAsset: StorageModelAsset?
     let category: String
     let risk: StorageRiskLevel
     let isProtected: Bool
@@ -2088,8 +2092,17 @@ private enum StorageClaimArbitrator {
         let claims = claims.sorted { lhs, rhs in
             if lhs.isProtected != rhs.isProtected { return lhs.isProtected }
             if lhs.risk != rhs.risk { return lhs.risk > rhs.risk }
+            let leftShared = lhs.modelAsset?.kind == .shared
+            let rightShared = rhs.modelAsset?.kind == .shared
+            if leftShared != rightShared { return leftShared }
             if lhs.rootPath.count != rhs.rootPath.count { return lhs.rootPath.count > rhs.rootPath.count }
             if lhs.rootID != rhs.rootID { return lhs.rootID < rhs.rootID }
+            if lhs.modelAsset != rhs.modelAsset {
+                // Prefer a verified repository over an unclassified hard-link alias.
+                let a = lhs.modelAsset, b = rhs.modelAsset
+                if a?.kind == .other || b?.kind == .other { return b?.kind == .other }
+                return (a?.relativePath ?? "") < (b?.relativePath ?? "")
+            }
             return lhs.category < rhs.category
         }
         if claims.contains(where: { $0.sourceID == .folders }), claims.contains(where: { $0.sourceID != .folders }) {
@@ -2113,6 +2126,7 @@ private enum StorageClaimArbitrator {
 private struct StorageComponentKey: Hashable {
     let sourceID: StorageSourceID
     let rootID: String
+    let modelAsset: StorageModelAsset?
     let category: String
     let risk: StorageRiskLevel
     let isProtected: Bool
@@ -2160,6 +2174,9 @@ private enum StoragePathClassifier {
         root: StorageSourceRoot,
         relativePath: String
     ) -> StoragePathClassification {
+        if sourceID == .lmStudio || sourceID == .huggingFace {
+            return .init(category: "模型库", risk: .sharedOrExpensive, isProtected: true)
+        }
         if root.id.contains(".observed.") && sourceID != .folders {
             return .init(category: root.defaultCategory, risk: .protectedUserData, isProtected: true)
         }

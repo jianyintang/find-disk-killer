@@ -397,8 +397,56 @@ public struct StorageVolumeSnapshot: Identifiable, Codable, Equatable, Sendable 
     }
 }
 
+/// An attributed bucket in the existing physical allocation ledger. A repository
+/// is identified by its cache-relative path, never by a chat file or a file size.
+public struct StorageModelAsset: Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable {
+        case model, dataset, space, incomplete, transfer, shared, other
+    }
+    public let kind: Kind
+    public let relativePath: String
+    public let name: String?
+
+    static func classify(_ source: StorageSourceID, relative: String, mode: mode_t) -> Self? {
+        guard source == .huggingFace || source == .lmStudio else { return nil }
+        let parts = relative.split(separator: "/")
+        let file = parts.last?.lowercased() ?? ""
+        let regular = mode & S_IFMT == S_IFREG
+        let other = Self(kind: .other, relativePath: "", name: nil)
+        if regular && [".incomplete", ".part", ".partial", ".download", ".downloading"].contains(where: file.hasSuffix) {
+            return Self(kind: .incomplete, relativePath: relative, name: String(parts.last!))
+        }
+        guard let first = parts.first else { return other }
+        if source == .lmStudio {
+            guard regular, [".gguf", ".safetensors", ".ggml", ".onnx"].contains(where: file.hasSuffix) else { return other }
+            // GGUF files are independently runnable quantizations. Sharded MLX
+            // weights belong to a single model directory.
+            let group = file.hasSuffix(".safetensors") && parts.count > 1
+            let path = group ? parts.dropLast().joined(separator: "/") : relative
+            return Self(kind: .model, relativePath: path, name: path)
+        }
+        if first == "xet" { return Self(kind: .transfer, relativePath: "xet", name: nil) }
+        if first == "datasets" { return Self(kind: .dataset, relativePath: "datasets", name: nil) }
+        let index = first == "hub" ? 1 : 0
+        guard parts.indices.contains(index), parts.count > index + 1 || mode & S_IFMT == S_IFDIR else { return other }
+        let repo = parts[index]
+        // Newer Hub caches can keep one content pool outside individual
+        // repositories. Never attribute that pool to a particular snapshot.
+        if repo == "blobs" {
+            return Self(kind: .shared, relativePath: parts.prefix(index + 1).joined(separator: "/"), name: nil)
+        }
+        for (prefix, kind) in [("models--", Kind.model), ("datasets--", .dataset), ("spaces--", .space)] where repo.hasPrefix(prefix) {
+            let name = String(repo.dropFirst(prefix.count)).replacingOccurrences(of: "--", with: "/")
+            guard !name.isEmpty else { return other }
+            return Self(kind: kind, relativePath: parts.prefix(index + 1).joined(separator: "/"), name: name)
+        }
+        return other
+    }
+}
+
 public struct StorageComponent: Identifiable, Codable, Equatable, Sendable {
     public let id: String
+    public let modelAsset: StorageModelAsset?
     public let title: String
     public let rootDisplayName: String
     public let rootID: String?
@@ -413,6 +461,7 @@ public struct StorageComponent: Identifiable, Codable, Equatable, Sendable {
 
     public init(
         id: String,
+        modelAsset: StorageModelAsset? = nil,
         title: String,
         rootDisplayName: String,
         rootID: String? = nil,
@@ -426,6 +475,7 @@ public struct StorageComponent: Identifiable, Codable, Equatable, Sendable {
         isProtected: Bool
     ) {
         self.id = id
+        self.modelAsset = modelAsset
         self.title = title
         self.rootDisplayName = rootDisplayName
         self.rootID = rootID

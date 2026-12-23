@@ -435,7 +435,9 @@ struct StorageMapView: View {
 
     @ViewBuilder
     private func sourceDetail(_ sourceID: StorageSourceID) -> some View {
-        if let item = item(for: sourceID) {
+        if sourceID == .huggingFace || sourceID == .lmStudio {
+            StorageModelLibraryView(source: sourceID, model: model) { route = .overview }
+        } else if let item = item(for: sourceID) {
             StorageSourceDetailView(
                 item: item,
                 isScanning: isScanning(sourceID),

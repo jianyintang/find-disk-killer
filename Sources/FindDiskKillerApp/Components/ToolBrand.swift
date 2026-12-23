@@ -39,7 +39,7 @@ enum ToolBrand: String, CaseIterable, Sendable {
     }
 
     static func source(_ source: StorageSourceID) -> Self? {
-        if let agent = source.agentStorageProvider { return provider(agent) }
+        if let agent = AgentStorageProvider(rawValue: source.rawValue) { return provider(agent) }
         switch source {
         case .chrome: return .chrome
         case .go: return .go

@@ -1504,7 +1504,7 @@ import Testing
     )).scan { probe.observe($0) }
 
     #expect(probe.didOverlap)
-    #expect(probe.providers == Set(AgentStorageProvider.allCases))
+    #expect(probe.providers == Set(AgentStorageProvider.conversationProviders))
 }
 
 @Test func agentStorageProviderConcurrencyCanBeCappedForProductionScans() async throws {
@@ -1527,7 +1527,7 @@ import Testing
     )).scan { probe.observe($0) }
 
     #expect(!probe.didOverlap)
-    #expect(probe.providers == Set(AgentStorageProvider.allCases))
+    #expect(probe.providers == Set(AgentStorageProvider.conversationProviders))
 }
 
 private final class AgentStorageProgressRecorder: @unchecked Sendable {
@@ -2107,9 +2107,9 @@ private enum FixtureDatabaseError: Error {
     #expect(snapshot.families.filter { $0.provider == .gemini }.map(\.nativeThreadID).sorted() == ["one", "two"])
     #expect(snapshot.families.first { $0.nativeThreadID == "one" }?.artifactCount == 3)
     #expect(snapshot.families.first { $0.nativeThreadID == "one" }?.subagents.map(\.nativeID) == ["child"])
-    #expect(snapshot.families.filter { $0.provider == .lmStudio }.map(\.title).sorted() == ["Local chat", "Untitled question"])
-    #expect(snapshot.families.first { $0.provider == .huggingFace }?.title == "Question")
-    #expect(snapshot.families.count == 5)
+    #expect(snapshot.providers.allSatisfy { !$0.provider.isModelLibrary })
+    #expect(snapshot.sources.allSatisfy { !$0.provider.isModelLibrary })
+    #expect(snapshot.families.count == 2)
     #expect(snapshot.families.allSatisfy { $0.attributedBytes > 0 && $0.attributedBytes < 80000 })
     #expect(snapshot.families.filter { $0.provider != .gemini }.allSatisfy { $0.cleanupArtifacts.isEmpty })
     #expect(snapshot.families.filter { $0.provider == .gemini }.allSatisfy { $0.cleanupArtifacts.count == $0.artifactCount })
@@ -2152,7 +2152,7 @@ private enum FixtureDatabaseError: Error {
     try Data("{}".utf8).write(to: hub.appending(path: "chat.json"))
     let snapshot = try await AgentStorageScanner(configuration: .init(homeDirectory: home)).scan()
     #expect(snapshot.families.isEmpty)
-    #expect(snapshot.providers.first { $0.provider == .huggingFace }?.supportStatus == .noConversationSource)
+    #expect(snapshot.dataset(for: .huggingFace) == nil)
 }
 
 @Test func emptyDraftsAndNotificationOnlyGeminiFilesAreNotFormatErrors() async throws {
@@ -2167,7 +2167,8 @@ private enum FixtureDatabaseError: Error {
         try Data(body.utf8).write(to: file)
     }
     let result = try await AgentStorageScanner(configuration: .init(homeDirectory: home)).scan()
-    for provider in [AgentStorageProvider.gemini, .lmStudio] {
+    #expect(result.dataset(for: .lmStudio) == nil)
+    for provider in [AgentStorageProvider.gemini] {
         let summary = try #require(result.providers.first { $0.provider == provider })
         #expect(summary.supportStatus == .noConversationSource)
         #expect(summary.issueCount == 0)

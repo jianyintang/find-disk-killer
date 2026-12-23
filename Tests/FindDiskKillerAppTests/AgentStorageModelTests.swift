@@ -1153,7 +1153,7 @@ private func cleanupArtifact(
 
     let providerSets = await probe.providerSets
     #expect(providerSets.first == Set([.claude]))
-    #expect(providerSets.last == Set(AgentStorageProvider.allCases))
+    #expect(providerSets.last == Set(AgentStorageProvider.conversationProviders))
     #expect(model.snapshot == initial)
 }
 
@@ -1289,6 +1289,10 @@ private actor DetailScanProbe {
 
 @MainActor
 @Test func agentStorageMapDetailPauseSurvivesNavigationAndStopReleasesWaitingWorker() async throws {
+    for provider in [AgentStorageProvider.codex, .claude, .openCode, .gemini, .pi] {
+        #expect(provider.supportsBatchCleanup)
+        #expect(provider.storageSourceID.agentStorageProvider == provider)
+    }
     let probe = DetailScanProbe()
     let model = AgentStorageModel(cacheURL: nil) { configuration, _ in
         let provider = try #require(configuration.providers.first)
@@ -1306,12 +1310,19 @@ private actor DetailScanProbe {
         return agentStorageProviderSnapshot(codexBytes: 123, claudeBytes: nil)
     }
     defer { model.stop() }
+    for provider in [AgentStorageProvider.huggingFace, .lmStudio] {
+        #expect(!provider.supportsBatchCleanup)
+        #expect(StorageSourceDestination.destination(for: provider.storageSourceID) == .tailoredAnalysis)
+        model.startAnalysis(provider: provider)
+        #expect(model.runningProviders.isEmpty)
+    }
     for provider in [AgentStorageProvider.codex, .claude] {
         model.startAnalysis(provider: provider)
         model.setPaused(true, for: provider)
         model.startAnalysis(provider: provider)
     }
     try await waitUntil { await probe.calls.count == 2 }
+    #expect(model.runningProviders == [.codex, .claude])
     #expect(model.pausedProviders == [.codex, .claude])
     #expect(await probe.finished.isEmpty)
     model.stopDetail(.claude)

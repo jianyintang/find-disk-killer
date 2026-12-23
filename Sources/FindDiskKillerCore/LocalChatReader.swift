@@ -23,8 +23,6 @@ struct LocalChatReader {
         // Only inspect explicit chat locations. Do not walk unrelated custom folders.
         let provider: AgentStorageProvider
         switch root.lastPathComponent {
-        case "chat_history": provider = .huggingFace
-        case "conversations": provider = .lmStudio
         case "sessions": provider = .pi
         case "chats": provider = .gemini
         case "tmp" where root.deletingLastPathComponent().lastPathComponent == ".gemini": provider = .gemini
@@ -99,7 +97,6 @@ struct LocalChatReader {
         let streaming = url.pathExtension == "jsonl"
         guard streaming || before.st_size <= limit else { return nil }
         let modified = Date(timeIntervalSince1970: Double(before.st_mtimespec.tv_sec))
-        let relative = String(url.path.dropFirst(root.path.count + 1))
         let parent = url.deletingLastPathComponent()
         var data: Object = [:]
         var firstPrompt: String?
@@ -195,23 +192,6 @@ struct LocalChatReader {
             return Chat(id: id, title: text(data["summary"]) ?? firstPrompt, project: project,
                         updated: date(lastTimestamp ?? data["lastUpdated"] as? String) ?? modified, url: url,
                         parentID: child ? parent.lastPathComponent : nil, projectHash: hash)
-        case .lmStudio:
-            // LM Studio writes name: null for untitled sessions, including new drafts.
-            guard data["createdAt"] != nil,
-                  data["preset"] != nil || data["perChatPredictionConfig"] != nil || data["tokenCount"] != nil else { return nil }
-            guard data["messages"] is [Object] else { return nil }
-            if messages.isEmpty { throw ReadError.noTurns }
-            guard messages.contains(where: { $0["versions"] is [Object] || $0["role"] as? String == "user" }) else { return nil }
-            let firstUser = messages.first { $0["role"] as? String == "user" }
-            let title = text(data["name"]) ?? text(firstUser?["content"])
-            return Chat(id: relative, title: title, project: parent.path == root.path ? provider.productName : parent.lastPathComponent,
-                        updated: modified, url: url)
-        case .huggingFace:
-            guard data["settings"] is Object, let history = data["chat_history"] as? [Object],
-                  let prompt = history.first(where: { $0["role"] as? String == "user" }), let title = text(prompt["content"]) else { return nil }
-            let settings = data["settings"] as? Object
-            return Chat(id: relative, title: title, project: settings?["model_id"] as? String ?? parent.lastPathComponent,
-                        updated: modified, url: url)
         default: return nil
         }
     }

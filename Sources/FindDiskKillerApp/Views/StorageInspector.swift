@@ -241,18 +241,19 @@ struct StorageInspector: View {
     private var agentProjects: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker(L10n.text("来源"), selection: $selectedProvider) {
-                Text(L10n.text("Codex")).tag(AgentStorageProvider.codex)
-                Text(L10n.text("Claude")).tag(AgentStorageProvider.claude)
-                Text(L10n.text("OpenCode")).tag(AgentStorageProvider.openCode)
+                ForEach(AgentStorageProvider.conversationProviders) { provider in
+                    Text(provider.displayName).tag(provider)
+                }
             }.pickerStyle(.segmented)
             Text(L10n.text("按项目汇总可归属的会话数据。共享数据和全局缓存不分摊。"))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Text(selectedProvider.displayName).font(.headline)
                 Spacer()
-                if agents.isAnalyzing(selectedProvider) {
-                    ProgressView().controlSize(.small)
-                    Button(L10n.text("停止分析")) { agents.stop() }
+                if agents.isRunningDetail(selectedProvider) {
+                    AgentScanBadge(model: agents, provider: selectedProvider)
+                    AgentTaskPauseButton(model: agents, provider: selectedProvider)
+                    Button(L10n.text("停止分析")) { agents.stopDetail(selectedProvider) }
                 } else {
                     Button(L10n.text("开始分析")) { agents.startAnalysis(provider: selectedProvider) }
                 }

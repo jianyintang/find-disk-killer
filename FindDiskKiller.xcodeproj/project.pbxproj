@@ -130,6 +130,7 @@
 		A99E669A9A4E30AC2221D516 /* nodedotjs.png in Resources */ = {isa = PBXBuildFile; fileRef = 542E13541E65A26A41CDA898 /* nodedotjs.png */; };
 		AA71A24339B7FC3D577C0C5A /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 12DB0A40C0A9F3B41FEE5274 /* PrivacyInfo.xcprivacy */; };
 		AB6B15ACF97D052FEB560E14 /* cmake.png in Resources */ = {isa = PBXBuildFile; fileRef = 7BF1812224A2B9C420189384 /* cmake.png */; };
+		AC570A6D98C5B284E6082F2D /* StorageModelLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 767749AF01DE102727274DE7 /* StorageModelLibraryView.swift */; };
 		AD2D93837D3F22D35029747C /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = 8F5A2845DA87F6AFE0572292 /* THIRD_PARTY_NOTICES.md */; };
 		B04737BEAFB04210869827F1 /* gemini-cli.svg in Resources */ = {isa = PBXBuildFile; fileRef = 30D912A1D8086EC1FAA80DAD /* gemini-cli.svg */; };
 		B35C077A3C88C058FA42D8E8 /* DiskTraceReportModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FBF50EA9E8E8129F53AC00A /* DiskTraceReportModel.swift */; };
@@ -345,6 +346,7 @@
 		73C9C81D1E99E9C2FCE72500 /* StorageExplorerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageExplorerModel.swift; sourceTree = "<group>"; };
 		73D1E9A8CB4ED5D09C2B90D7 /* FindDiskKiller.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = FindDiskKiller.icns; sourceTree = "<group>"; };
 		75561C5846479120296969E1 /* nuxt.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = nuxt.png; sourceTree = "<group>"; };
+		767749AF01DE102727274DE7 /* StorageModelLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageModelLibraryView.swift; sourceTree = "<group>"; };
 		77094F32AFE82C8CBC1118D0 /* pnpm-light.svg */ = {isa = PBXFileReference; path = "pnpm-light.svg"; sourceTree = "<group>"; };
 		771088F88414148230F455C3 /* StorageResourceTreeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageResourceTreeView.swift; sourceTree = "<group>"; };
 		7B45AA78FCDDF1D3E2E56551 /* OverviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewView.swift; sourceTree = "<group>"; };
@@ -651,6 +653,7 @@
 				E24CDF128354712DAEF1352B /* StorageMapDashboardView.swift */,
 				66EE63E6F7899F3E16018B73 /* StorageMapFirstRunView.swift */,
 				2A31940C062C714728E9ACF6 /* StorageMapView.swift */,
+				767749AF01DE102727274DE7 /* StorageModelLibraryView.swift */,
 				771088F88414148230F455C3 /* StorageResourceTreeView.swift */,
 				CE55FF164FA95751B15D33DF /* UpdaterSettingsSection.swift */,
 				B538047244D296088473758E /* WorkspaceRepositoriesView.swift */,
@@ -1057,6 +1060,7 @@
 				6BDE5C9BC75A644419D3406E /* StorageMapFirstRunView.swift in Sources */,
 				DAAFF80728BFA104A244C5FF /* StorageMapModel.swift in Sources */,
 				08EC8E6CD62A8E5E0A03E617 /* StorageMapView.swift in Sources */,
+				AC570A6D98C5B284E6082F2D /* StorageModelLibraryView.swift in Sources */,
 				73B601FE31DD568185F3CC2A /* StorageResourceCleanup.swift in Sources */,
 				2C1D4F464D2B7A5209DC7574 /* StorageResourceTreeView.swift in Sources */,
 				4069BD1E72DDE99FFE0AA115 /* StorageSourceExperience.swift in Sources */,

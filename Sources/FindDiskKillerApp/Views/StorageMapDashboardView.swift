@@ -167,7 +167,7 @@ struct StorageMapDashboardView: View {
                     sourceList(availableWidth: availableWidth, filtered: filtered)
                 }
             }
-        }
+        }.environment(\.storageAgentTasks, agentStorage)
     }
 
     private func sourceList(availableWidth: CGFloat, filtered: [StorageMapDashboardSource]) -> some View {
@@ -471,6 +471,7 @@ struct StorageMapNotices {
 }
 
 struct StorageMapStatusBar: View {
+    @Environment(\.storageAgentTasks) private var tasks
     let checked: Int
     let total: Int
     let notices: StorageMapNotices
@@ -482,9 +483,14 @@ struct StorageMapStatusBar: View {
             if StorageReadScope.isReadOnly {
                 InstrumentGlyph.shield.label(L10n.text("只读验收"), size: 14).foregroundStyle(InstrumentInk.secondary).fixedSize()
             }
-            Label(L10n.format("已核对 %@ / %@ 个来源", String(checked), String(total)), systemImage: "checkmark.circle")
-                .foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
-                .help(L10n.text("统计已识别来源的文件分配空间，不代表整个磁盘的已用空间。"))
+            Group {
+                if let tasks, !tasks.runningProviders.isEmpty {
+                    MapAgentControls(tasks: tasks)
+                } else {
+                    Label(L10n.format("已核对 %@ / %@ 个来源", String(checked), String(total)), systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary).help(L10n.text("统计已识别来源的文件分配空间，不代表整个磁盘的已用空间。"))
+                }
+            }.lineLimit(1).layoutPriority(1).frame(width: availableWidth >= 860 ? 196 : 130, alignment: .leading)
             StatusNotice(messages: notices.messages,
                          summary: notices.summary, showsCount: true,
                          symbol: notices.warning ? "exclamationmark.triangle.fill" : "info.circle.fill",
@@ -1201,6 +1207,7 @@ private struct StorageSourceTableHeader: View {
 }
 
 private struct StorageSourceTableRow: View {
+    @Environment(\.storageAgentTasks) private var tasks
     let columns: StorageSourceTableColumns
     let usesWideLayout: Bool
     let source: StorageMapDashboardSource
@@ -1356,6 +1363,10 @@ private struct StorageSourceTableRow: View {
     }
 
     private var status: some View {
+        AgentTaskStatus(source: source.id) { sourceStatus }
+    }
+
+    private var sourceStatus: some View {
         HStack(spacing: 6) {
             Circle()
                 .fill(statusColor)
@@ -1373,6 +1384,13 @@ private struct StorageSourceTableRow: View {
 
     @ViewBuilder
     private var reanalysisControl: some View {
+        if let tasks, let provider = source.id.agentStorageProvider, tasks.isRunningDetail(provider) {
+            if !tasks.isScanning { AgentTaskPauseButton(model: tasks, provider: provider) }
+        } else { sourceControl }
+    }
+
+    @ViewBuilder
+    private var sourceControl: some View {
         switch StorageSourceReanalysisControlState.resolve(
             activityState: source.item.activity.state,
             canReanalyze: canReanalyze

@@ -8,24 +8,29 @@ struct AgentStorageCleanupReview: Identifiable, Sendable {
     let id = UUID()
     let families: [AgentStorageThreadFamily]
     let totalBytes: UInt64
-    let artifacts: [AgentStorageCleanupArtifact]
-    let reclaimableBytes: UInt64
-    let retainedBytes: UInt64
-
     init(families: [AgentStorageThreadFamily]) {
         self.families = families.sorted { $0.updatedAt > $1.updatedAt }
         totalBytes = families.reduce(0) { $0.addingClamped($1.attributedBytes) }
+    }
+
+    // Only the optional estimate needs this materialization. Opening a sheet
+    // must not resolve filesystem paths on the main actor.
+    var artifacts: [AgentStorageCleanupArtifact] {
         var identities = Set<AgentStorageCleanupIdentity>()
-        artifacts = families.flatMap(AgentStorageCleanupValidator.officialArtifacts).filter {
+        return families.flatMap(AgentStorageCleanupValidator.officialArtifacts).filter {
             identities.insert(AgentStorageCleanupIdentity($0)).inserted
         }
-        reclaimableBytes = artifacts.reduce(0) { $0.addingClamped($1.allocatedBytes) }
-        retainedBytes = totalBytes >= reclaimableBytes ? totalBytes - reclaimableBytes : 0
+    }
+    var reclaimableBytes: UInt64 { artifacts.reduce(0) { $0.addingClamped($1.allocatedBytes) } }
+    var retainedBytes: UInt64 {
+        let reclaimable = reclaimableBytes
+        return totalBytes >= reclaimable ? totalBytes - reclaimable : 0
     }
 }
 
 enum AgentStorageCleanupAvailability: Equatable, Sendable {
     case checking
+    case preview
     case ready
     case active
     case changed
@@ -469,27 +474,40 @@ actor AgentStorageCleanupCoordinator {
     private let claude: any AgentStorageCleanupCapabilityProviding
     private let openCode: any AgentStorageCleanupCapabilityProviding
     private let activityInspector: any AgentStorageCleanupActivityInspecting
+    private let previewOnly: Bool
     private var capabilityCache: [String: AgentStorageCleanupAvailability] = [:]
 
     init(
         codex: any AgentStorageCleanupCapabilityProviding = CodexAppServerCleanupAdapter(),
         claude: any AgentStorageCleanupCapabilityProviding = ClaudeSDKCleanupAdapter(),
         openCode: any AgentStorageCleanupCapabilityProviding = OpenCodeCLIAdapter(),
-        activityInspector: any AgentStorageCleanupActivityInspecting = AgentStorageLsofActivityInspector()
+        activityInspector: any AgentStorageCleanupActivityInspecting = AgentStorageLsofActivityInspector(),
+        previewOnly: Bool = false
     ) {
         self.codex = codex
         self.claude = claude
         self.openCode = openCode
         self.activityInspector = activityInspector
+        self.previewOnly = StorageReadScope.isReadOnly || previewOnly
     }
 
     func prepare(
         _ review: AgentStorageCleanupReview,
         didUpdate: @Sendable ([AgentStorageCleanupTarget]) async -> Void = { _ in }
     ) async -> [AgentStorageCleanupTarget] {
-        var targets = review.families.map(Self.checkingTarget)
+        var targets = [AgentStorageCleanupTarget]()
+        targets.reserveCapacity(review.families.count)
+        for family in review.families {
+            guard !Task.isCancelled else { return [] }
+            targets.append(Self.checkingTarget(for: family))
+        }
         await didUpdate(targets)
+        guard !Task.isCancelled else { return targets }
 
+        // Each published array can force copy-on-write. Bound the number of copies on
+        // large selections while delivering the first change and the final state.
+        let stride = max(1, targets.count / 24)
+        let isPreview = previewOnly
         let validationIndices = Array(targets.indices)
         await withTaskGroup(of: (Int, Bool).self) { group in
             var iterator = validationIndices.makeIterator()
@@ -510,11 +528,23 @@ actor AgentStorageCleanupCoordinator {
             for _ in 0..<min(Self.maximumConcurrentPreparationChecks, validationIndices.count) {
                 if let index = iterator.next() { submit(index) }
             }
+            var changed = 0
             while let (index, isValid) = await group.next() {
-                if !isValid { targets[index].availability = .changed }
-                await didUpdate(targets)
+                if Task.isCancelled { group.cancelAll(); break }
+                if !isValid || isPreview {
+                    targets[index].availability = isValid ? .preview : .changed
+                    changed += 1
+                    if changed == 1 || changed.isMultiple(of: stride) { await didUpdate(targets) }
+                }
                 if let nextIndex = iterator.next() { submit(nextIndex) }
             }
+        }
+
+        guard !Task.isCancelled else { return targets }
+        if previewOnly {
+            // No CLI, runtime probing, process inspection, or database open in preview.
+            await didUpdate(targets)
+            return targets
         }
 
         var representativeByCapabilityKey: [String: Int] = [:]
@@ -523,12 +553,14 @@ actor AgentStorageCleanupCoordinator {
             representativeByCapabilityKey[key] = representativeByCapabilityKey[key] ?? index
         }
         for (key, representativeIndex) in representativeByCapabilityKey {
+            guard !Task.isCancelled else { return targets }
             let availability: AgentStorageCleanupAvailability
             if let cached = capabilityCache[key] {
                 availability = cached
             } else {
                 let family = targets[representativeIndex].family
                 availability = await adapter(for: family).availability(for: family)
+                guard !Task.isCancelled else { return targets }
                 capabilityCache[key] = availability
             }
             guard availability != .ready else { continue }
@@ -540,6 +572,7 @@ actor AgentStorageCleanupCoordinator {
             await didUpdate(targets)
         }
 
+        guard !Task.isCancelled else { return targets }
         let pendingIndices = targets.indices.filter { targets[$0].availability == .checking }
         let inspector = activityInspector
         await withTaskGroup(of: (Int, AgentStorageCleanupAvailability).self) { group in
@@ -549,6 +582,7 @@ actor AgentStorageCleanupCoordinator {
                 let family = targets[index].family
                 let artifacts = targets[index].immediateArtifacts
                 group.addTask {
+                    guard !Task.isCancelled else { return (index, .checking) }
                     do {
                         let isActive = try await inspector.isActive(family: family, artifacts: artifacts)
                         return (index, isActive ? .active : .ready)
@@ -561,9 +595,17 @@ actor AgentStorageCleanupCoordinator {
             for _ in 0..<min(Self.maximumConcurrentPreparationChecks, pendingIndices.count) {
                 if let index = iterator.next() { submit(index) }
             }
+            var checked = 0
+            var lastUpdate = ContinuousClock.now
             while let (index, availability) = await group.next() {
+                if Task.isCancelled { group.cancelAll(); break }
                 targets[index].availability = availability
-                await didUpdate(targets)
+                checked += 1
+                if checked == 1 || checked == pendingIndices.count || checked.isMultiple(of: stride)
+                    || lastUpdate.duration(to: .now) >= .milliseconds(120) {
+                    await didUpdate(targets)
+                    lastUpdate = .now
+                }
                 if let nextIndex = iterator.next() { submit(nextIndex) }
             }
         }
@@ -595,7 +637,7 @@ actor AgentStorageCleanupCoordinator {
         let before = allocatedBytesStillPresent(in: targets)
         for index in targets.indices {
             let cancelled = await shouldCancel()
-            if StorageReadScope.isReadOnly || cancelled {
+            if previewOnly || StorageReadScope.isReadOnly || cancelled {
                 for pending in targets.indices where targets[pending].outcome == nil {
                     targets[pending].outcome = .cancelled
                 }
@@ -667,6 +709,7 @@ actor AgentStorageCleanupCoordinator {
 
     private func skipReason(_ availability: AgentStorageCleanupAvailability) -> String {
         switch availability {
+        case .preview: "只读验收"
         case .checking: "能力检查尚未完成"
         case .ready: ""
         case .active: "聊天仍在活动"
@@ -714,7 +757,7 @@ final class AgentStorageCleanupSession: ObservableObject, Identifiable {
         targets = review.families.map { family in
             AgentStorageCleanupTarget(
                 family: family,
-                immediateArtifacts: AgentStorageCleanupValidator.officialArtifacts(for: family),
+                immediateArtifacts: [],
                 availability: .checking,
                 outcome: nil
             )
@@ -740,12 +783,14 @@ final class AgentStorageCleanupSession: ObservableObject, Identifiable {
 
     func prepare() async {
         guard phase == .checking else { return }
-        targets = await coordinator.prepare(
+        let prepared = await coordinator.prepare(
             review,
             didUpdate: { [weak self] updated in
                 await MainActor.run { self?.targets = updated }
             }
         )
+        guard !Task.isCancelled else { return }
+        targets = prepared
         phase = .ready
     }
 
@@ -757,19 +802,14 @@ final class AgentStorageCleanupSession: ObservableObject, Identifiable {
         targets = review.families.map { family in
             AgentStorageCleanupTarget(
                 family: family,
-                immediateArtifacts: AgentStorageCleanupValidator.officialArtifacts(for: family),
+                immediateArtifacts: [],
                 availability: .checking,
                 outcome: nil
             )
         }
         await coordinator.resetDetection()
-        targets = await coordinator.prepare(
-            review,
-            didUpdate: { [weak self] updated in
-                await MainActor.run { self?.targets = updated }
-            }
-        )
-        phase = .ready
+        guard !Task.isCancelled else { return }
+        await prepare()
     }
 
     func execute() async {
@@ -799,6 +839,7 @@ final class AgentStorageCleanupSession: ObservableObject, Identifiable {
 
 struct AgentStorageCleanupReviewView: View {
     @AppStorage(AgentStoragePreferences.mockTitlesKey) private var usesMockTitles = false
+    @AppStorage(AgentStoragePreferences.hidePrivateDetailsKey) private var privacy = false
     @ObservedObject var session: AgentStorageCleanupSession
     let close: () -> Void
     let didFinish: (AgentStorageCleanupResult) -> Void
@@ -858,7 +899,13 @@ struct AgentStorageCleanupReviewView: View {
     }
 
     private var headerSubtitle: String {
-        switch session.phase {
+        if StorageReadScope.isReadOnly {
+            if session.phase == .checking {
+                return L10n.text("核验中") + " · " + L10n.format("进度 %d / %d", session.checkedCount, session.targets.count)
+            }
+            return L10n.format("已选 %d 项", session.review.families.count) + " · " + L10n.text("仅核对本地记录，未检查活动状态和删除能力。")
+        }
+        return switch session.phase {
         case .checking:
             "\(L10n.text("正在核对对话和活动状态")) · \(session.checkedCount)/\(session.targets.count)"
         case .ready: L10n.format("已核对，可处理 %d 个对话", session.readyCount)
@@ -886,7 +933,7 @@ struct AgentStorageCleanupReviewView: View {
     }
 
     private func metricValue(_ bytes: UInt64) -> UInt64? {
-        session.phase == .checking ? nil : bytes
+        session.phase == .checking || StorageReadScope.isReadOnly ? nil : bytes
     }
 
     private func metric(_ title: String, _ bytes: UInt64?, _ symbol: String) -> some View {
@@ -905,7 +952,7 @@ struct AgentStorageCleanupReviewView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(L10n.text(session.movesToTrash ? "移到废纸篓" : "由官方接口永久删除")).font(.callout.weight(.semibold))
                 Text(L10n.text(session.movesToTrash
-                    ? "仅移动此对话及其子对话的记录。共享数据保留，清空废纸篓后才会释放空间。"
+                    ? "仅移动所选对话及其子对话的记录。共享数据保留，清空废纸篓后才会释放空间。"
                     : "将同时永久删除所选对话的子对话。活动中或已变更的对话会跳过，此操作不可撤销。"))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -915,11 +962,11 @@ struct AgentStorageCleanupReviewView: View {
     }
 
     private var groupedTargets: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ForEach(AgentStorageProvider.allCases) { provider in
-                let providerTargets = session.targets.filter { $0.family.provider == provider }
-                if !providerTargets.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
+        let groups = Dictionary(grouping: session.targets, by: { $0.family.provider })
+        return LazyVStack(alignment: .leading, spacing: 16) {
+            ForEach(AgentStorageProvider.conversationProviders) { provider in
+                if let providerTargets = groups[provider] {
+                    LazyVStack(alignment: .leading, spacing: 8) {
                         AgentStorageProviderLabel(provider: provider, size: 22)
                             .font(.headline)
                         ForEach(providerTargets) { target in targetRow(target) }
@@ -943,15 +990,10 @@ struct AgentStorageCleanupReviewView: View {
         HStack(spacing: 12) {
             Image(systemName: statusSymbol(target)).foregroundStyle(statusColor(target)).frame(width: 20)
             VStack(alignment: .leading, spacing: 2) {
-                Text(usesMockTitles
-                    ? AgentStorageMockTitleCatalog.title(
-                        provider: target.family.provider,
-                        nativeID: target.family.nativeThreadID,
-                        isSubagent: false
-                    )
-                    : target.family.title
-                ).lineLimit(1)
-                Text(target.family.project).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(AgentStorageProjectionEngine.visibleFamilyTitle(target.family, hidesPrivateDetails: privacy,
+                                                                     usesMockTitles: usesMockTitles)).lineLimit(1)
+                Text(privacy ? target.family.provider.displayName : localizedAgentStorageProjectName(target.family.project))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 12)
             if target.family.sourceKind == .claudeDesktop
@@ -990,7 +1032,8 @@ struct AgentStorageCleanupReviewView: View {
         }
         switch target.availability {
         case .checking: return L10n.text("核验中")
-        case .ready: return L10n.text(StorageReadScope.isReadOnly ? "只读验收" : "可安全删除")
+        case .preview: return L10n.text("只读验收")
+        case .ready: return L10n.text("可安全删除")
         case .active: return L10n.text("活动中，跳过")
         case .changed: return L10n.text("数据已变化，跳过")
         case .unsupported(let reason): return L10n.text(reason)
@@ -1006,6 +1049,7 @@ struct AgentStorageCleanupReviewView: View {
             }
         }
         switch target.availability {
+        case .preview: return "lock.circle"
         case .checking: return "clock"
         case .ready: return "checkmark.circle.fill"
         case .active: return "waveform.circle.fill"
@@ -1024,14 +1068,14 @@ struct AgentStorageCleanupReviewView: View {
         switch target.availability {
         case .ready: return .green
         case .active: return .orange
-        case .checking, .changed, .unsupported: return .secondary
+        case .checking, .preview, .changed, .unsupported: return .secondary
         }
     }
 
     private var actions: some View {
         HStack(spacing: 10) {
             if StorageReadScope.isReadOnly {
-                Text(L10n.text("只读验收")).font(.caption).foregroundStyle(.secondary)
+                Text(L10n.text("可检查所选对话，验收模式不会删除任何数据。")).font(.caption).foregroundStyle(.secondary)
             } else if session.movesToTrash {
                 Text(L10n.text("最近 5 分钟更新或仍在使用的对话将跳过。")).font(.caption).foregroundStyle(.secondary)
             } else if session.phase == .finished, let result = session.result {
@@ -1064,7 +1108,7 @@ struct AgentStorageCleanupReviewView: View {
                 Button(L10n.text("取消"), action: close)
                     .buttonStyle(AppActionButtonStyle(kind: .secondary, size: .large))
                     .keyboardShortcut(.cancelAction)
-                if session.phase == .ready, session.canRedetectCodexRuntime {
+                if !StorageReadScope.isReadOnly, session.phase == .ready, session.canRedetectCodexRuntime {
                     Button {
                         Task { await session.redetect() }
                     } label: {

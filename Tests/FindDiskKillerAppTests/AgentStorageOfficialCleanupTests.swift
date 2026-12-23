@@ -73,6 +73,61 @@ private actor CancellationGate {
     }
 }
 
+@MainActor @Test func cancelledChatReviewNeverPublishesReadyOrStartsChecks() async throws {
+    let fixture = try CleanupFixture(provider: .codex, count: 2)
+    defer { fixture.destroy() }
+    let inspector = TrackingActivityInspector()
+    let adapter = FakeCleanupAdapter()
+    let coordinator = AgentStorageCleanupCoordinator(codex: adapter, activityInspector: inspector)
+    let session = AgentStorageCleanupSession(review: AgentStorageCleanupReview(families: fixture.families), coordinator: coordinator)
+    let task = Task { @MainActor in await session.prepare() }
+    task.cancel()
+    await task.value
+    #expect(session.phase != .ready)
+    #expect(await inspector.callCount == 0)
+    #expect(await adapter.availabilityCallCount == 0)
+}
+
+@MainActor @Test func cancellationAtCapabilityResponseDoesNotDispatchActivityChecks() async throws {
+    actor CancellingAdapter: AgentStorageCleanupCapabilityProviding {
+        private(set) var checked = false
+        func availability(for family: AgentStorageThreadFamily) async -> AgentStorageCleanupAvailability {
+            checked = true
+            withUnsafeCurrentTask { $0?.cancel() }
+            return .ready
+        }
+        func delete(_ family: AgentStorageThreadFamily) async -> AgentStorageCleanupOutcome { .cancelled }
+    }
+    let fixture = try CleanupFixture(provider: .codex, count: 2)
+    defer { fixture.destroy() }
+    let inspector = TrackingActivityInspector()
+    let adapter = CancellingAdapter()
+    let coordinator = AgentStorageCleanupCoordinator(codex: adapter, activityInspector: inspector)
+    let session = AgentStorageCleanupSession(review: AgentStorageCleanupReview(families: fixture.families), coordinator: coordinator)
+    await Task { @MainActor in await session.prepare() }.value
+    #expect(await adapter.checked)
+    #expect(session.phase != .ready)
+    #expect(await inspector.callCount == 0)
+}
+
+@Test func readOnlyBatchReviewSkipsActivityAndRuntimeEvenWhenSubmissionIsRequested() async throws {
+    let fixture = try CleanupFixture(provider: .codex, count: 2)
+    defer { fixture.destroy() }
+    let adapter = FakeCleanupAdapter()
+    let inspector = TrackingActivityInspector()
+    let coordinator = AgentStorageCleanupCoordinator(codex: adapter, claude: adapter, openCode: adapter,
+                                                       activityInspector: inspector, previewOnly: true)
+    let prepared = await coordinator.prepare(AgentStorageCleanupReview(families: fixture.families))
+    #expect(prepared.count == 2)
+    #expect(prepared.allSatisfy { $0.availability == .preview })
+    let result = await coordinator.execute(prepared, shouldCancel: { false }, didUpdate: { _ in })
+    #expect(!result.changedStorage && result.skippedCount == 2)
+    #expect(await adapter.availabilityCallCount == 0)
+    #expect(await adapter.deletedIDs.isEmpty)
+    #expect(await inspector.callCount == 0)
+    for file in fixture.artifactURLs { #expect(try Data(contentsOf: file) == fixture.contents) }
+}
+
 @Test func cleanupOfficialFailureNeverFallsBackToFileDeletion() async throws {
     let fixture = try CleanupFixture(provider: .codex, count: 1)
     defer { fixture.destroy() }
