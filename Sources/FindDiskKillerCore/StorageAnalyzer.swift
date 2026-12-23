@@ -1,3 +1,4 @@
+import CFindDiskKiller
 import Darwin
 import Foundation
 
@@ -54,11 +55,23 @@ public actor StorageAnalyzer {
         )
     }
 
-    public func scan(progress: ProgressHandler? = nil) async throws -> StorageAnalysisSnapshot {
+    public func scan(force: Bool = false, progress: ProgressHandler? = nil) async throws -> StorageAnalysisSnapshot {
         progress?(StorageScanProgress(phase: .discovering))
         let detected = detect()
         let candidates = await session?.candidatesForRefresh(detected) ?? detected
-        return try await scan(candidates: candidates.filter { !$0.roots.isEmpty }, progress: progress)
+        let measured = candidates.filter { !$0.roots.isEmpty }
+        var reused = await session?.prepareReuse(measured, force: force) ?? [:]
+        for (id, output) in reused {
+            for index in output.indexes {
+                try Task.checkCancellation()
+                if !(await index.matches()) {
+                    reused.removeValue(forKey: id)
+                    break
+                }
+            }
+        }
+        await session?.recordReuse(Set(reused.keys))
+        return try await scan(candidates: measured, reused: reused, progress: progress)
     }
 
     public func scan(
@@ -88,6 +101,7 @@ public actor StorageAnalyzer {
 
     private func scan(
         candidates: [StorageSourceCandidate],
+        reused: [StorageSourceID: StorageSourceScanOutput] = [:],
         refreshedSourceID: StorageSourceID? = nil,
         invalidatedSourceIDs: Set<StorageSourceID> = [],
         progress: ProgressHandler?
@@ -100,8 +114,12 @@ public actor StorageAnalyzer {
             progress: progress
         )
         async let providerInventories = inspectProviderInventories(for: candidates)
-        let outputs = try await scanCandidates(
-            candidates,
+        for output in reused.values {
+            progressAccumulator.sourceFinished(output.sourceID, processedEntryCount: output.processedEntryCount,
+                processedBytes: output.processedBytes, sourceVolumeBytes: output.volumeBytes)
+        }
+        let measured = try await scanCandidates(
+            candidates.filter { reused[$0.id] == nil },
             // Every discovered source should enter the scan immediately. The
             // cooperative runtime still controls execution. Production callers
             // can cap disk-heavy workers without changing the deterministic
@@ -114,13 +132,14 @@ public actor StorageAnalyzer {
             sourceStartHook: sourceStartHook,
             rootStartHook: rootStartHook
         )
+        let outputs = measured + Array(reused.values)
         let inventories = await providerInventories
         let retained = try await session?.commit(
             candidates: candidates, outputs: outputs, inventories: inventories,
             refreshedSourceIDs: refreshedSourceID.map { invalidatedSourceIDs.union([$0]) }
         )
         let accountingCandidates = retained?.candidates ?? candidates
-        let merged = merge(outputs: retained?.outputs ?? outputs, orderedBy: accountingCandidates)
+        let merged = try merge(outputs: retained?.outputs ?? outputs, orderedBy: accountingCandidates)
 
         try Task.checkCancellation()
         progress?(StorageScanProgress(
@@ -132,9 +151,10 @@ public actor StorageAnalyzer {
             processedBytes: merged.processedBytes,
             volumes: progressAccumulator.currentVolumes()
         ))
-        let snapshot = reconcile(
+        let snapshot = try reconcile(
+            audits: (retained?.outputs ?? outputs).reduce(into: [:]) { $0.merge($1.audits) { first, _ in first } },
             candidates: accountingCandidates,
-            ledger: merged.ledger,
+            ledger: merged,
             skippedBySource: merged.skippedBySource,
             mountedVolumes: volumeProvider(),
             providerInventories: retained?.inventories ?? inventories,
@@ -184,6 +204,7 @@ public actor StorageAnalyzer {
         rootStartHook: RootStartHook?
     ) async throws -> [StorageSourceScanOutput] {
         guard !candidates.isEmpty else { return [] }
+        let budget = configuration.maximumConcurrentSources == nil ? nil : StorageReadBudget.shared
         return try await withThrowingTaskGroup(of: StorageSourceScanOutput.self) { group in
             var iterator = candidates.makeIterator()
             let workerCount = min(maximumConcurrentSources, candidates.count)
@@ -192,6 +213,7 @@ public actor StorageAnalyzer {
                     group.addTask {
                         try await Self.scanCandidate(
                             candidate,
+                            budget: budget,
                             mountedVolumes: mountedVolumes,
                             agentRootsAggregationOnly: agentRootsAggregationOnly,
                             packageManagerRootsAggregationOnly: packageManagerRootsAggregationOnly,
@@ -211,6 +233,7 @@ public actor StorageAnalyzer {
                     group.addTask {
                         try await Self.scanCandidate(
                             candidate,
+                            budget: budget,
                             mountedVolumes: mountedVolumes,
                             agentRootsAggregationOnly: agentRootsAggregationOnly,
                             packageManagerRootsAggregationOnly: packageManagerRootsAggregationOnly,
@@ -227,6 +250,7 @@ public actor StorageAnalyzer {
 
     private nonisolated static func scanCandidate(
         _ candidate: StorageSourceCandidate,
+        budget: StorageReadBudget?,
         mountedVolumes: [VolumeInfo],
         agentRootsAggregationOnly: Bool,
         packageManagerRootsAggregationOnly: Bool,
@@ -261,7 +285,8 @@ public actor StorageAnalyzer {
             for _ in 0..<workerCount {
                 if let work = iterator.next() {
                     group.addTask {
-                        try scanRoot(
+                        try await scanRoot(
+                            budget: budget,
                             candidate: candidate,
                             root: work.element,
                             rootOffset: work.offset,
@@ -283,7 +308,8 @@ public actor StorageAnalyzer {
                 outputs.append(output)
                 if let work = iterator.next() {
                     group.addTask {
-                        try scanRoot(
+                        try await scanRoot(
+                            budget: budget,
                             candidate: candidate,
                             root: work.element,
                             rootOffset: work.offset,
@@ -305,13 +331,24 @@ public actor StorageAnalyzer {
         var processedBytes: UInt64 = 0
         var processedBytesByVolume: [String: UInt64] = [:]
         var skippedRootCount = 0
+        if rootOutputs.count == 1 { ledger = rootOutputs[0].ledger }
+        else { ledger.reserveCapacity(rootOutputs.reduce(0) { $0 + $1.ledger.count }) }
         for output in rootOutputs.sorted(by: { $0.rootOffset < $1.rootOffset }) {
             skippedRootCount += output.skippedRootCount
-            for (identity, entry) in output.ledger {
-                if var existing = ledger[identity] {
-                    for claim in entry.claims where !existing.claims.contains(claim) {
-                        existing.claims.append(claim)
+            if rootOutputs.count == 1 {
+                for entry in ledger.values {
+                    processedBytes = processedBytes.addingClamped(entry.allocatedBytes)
+                    if let id = entry.volumeID {
+                        processedBytesByVolume[id] = processedBytesByVolume[id, default: 0].addingClamped(entry.allocatedBytes)
                     }
+                }
+                break
+            }
+            for (identity, entry) in output.ledger {
+                if ledger.count.isMultiple(of: 512) { try Task.checkCancellation() }
+                if var existing = ledger[identity] {
+                    existing.include(entry.first.value)
+                    for claim in entry.extra { existing.include(claim) }
                     ledger[identity] = existing
                 } else {
                     ledger[identity] = entry
@@ -330,16 +367,23 @@ public actor StorageAnalyzer {
             processedBytes: processedBytes,
             sourceVolumeBytes: processedBytesByVolume
         )
+        let audits = Dictionary(uniqueKeysWithValues: rootOutputs.compactMap { output in
+            output.audit.map { (roots[output.rootOffset].id, $0) }
+        })
         return StorageSourceScanOutput(
+            indexes: rootOutputs.map(\.inventory),
+            volumeBytes: processedBytesByVolume,
+            audits: audits,
             sourceID: candidate.id,
             ledger: ledger,
             skippedRootCount: skippedRootCount,
             processedEntryCount: ledger.count,
-            processedBytes: ledger.values.reduce(0) { $0.addingClamped($1.allocatedBytes) }
+            processedBytes: processedBytes
         )
     }
 
     private nonisolated static func scanRoot(
+        budget: StorageReadBudget?,
         candidate: StorageSourceCandidate,
         root: StorageSourceRoot,
         rootOffset: Int,
@@ -350,9 +394,19 @@ public actor StorageAnalyzer {
         packageManagerRootsAggregationOnly: Bool,
         progress: StorageScanProgressAccumulator,
         rootStartHook: RootStartHook?
-    ) throws -> StorageRootScanOutput {
+    ) async throws -> StorageRootScanOutput {
+        try Task.checkCancellation()
+        let resolved = resolvedRootPaths[root.id] ?? root.path
+        let volume = VolumePathResolver.bestMatch(for: resolved, in: mountedVolumes)
+        let group = volume?.physicalDiskBSDNames.sorted().first ?? volume?.id ?? "unknown"
+        let limit = volume?.mountPath == "/" && volume?.isRemovable != true ? 2 : 1
+        await budget?.acquire(group, limit: limit)
+        defer { if let budget { Task { await budget.release(group) } } }
         try Task.checkCancellation()
         rootStartHook?(candidate.id, root.id)
+        var inventory = StorageValidationIndex()
+        var audit: StorageCacheAudit? = candidate.descriptor.cleanupCapability == .verifiedFiles
+            && root.defaultRisk == .rebuildableCache && !root.isProtected ? StorageCacheAudit() : nil
         var ledger: [StoragePhysicalIdentity: StorageLedgerEntry] = [:]
         var processedEntries = 0
         var processedBytes: UInt64 = 0
@@ -383,7 +437,7 @@ public actor StorageAnalyzer {
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         })
         do {
-            let aggregatesCategories = candidate.id == .go || candidate.id == .workspace
+            let aggregatesCategories = candidate.id == .go
                 || candidate.id == .gradle || candidate.id == .androidSDK
                 || candidate.id == .flutter || candidate.id == .cocoaPods
                 || candidate.id == .homebrew || candidate.id == .rust
@@ -394,12 +448,13 @@ public actor StorageAnalyzer {
             try measure(
                 root: root,
                 resolvedRootPath: resolvedRootPath,
-                fileManager: FileManager(),
                 excludedDescendantPaths: excludedDescendantPaths,
                 skippedEntries: &skippedEntries,
                 aggregateClassification: aggregatesCategories
                     ? StoragePathClassifier.classify(sourceID: root.sourceID, root: root, relativePath: "")
                     : nil,
+                inventory: &inventory,
+                audit: &audit,
                 into: &ledger,
                 processedEntries: &processedEntries,
                 processedBytes: &processedBytes,
@@ -423,6 +478,8 @@ public actor StorageAnalyzer {
             )
             return StorageRootScanOutput(
                 rootOffset: rootOffset,
+                inventory: inventory,
+                audit: audit,
                 ledger: ledger,
                 skippedRootCount: skippedEntries,
                 processedEntryCount: processedEntries
@@ -432,6 +489,8 @@ public actor StorageAnalyzer {
         } catch {
             return StorageRootScanOutput(
                 rootOffset: rootOffset,
+                inventory: inventory,
+                audit: nil,
                 ledger: ledger,
                 skippedRootCount: skippedEntries + 1,
                 processedEntryCount: processedEntries
@@ -441,7 +500,7 @@ public actor StorageAnalyzer {
 
     private nonisolated static func isAgentStorageSource(_ sourceID: StorageSourceID) -> Bool {
         switch sourceID {
-        case .codex, .claude, .openCode: true
+        case .codex, .claude, .openCode, .gemini, .ollama, .lmStudio, .huggingFace: true
         default: false
         }
     }
@@ -458,10 +517,11 @@ public actor StorageAnalyzer {
     private nonisolated static func measure(
         root: StorageSourceRoot,
         resolvedRootPath: String,
-        fileManager: FileManager,
         excludedDescendantPaths: Set<String>,
         skippedEntries: inout Int,
         aggregateClassification: StoragePathClassification?,
+        inventory: inout StorageValidationIndex,
+        audit: inout StorageCacheAudit?,
         into ledger: inout [StoragePhysicalIdentity: StorageLedgerEntry],
         processedEntries: inout Int,
         processedBytes: inout UInt64,
@@ -478,124 +538,102 @@ public actor StorageAnalyzer {
         // Descendant symlinks remain ordinary measured entries and are not followed.
         let rootURL = URL(fileURLWithPath: resolvedRootPath, isDirectory: true)
         var volumeIDsByDevice: [UInt64: String] = [:]
-        let rootKind = try measureEntry(
-            at: rootURL,
-            relativePath: "",
-            root: root,
-            measuredRootPath: rootURL.path,
-            aggregateClassification: aggregateClassification,
-            into: &ledger,
-            processedEntries: &processedEntries,
-            processedBytes: &processedBytes,
-            processedBytesByVolume: &processedBytesByVolume,
-            mountedVolumes: mountedVolumes,
-            volumeIDsByDevice: &volumeIDsByDevice
-        )
-        guard rootKind == .directory else { return }
-        var enumerationFailures = 0
-        guard let enumerator = fileManager.enumerator(
-            at: rootURL,
-            includingPropertiesForKeys: nil,
-            options: [],
-            errorHandler: { _, _ in
-                enumerationFailures += 1
-                return true
-            }
-        ) else {
-            skippedEntries += max(1, enumerationFailures)
-            return
-        }
-
-        var visitedEntries = 0
-        while let url = enumerator.nextObject() as? URL {
-            visitedEntries += 1
-            if visitedEntries.isMultiple(of: 128) {
+        var interned: [StorageLedgerClaim: StorageClaimBox] = [:]
+        let base = rootURL.path
+        var info = stat()
+        guard lstat(base, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let device = info.st_dev
+        let projectScope = root.sourceID == .workspace || root.sourceID == .folders
+        let fallback = projectScope ? StoragePathClassification(category: root.defaultCategory, risk: .protectedUserData, isProtected: true) : nil
+        var stack: [(String, ino_t, StoragePathClassification?)] = []
+        var visited = 0
+        func accept(_ before: stat, _ relative: String, _ path: String, inherited: StoragePathClassification? = nil, component: String = "") throws {
+            visited += 1
+            if visited.isMultiple(of: 512) {
+                processedEntries = ledger.count
                 try Task.checkCancellation()
+                progress.sourceProgress(root.sourceID, workID: workID, processedEntryCount: ledger.count,
+                    processedBytes: processedBytes, sourceVolumeBytes: processedBytesByVolume, currentWork: currentWork,
+                    currentWorkIndex: currentWorkIndex, totalWorkCount: totalWorkCount)
             }
-            let relativePath = relativePath(from: rootURL, to: url)
-            if excludedDescendantPaths.contains(relativePath) {
-                enumerator.skipDescendants()
-                continue
-            }
-            do {
-                let entryKind = try measureEntry(
-                    at: url,
-                    relativePath: relativePath,
-                    root: root,
-                    measuredRootPath: rootURL.path,
-                    aggregateClassification: aggregateClassification,
-                    into: &ledger,
-                    processedEntries: &processedEntries,
-                    processedBytes: &processedBytes,
-                    processedBytesByVolume: &processedBytesByVolume,
-                    mountedVolumes: mountedVolumes,
-                    volumeIDsByDevice: &volumeIDsByDevice
-                )
-                if entryKind == .symbolicLink {
-                    enumerator.skipDescendants()
+            var purpose = inherited
+            if before.st_mode & S_IFMT == S_IFDIR {
+                // Resolve only when entering a candidate, never per file or by substring.
+                if projectScope, purpose == nil {
+                    if component.hasSuffix(".app") || component.hasSuffix(".framework") || component.hasSuffix(".photoslibrary") {
+                        purpose = fallback
+                    } else if StorageDirectoryKind.directories[component] != nil,
+                              let evidence = StorageDirectoryIndex.evidence(component, parent: (path as NSString).deletingLastPathComponent,
+                                                                           child: path, device: before.st_dev, inode: before.st_ino) {
+                        purpose = StoragePathClassifier.project(evidence.tool)
+                    }
                 }
-            } catch {
-                // One disappearing or unreadable entry must not hide readable siblings.
-                skippedEntries += 1
-                enumerator.skipDescendants()
+                stack.append((relative, before.st_ino, purpose))
             }
-            if visitedEntries.isMultiple(of: 512) {
-                progress.sourceProgress(
-                    root.sourceID,
-                    workID: workID,
-                    processedEntryCount: processedEntries,
-                    processedBytes: processedBytes,
-                    sourceVolumeBytes: processedBytesByVolume,
-                    currentWork: currentWork,
-                    currentWorkIndex: currentWorkIndex,
-                    totalWorkCount: totalWorkCount
-                )
+            inventory.record(before, path: path)
+            audit?.record(before)
+            recordEntry(before, path: path, relativePath: relative, root: root, measuredRootPath: base,
+                        aggregateClassification: purpose ?? fallback ?? aggregateClassification, into: &ledger, processedBytes: &processedBytes,
+                        processedBytesByVolume: &processedBytesByVolume, mountedVolumes: mountedVolumes,
+                        interned: &interned, volumeIDsByDevice: &volumeIDsByDevice)
+        }
+        try accept(info, "", base)
+        var ahead: [(String, StorageReadAhead, StoragePathClassification?)] = []
+        while !stack.isEmpty || !ahead.isEmpty {
+            try Task.checkCancellation()
+            while ahead.count < 3, let (folder, inode, purpose) = stack.popLast() {
+                let path = folder.isEmpty ? base : base + "/" + folder
+                ahead.append((folder, StorageReadAhead(path: path, device: UInt64(device), inode: inode), purpose))
+            }
+            let (folder, read, purpose) = ahead.removeFirst()
+            guard let reader = read.take() else { skippedEntries += 1; continue }
+            defer { dm_storage_close(reader) }
+            let prefix = folder.isEmpty ? "" : folder + "/"
+            var name: UnsafePointer<CChar>?
+            while true {
+                let code = dm_storage_next(reader, &info, &name)
+                if code == 0 { break }
+                if code == -1 { skippedEntries += 1; break }
+                guard code > 0, info.st_dev == device, let name else { skippedEntries += 1; continue }
+                if aggregateClassification != nil, excludedDescendantPaths.isEmpty, info.st_mode & S_IFMT == S_IFREG {
+                    try accept(info, "", base)
+                } else {
+                    guard let component = String(validatingCString: name) else { skippedEntries += 1; continue }
+                    let relative = prefix + component
+                    if excludedDescendantPaths.contains(relative) {
+                        // The parent's directory stamp sees the boundary entry, even though
+                        // the nested root owns the entry and validates its own contents.
+                        inventory.record(info, path: "", descend: false)
+                        continue
+                    }
+                    try accept(info, relative, base + "/" + relative, inherited: purpose, component: component)
+                }
             }
         }
-        skippedEntries += enumerationFailures
-        progress.sourceProgress(
-            root.sourceID,
-            workID: workID,
-            processedEntryCount: processedEntries,
-            processedBytes: processedBytes,
-            sourceVolumeBytes: processedBytesByVolume,
-            currentWork: currentWork,
-            currentWorkIndex: currentWorkIndex,
-            totalWorkCount: totalWorkCount
-        )
+        processedEntries = ledger.count
     }
 
-    private nonisolated static func measureEntry(
-        at url: URL,
+    private nonisolated static func recordEntry(
+        _ before: stat,
+        path: String,
         relativePath: String,
         root: StorageSourceRoot,
         measuredRootPath: String,
         aggregateClassification: StoragePathClassification?,
         into ledger: inout [StoragePhysicalIdentity: StorageLedgerEntry],
-        processedEntries: inout Int,
         processedBytes: inout UInt64,
         processedBytesByVolume: inout [String: UInt64],
         mountedVolumes: [VolumeInfo],
+        interned: inout [StorageLedgerClaim: StorageClaimBox],
         volumeIDsByDevice: inout [UInt64: String]
-    ) throws -> StorageMeasuredEntryKind {
-        var before = stat()
-        guard lstat(url.path, &before) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
+    ) {
         let device = UInt64(before.st_dev)
         let volumeID: String?
         if let cached = volumeIDsByDevice[device] {
             volumeID = cached.isEmpty ? nil : cached
         } else {
-            volumeID = VolumePathResolver.bestMatch(for: url.path, in: mountedVolumes)?.id
+            volumeID = VolumePathResolver.bestMatch(for: path, in: mountedVolumes)?.id
             volumeIDsByDevice[device] = volumeID ?? ""
-        }
-        let kind = before.st_mode & S_IFMT
-        let measuredKind: StorageMeasuredEntryKind
-        switch kind {
-        case S_IFDIR: measuredKind = .directory
-        case S_IFLNK: measuredKind = .symbolicLink
-        default: measuredKind = .other
         }
         let allocated = UInt64(max(0, before.st_blocks)).multipliedClamped(by: 512)
         let logical = UInt64(max(0, before.st_size))
@@ -619,19 +657,20 @@ public actor StorageAnalyzer {
             ),
             category: classification.category,
             risk: classification.risk,
-            isProtected: classification.isProtected,
-            modifiedAt: Date(timeIntervalSince1970: TimeInterval(before.st_mtimespec.tv_sec))
+            isProtected: classification.isProtected
         )
         if var entry = ledger[identity] {
-            if !entry.claims.contains(claim) { entry.claims.append(claim) }
+            entry.include(claim)
             ledger[identity] = entry
         } else {
+            let box: StorageClaimBox
+            if let cached = interned[claim] { box = cached }
+            else { box = StorageClaimBox(claim, volumeID: volumeID); interned[claim] = box }
             ledger[identity] = StorageLedgerEntry(
-                identity: identity,
+                first: box,
+                modifiedAt: Date(timeIntervalSince1970: TimeInterval(before.st_mtimespec.tv_sec)),
                 allocatedBytes: allocated,
-                logicalBytes: logical,
-                volumeID: volumeID,
-                claims: [claim]
+                logicalBytes: logical
             )
             processedBytes = processedBytes.addingClamped(allocated)
             if let volumeID {
@@ -639,8 +678,6 @@ public actor StorageAnalyzer {
                     processedBytesByVolume[volumeID, default: 0].addingClamped(allocated)
             }
         }
-        processedEntries = ledger.count
-        return measuredKind
     }
 
     private nonisolated static func simulatorObjectIdentifier(
@@ -656,29 +693,45 @@ public actor StorageAnalyzer {
     }
 
     private func reconcile(
+        audits: [String: StorageCacheAudit],
         candidates: [StorageSourceCandidate],
-        ledger: [StoragePhysicalIdentity: StorageLedgerEntry],
+        ledger: StorageMergedScanOutput,
         skippedBySource: [StorageSourceID: Int],
         mountedVolumes: [VolumeInfo],
         providerInventories: [StorageSourceID: DockerStorageInventory],
         sessionID: UUID?,
         sessionRevision: UInt64?
-    ) -> StorageAnalysisSnapshot {
+    ) throws -> StorageAnalysisSnapshot {
         var aggregates: [StorageComponentKey: StorageComponentAccumulator] = [:]
         var simulatorObjects: [SimulatorObjectKey: StorageObjectAccumulator] = [:]
         var volumeUsage: [String: [StorageSourceID: UInt64]] = [:]
+        var conflictsByVolume: [String: UInt64] = [:]
         var conflictBytes: UInt64 = 0
         let rootsByID = Dictionary(candidates.flatMap(\.roots).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var blockedCleanupRootIDs = Set<String>()
+        // Explicit read-only scope always wins over a nested executable target.
+        let protectedFolders = configuration.protectedFolderPaths + (candidates.first { $0.id == .folders }?.roots.map(\.path) ?? [])
+        var blockedCleanupRootIDs = Set(rootsByID.values.compactMap { root in
+            protectedFolders.contains { folder in
+                VolumePathResolver.contains(path: root.path, in: folder)
+                    || VolumePathResolver.contains(path: folder, in: root.path)
+            } ? root.id : nil
+        })
 
-        for entry in ledger.values {
-            let claimsByRoot = Set(entry.claims.map(\.rootID))
-            if claimsByRoot.count > 1 {
-                blockedCleanupRootIDs.formUnion(claimsByRoot)
+        try ledger.forEachEntry { entry in
+            let winner: StorageLedgerClaim?
+            if entry.extra.isEmpty { winner = entry.first.value }
+            else {
+                let claims = [entry.first.value] + entry.extra
+                let roots = Set(claims.map(\.rootID))
+                if roots.count > 1 { blockedCleanupRootIDs.formUnion(roots) }
+                winner = StorageClaimArbitrator.winner(for: claims)
             }
-            guard let claim = StorageClaimArbitrator.winner(for: entry.claims) else {
+            guard let claim = winner else {
                 conflictBytes = conflictBytes.addingClamped(entry.allocatedBytes)
-                continue
+                if let id = entry.volumeID {
+                    conflictsByVolume[id] = conflictsByVolume[id, default: 0].addingClamped(entry.allocatedBytes)
+                }
+                return
             }
             let volumeID = entry.volumeID
             if let volumeID {
@@ -700,8 +753,8 @@ public actor StorageAnalyzer {
             aggregate.logicalBytes = aggregate.logicalBytes.addingClamped(entry.logicalBytes)
             aggregate.entryCount += 1
             if aggregate.newestModificationDate == nil
-                || claim.modifiedAt > aggregate.newestModificationDate! {
-                aggregate.newestModificationDate = claim.modifiedAt
+                || entry.modifiedAt > aggregate.newestModificationDate! {
+                aggregate.newestModificationDate = entry.modifiedAt
             }
             aggregates[key] = aggregate
 
@@ -722,9 +775,9 @@ public actor StorageAnalyzer {
             }
         }
 
+        let componentsBySource = Dictionary(grouping: aggregates, by: { $0.key.sourceID })
         let results = candidates.map { candidate in
-            let componentPairs = aggregates
-                .filter { $0.key.sourceID == candidate.id }
+            let componentPairs = (componentsBySource[candidate.id] ?? [])
                 .sorted { lhs, rhs in
                     if lhs.value.allocatedBytes != rhs.value.allocatedBytes {
                         return lhs.value.allocatedBytes > rhs.value.allocatedBytes
@@ -732,7 +785,7 @@ public actor StorageAnalyzer {
                     return lhs.key.category < rhs.key.category
                 }
             let components = componentPairs.map { key, value in
-                let root = candidate.roots.first { $0.id == key.rootID }
+                let root = rootsByID[key.rootID]
                 return StorageComponent(
                     id: "\(key.sourceID.rawValue).\(key.rootID).\(key.category)",
                     title: key.category,
@@ -757,6 +810,7 @@ public actor StorageAnalyzer {
             let resourceTree = Self.completeResourceTree(
                 sourceID: candidate.id,
                 physicalNodes: Self.makeResourceTree(
+                    audits: audits,
                     candidate: candidate,
                     components: components,
                     simulatorObjects: simulatorObjects,
@@ -808,7 +862,9 @@ public actor StorageAnalyzer {
                                 return lhs.allocatedBytes > rhs.allocatedBytes
                             }
                             return lhs.sourceID.rawValue < rhs.sourceID.rawValue
-                        }
+                        },
+                    conflictBytes: conflictsByVolume[volume.id],
+                    capacityUnknown: volume.availableCapacity < 0 ? true : nil
                 )
             }
             .sorted { lhs, rhs in
@@ -821,7 +877,7 @@ public actor StorageAnalyzer {
             results: results,
             totalAllocatedBytes: total,
             conflictBytes: conflictBytes,
-            measuredEntryCount: ledger.count,
+            measuredEntryCount: ledger.processedEntryCount,
             skippedEntryCount: skippedBySource.values.reduce(0, +),
             volumes: volumes,
             includesRetainedSources: session != nil,
@@ -926,6 +982,7 @@ public actor StorageAnalyzer {
     }
 
     private nonisolated static func makeResourceTree(
+        audits: [String: StorageCacheAudit],
         candidate: StorageSourceCandidate,
         components: [StorageComponent],
         simulatorObjects: [SimulatorObjectKey: StorageObjectAccumulator],
@@ -938,9 +995,11 @@ public actor StorageAnalyzer {
                 objects: simulatorObjects
             )
         }
+        let componentsByRoot = Dictionary(grouping: components, by: \.rootID)
         let nodes = candidate.roots.compactMap {
             makeRootResourceNode(
-                root: $0, components: components,
+                root: $0, components: componentsByRoot[$0.id] ?? [],
+                audit: audits[$0.id],
                 allowsCleanup: !blockedCleanupRootIDs.contains($0.id)
             )
         }
@@ -1116,11 +1175,12 @@ public actor StorageAnalyzer {
     private nonisolated static func makeRootResourceNode(
         root: StorageSourceRoot,
         components: [StorageComponent],
+        audit: StorageCacheAudit? = nil,
         allowsCleanup: Bool = true
     ) -> StorageResourceNode? {
         let rootComponents = components.filter { $0.rootID == root.id }
         guard !rootComponents.isEmpty else { return nil }
-        let cleanupTarget = allowsCleanup ? cleanupTarget(for: root, components: rootComponents) : nil
+        let cleanupTarget = allowsCleanup ? cleanupTarget(for: root, components: rootComponents, audit: audit) : nil
         let children = rootComponents.map { component in
             StorageResourceNode(
                 id: component.id,
@@ -1172,27 +1232,9 @@ public actor StorageAnalyzer {
         return "用户安装"
     }
 
-    private nonisolated static func relativePath(from root: URL, to entry: URL) -> String {
-        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        if entry.path.hasPrefix(rootPrefix) {
-            return String(entry.path.dropFirst(rootPrefix.count))
-        }
-        let rootComponents = root.pathComponents.filter { $0 != "/" }
-        let entryComponents = entry.pathComponents.filter { $0 != "/" }
-        if rootComponents.count <= entryComponents.count {
-            for start in 0...(entryComponents.count - rootComponents.count) {
-                let end = start + rootComponents.count
-                if Array(entryComponents[start..<end]) == rootComponents {
-                    return entryComponents.dropFirst(end).joined(separator: "/")
-                }
-            }
-        }
-        return entry.lastPathComponent
-    }
-
     private nonisolated static func cleanupTarget(
         for root: StorageSourceRoot,
-        components: [StorageComponent]
+        components: [StorageComponent], audit: StorageCacheAudit?
     ) -> StorageResourceCleanupTarget? {
         var linkValue = stat()
         guard lstat(root.path, &linkValue) == 0,
@@ -1219,7 +1261,7 @@ public actor StorageAnalyzer {
             // never part of the default safe selection.
             return .goModuleCache(path: root.path, identity: identity)
         }
-        guard root.kind == .directory,
+        guard let audit, audit.safe, root.kind == .directory,
               components.allSatisfy({ !$0.isProtected && $0.risk == .rebuildableCache }) else {
             return nil
         }
@@ -1227,7 +1269,7 @@ public actor StorageAnalyzer {
             path: root.path,
             identity: identity,
             sourceID: root.sourceID,
-            rootID: root.id
+            rootID: root.id, audit: audit
         )
     }
 
@@ -1373,10 +1415,19 @@ public actor StorageAnalyzer {
         return String(hash, radix: 16)
     }
 
+    public nonisolated static func currentVolumeSnapshots() -> [StorageVolumeSnapshot] {
+        collectMountedVolumes().map { volume in
+            StorageVolumeSnapshot(id: volume.id, name: volume.name, mountPath: volume.mountPath,
+                                  totalCapacity: UInt64(max(0, volume.totalCapacity)),
+                                  availableCapacity: UInt64(max(0, volume.availableCapacity)), sourceUsages: [],
+                                  capacityUnknown: volume.availableCapacity < 0)
+        }.sorted { $0.mountPath < $1.mountPath }
+    }
+
     nonisolated private static func collectMountedVolumes() -> [VolumeInfo] {
         let keys: Set<URLResourceKey> = [
             .volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
-            .volumeIsLocalKey, .volumeIsReadOnlyKey, .volumeUUIDStringKey, .volumeIdentifierKey
+            .volumeIsRemovableKey, .volumeIsLocalKey, .volumeIsReadOnlyKey, .volumeUUIDStringKey, .volumeIdentifierKey
         ]
         let urls = FileManager.default.mountedVolumeURLs(
             includingResourceValuesForKeys: Array(keys),
@@ -1396,11 +1447,11 @@ public actor StorageAnalyzer {
                 name: values?.volumeName ?? fallbackName,
                 mountPath: url.standardizedFileURL.path,
                 totalCapacity: total,
-                availableCapacity: Int64(values?.volumeAvailableCapacity ?? 0),
+                availableCapacity: Int64(values?.volumeAvailableCapacity ?? -1),
                 isLocal: true,
                 isWritable: true,
                 hasStableIdentity: values?.volumeUUIDString != nil || values?.volumeIdentifier != nil,
-                isRemovable: false,
+                isRemovable: values?.volumeIsRemovable ?? true,
                 physicalDiskBSDNames: []
             )
         }
@@ -1409,31 +1460,64 @@ public actor StorageAnalyzer {
     private func merge(
         outputs: [StorageSourceScanOutput],
         orderedBy candidates: [StorageSourceCandidate]
-    ) -> StorageMergedScanOutput {
+    ) throws -> StorageMergedScanOutput {
         let bySource = Dictionary(uniqueKeysWithValues: outputs.map { ($0.sourceID, $0) })
-        var ledger: [StoragePhysicalIdentity: StorageLedgerEntry] = [:]
-        var skippedBySource: [StorageSourceID: Int] = [:]
-
-        for candidate in candidates {
-            guard let output = bySource[candidate.id] else { continue }
-            skippedBySource[candidate.id] = output.skippedRootCount
-            for (identity, entry) in output.ledger {
-                if var existing = ledger[identity] {
-                    for claim in entry.claims where !existing.claims.contains(claim) {
-                        existing.claims.append(claim)
-                    }
-                    ledger[identity] = existing
-                } else {
-                    ledger[identity] = entry
+        let ordered = candidates.compactMap { bySource[$0.id] }
+        let skipped = Dictionary(uniqueKeysWithValues: ordered.map { ($0.sourceID, $0.skippedRootCount) })
+        if ordered.count == 1, let output = ordered.first {
+            return StorageMergedScanOutput(parts: ordered, duplicates: [:], skippedBySource: skipped,
+                processedEntryCount: output.ledger.count, processedBytes: output.processedBytes)
+        }
+        // Keep the original dictionaries. Only colliding identities need combined claims.
+        var owners: [StoragePhysicalIdentity: Int] = [:]
+        var duplicates: [StoragePhysicalIdentity: StorageLedgerEntry] = [:]
+        var bytes: UInt64 = 0
+        owners.reserveCapacity(ordered.reduce(0) { $0 + $1.ledger.count })
+        for (index, output) in ordered.enumerated() {
+            for (offset, pair) in output.ledger.enumerated() {
+                if offset.isMultiple(of: 1024) { try Task.checkCancellation() }
+                let (identity, entry) = pair
+                let first = owners.updateValue(index, forKey: identity)
+                if first == nil {
+                    bytes = bytes.addingClamped(entry.allocatedBytes)
+                } else if let first, var merged = duplicates[identity] ?? ordered[first].ledger[identity] {
+                    merged.include(entry.first.value)
+                    for claim in entry.extra { merged.include(claim) }
+                    duplicates[identity] = merged
                 }
             }
         }
-        return StorageMergedScanOutput(
-            ledger: ledger,
-            skippedBySource: skippedBySource,
-            processedEntryCount: ledger.count,
-            processedBytes: ledger.values.reduce(0) { $0.addingClamped($1.allocatedBytes) }
-        )
+        return StorageMergedScanOutput(parts: ordered, duplicates: duplicates, skippedBySource: skipped,
+            processedEntryCount: owners.count, processedBytes: bytes)
+    }
+}
+
+// Owned exclusively by StorageAnalysisSession. A dropped or truncated event
+// invalidates the entire stream instead of making a negative lookup authoritative.
+private final class StorageChangeStream {
+    let pointer: OpaquePointer
+    init?(paths: [String]) {
+        let names = paths.map { $0 as NSString }
+        let handle = withExtendedLifetime(names) {
+            names.map(\.utf8String).withUnsafeBufferPointer {
+                dm_fsevent_watcher_create_paths($0.baseAddress, Int32($0.count))
+            }
+        }
+        guard let handle else { return nil }
+        guard dm_fsevent_watcher_start(handle) != 0 else { dm_fsevent_watcher_destroy(handle); return nil }
+        pointer = handle
+    }
+    deinit { dm_fsevent_watcher_destroy(pointer) }
+
+    func changes() -> [String]? {
+        dm_fsevent_watcher_flush(pointer)
+        var events = Array(repeating: DMFileChangeEvent(), count: 512)
+        var gap: Int32 = 0
+        let count = dm_fsevent_watcher_drain(pointer, &events, 512, &gap)
+        guard gap == 0, count >= 0, count < 512 else { return nil }
+        return events.prefix(Int(count)).map { event in
+            withUnsafeBytes(of: event.path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        }
     }
 }
 
@@ -1454,7 +1538,70 @@ public actor StorageAnalysisSession {
     private var outputsByID: [StorageSourceID: StorageSourceScanOutput] = [:]
     private var inventoriesByID: [StorageSourceID: DockerStorageInventory] = [:]
 
-    public init() {}
+    private let incremental: Bool
+    private var watch: StorageChangeStream?
+    private var rootKeys = [String: StoragePathIdentity]()
+    private var eligible: Set<StorageSourceID> = []
+    private var pendingBaseline = false
+    public private(set) var reusedSourceIDs: Set<StorageSourceID> = []
+
+    public init(incremental: Bool = false) { self.incremental = incremental }
+
+    /// Reuse physical identities to exclude the part of the tree that was
+    /// already charged to a specialized provider, including out-of-tree links.
+    public func directoryBoundary(revision expected: UInt64?) -> StorageDirectoryBoundary? {
+        guard expected == revision else { return nil }
+        let tables = outputsByID.values.map(\.ledger)
+        return StorageDirectoryBoundary(paths: candidatesByID.values.flatMap { $0.roots.map(\.path) }) { device, inode in
+            let key = StoragePhysicalIdentity(device: device, inode: inode)
+            return tables.contains { $0[key] != nil }
+        }
+    }
+
+    fileprivate func prepareReuse(_ candidates: [StorageSourceCandidate], force: Bool) -> [StorageSourceID: StorageSourceScanOutput] {
+        guard incremental else { return [:] }
+        reusedSourceIDs.removeAll()
+        let roots = candidates.flatMap(\.roots)
+        guard !roots.isEmpty, roots.count <= 512 else { watch = nil; return [:] }
+        var paths = [StorageSourceID: [String]]()
+        var keys = [String: StoragePathIdentity]()
+        for root in roots {
+            let path = URL(fileURLWithPath: root.path).resolvingSymlinksInPath().standardizedFileURL.path
+            var info = stat()
+            guard stat(path, &info) == 0 else { watch = nil; return [:] }
+            keys[path] = StoragePathIdentity(device: UInt64(info.st_dev), inode: info.st_ino)
+            paths[root.sourceID, default: []].append(path)
+        }
+        // A cancelled or overlapping refresh cannot certify a fresh baseline.
+        defer { pendingBaseline = true }
+        guard !force, !pendingBaseline, rootKeys == keys, let stream = watch,
+              let changes = stream.changes() else {
+            watch = StorageChangeStream(paths: Array(keys.keys))
+            rootKeys = keys
+            eligible.removeAll()
+            return [:]
+        }
+        for candidate in candidates where candidate == candidatesByID[candidate.id] {
+            let id = candidate.id
+            guard eligible.contains(id), outputsByID[id]?.skippedRootCount == 0,
+                  !(paths[id] ?? []).contains(where: { root in changes.contains { path in
+                      VolumePathResolver.contains(path: path, in: root) || VolumePathResolver.contains(path: root, in: path)
+                  } }) else { continue }
+            reusedSourceIDs.insert(id)
+        }
+        return outputsByID.filter { reusedSourceIDs.contains($0.key) }
+    }
+
+    fileprivate func recordReuse(_ ids: Set<StorageSourceID>) { reusedSourceIDs = ids }
+    public func resetWatch() { watch = nil }
+    public func resetScope() {
+        watch = nil
+        outputsByID.removeAll()
+        candidatesByID.removeAll()
+        inventoriesByID.removeAll()
+        eligible.removeAll()
+        pendingBaseline = false
+    }
     public var isEmpty: Bool { outputsByID.isEmpty }
 
     fileprivate func candidatesForRefresh(_ detected: [StorageSourceCandidate]) -> [StorageSourceCandidate] {
@@ -1479,7 +1626,7 @@ public actor StorageAnalysisSession {
         var related: Set<StorageSourceID> = [sourceID]
         var pending = [sourceID]
         while let current = pending.popLast() {
-            let identities = Set(outputsByID[current]?.ledger.keys.map { $0 } ?? [])
+            let identities = outputsByID[current]?.ledger
             let paths = pathsBySource[current] ?? candidatesByID[current]?.roots.map(\.path) ?? []
             for candidateID in Set(allCandidates.keys).subtracting(related) {
                 let overlaps = (pathsBySource[candidateID] ?? []).contains { path in
@@ -1489,7 +1636,7 @@ public actor StorageAnalysisSession {
                     }
                 }
                 let sharesIdentities = outputsByID[candidateID]?.ledger.keys.contains {
-                    identities.contains($0)
+                    identities?[$0] != nil
                 } == true
                 if overlaps || sharesIdentities {
                     related.insert(candidateID)
@@ -1508,12 +1655,17 @@ public actor StorageAnalysisSession {
     ) throws -> State {
         try Task.checkCancellation()
         if let refreshedSourceIDs {
+            eligible.subtract(refreshedSourceIDs)
             for sourceID in refreshedSourceIDs {
                 candidatesByID.removeValue(forKey: sourceID)
                 outputsByID.removeValue(forKey: sourceID)
                 inventoriesByID.removeValue(forKey: sourceID)
             }
         } else {
+            if pendingBaseline {
+                eligible = Set(candidates.map(\.id))
+                pendingBaseline = false
+            } else { watch = nil }
             // Repository discovery is on demand; retain its measured identities
             // as well as its display result when a general refresh defers it.
             let keepsWorkspace = !candidates.contains { $0.id == .workspace }
@@ -1535,7 +1687,69 @@ public actor StorageAnalysisSession {
     }
 }
 
+// No file paths are retained for ordinary entries. Child counts and a
+// commutative inode/ctime stamp are checked in bulk before ledger reuse.
+fileprivate struct StorageValidationIndex: Sendable {
+    private var directories = [String]()
+    private var root: String?
+    private var stamp: UInt64 = 0
+    private var count: UInt64 = 0
+    private var eligible = true
+
+    mutating func record(_ info: stat, path: String, descend: Bool = true) {
+        guard eligible else { return }
+        if count == 0 { root = path }
+        if descend && info.st_mode & S_IFMT == S_IFDIR {
+            guard directories.count < 32_768 else { eligible = false; directories = []; return }
+            directories.append(path)
+        }
+        count += 1
+        stamp &+= Self.digest(info)
+    }
+
+    private static func digest(_ value: stat) -> UInt64 {
+        dm_storage_stamp(value.st_ino, Int64(value.st_ctimespec.tv_sec), Int64(value.st_ctimespec.tv_nsec))
+    }
+
+    func matches() async -> Bool {
+        var info = stat()
+        guard eligible, let root, lstat(root, &info) == 0 else { return false }
+        var observed = Self.digest(info)
+        var items: UInt64 = 1
+        // A small bounded group keeps APFS metadata I/O in flight. No file
+        // contents are read and all failures fall back to a real scan.
+        let workers = directories.count >= 256 ? 6 : (directories.count >= 32 ? 3 : 1)
+        let parts = await withTaskGroup(of: (UInt64, UInt64)?.self) { group in
+            for offset in 0..<workers {
+                group.addTask {
+                    var partial: UInt64 = 0
+                    var entries: UInt64 = 0
+                    for i in stride(from: offset, to: directories.count, by: workers) {
+                        guard !Task.isCancelled,
+                              dm_storage_directory_stamp(directories[i], &partial, &entries) == 1 else { return nil }
+                    }
+                    return (partial, entries)
+                }
+            }
+            var results = [(UInt64, UInt64)]()
+            for await part in group {
+                if let part { results.append(part) } else { group.cancelAll() }
+            }
+            return results
+        }
+        guard parts.count == workers else { return false }
+        for (partial, entries) in parts {
+            observed &+= partial
+            items += entries
+        }
+        return items == count && stamp == observed
+    }
+}
+
 fileprivate struct StorageSourceScanOutput: Sendable {
+    let indexes: [StorageValidationIndex]
+    let volumeBytes: [String: UInt64]
+    let audits: [String: StorageCacheAudit]
     let sourceID: StorageSourceID
     let ledger: [StoragePhysicalIdentity: StorageLedgerEntry]
     let skippedRootCount: Int
@@ -1545,13 +1759,30 @@ fileprivate struct StorageSourceScanOutput: Sendable {
 
 private struct StorageRootScanOutput: Sendable {
     let rootOffset: Int
+    let inventory: StorageValidationIndex
+    let audit: StorageCacheAudit?
     let ledger: [StoragePhysicalIdentity: StorageLedgerEntry]
     let skippedRootCount: Int
     let processedEntryCount: Int
 }
 
 private struct StorageMergedScanOutput {
-    let ledger: [StoragePhysicalIdentity: StorageLedgerEntry]
+    let parts: [StorageSourceScanOutput]
+    let duplicates: [StoragePhysicalIdentity: StorageLedgerEntry]
+
+    func forEachEntry(_ apply: (StorageLedgerEntry) -> Void) throws {
+        for part in parts {
+            for (offset, pair) in part.ledger.enumerated() {
+                if offset.isMultiple(of: 1024) { try Task.checkCancellation() }
+                if duplicates.isEmpty || duplicates[pair.key] == nil { apply(pair.value) }
+            }
+        }
+        for (offset, entry) in duplicates.values.enumerated() {
+            if offset.isMultiple(of: 512) { try Task.checkCancellation() }
+            apply(entry)
+        }
+    }
+
     let skippedBySource: [StorageSourceID: Int]
     let processedEntryCount: Int
     let processedBytes: UInt64
@@ -1804,7 +2035,8 @@ private final class StorageScanProgressAccumulator: @unchecked Sendable {
                         return $0.allocatedBytes > $1.allocatedBytes
                     }
                     return $0.sourceID.rawValue < $1.sourceID.rawValue
-                }
+                },
+                capacityUnknown: volume.availableCapacity < 0 ? true : nil
             )
         }
         .sorted { lhs, rhs in
@@ -1820,13 +2052,7 @@ fileprivate struct StoragePhysicalIdentity: Hashable, Sendable {
     let inode: UInt64
 }
 
-private enum StorageMeasuredEntryKind: Sendable {
-    case directory
-    case symbolicLink
-    case other
-}
-
-fileprivate struct StorageLedgerClaim: Equatable, Sendable {
+fileprivate struct StorageLedgerClaim: Hashable, Sendable {
     let sourceID: StorageSourceID
     let rootID: String
     let rootPath: String
@@ -1834,25 +2060,40 @@ fileprivate struct StorageLedgerClaim: Equatable, Sendable {
     let category: String
     let risk: StorageRiskLevel
     let isProtected: Bool
-    let modifiedAt: Date
+}
+
+// A root typically has millions of files but only a handful of classifications.
+fileprivate final class StorageClaimBox: Sendable {
+    let value: StorageLedgerClaim
+    let volumeID: String?
+    init(_ value: StorageLedgerClaim, volumeID: String?) { self.value = value; self.volumeID = volumeID }
 }
 
 fileprivate struct StorageLedgerEntry: Sendable {
-    let identity: StoragePhysicalIdentity
+    let first: StorageClaimBox
+    let modifiedAt: Date
     let allocatedBytes: UInt64
     let logicalBytes: UInt64
-    let volumeID: String?
-    var claims: [StorageLedgerClaim]
+    var volumeID: String? { first.volumeID }
+    var extra: [StorageLedgerClaim] = []
+
+    mutating func include(_ claim: StorageLedgerClaim) {
+        if first.value != claim && !extra.contains(claim) { extra.append(claim) }
+    }
 }
 
 private enum StorageClaimArbitrator {
     static func winner(for claims: [StorageLedgerClaim]) -> StorageLedgerClaim? {
+        if claims.count <= 1 { return claims.first }
         let claims = claims.sorted { lhs, rhs in
             if lhs.isProtected != rhs.isProtected { return lhs.isProtected }
             if lhs.risk != rhs.risk { return lhs.risk > rhs.risk }
             if lhs.rootPath.count != rhs.rootPath.count { return lhs.rootPath.count > rhs.rootPath.count }
             if lhs.rootID != rhs.rootID { return lhs.rootID < rhs.rootID }
             return lhs.category < rhs.category
+        }
+        if claims.contains(where: { $0.sourceID == .folders }), claims.contains(where: { $0.sourceID != .folders }) {
+            return winner(for: claims.filter { $0.sourceID != .folders })
         }
         let sourceIDs = Set(claims.map(\.sourceID))
         guard sourceIDs.count > 1 else { return claims.first }
@@ -1905,11 +2146,23 @@ private struct StoragePathClassification {
 }
 
 private enum StoragePathClassifier {
+    static func project(_ tool: StorageProjectTool) -> StoragePathClassification {
+        switch tool {
+        case .git: .init(category: "Git", risk: .protectedUserData, isProtected: true)
+        case .node, .pods: .init(category: "依赖目录", risk: .environmentOrRuntime, isProtected: true)
+        case .python: .init(category: "Python 环境", risk: .environmentOrRuntime, isProtected: true)
+        default: .init(category: "构建产物", risk: .sharedOrExpensive, isProtected: true)
+        }
+    }
+
     static func classify(
         sourceID: StorageSourceID,
         root: StorageSourceRoot,
         relativePath: String
     ) -> StoragePathClassification {
+        if root.id.contains(".observed.") && sourceID != .folders {
+            return .init(category: root.defaultCategory, risk: .protectedUserData, isProtected: true)
+        }
         let lower = relativePath.lowercased()
         let components = lower.split(separator: "/").map(String.init)
         let first = components.first ?? ""
@@ -2050,12 +2303,6 @@ private enum StoragePathClassifier {
             if root.id.hasSuffix(".machines") { return .init(category: "Podman 虚拟机", risk: .environmentOrRuntime, isProtected: true) }
             if components.contains("overlay") { return .init(category: "镜像与容器层", risk: .environmentOrRuntime, isProtected: true) }
             if components.contains("volumes") { return .init(category: "命名卷", risk: .protectedUserData, isProtected: true) }
-        case .workspace:
-            if lower.contains("node_modules") { return .init(category: "依赖目录", risk: .environmentOrRuntime, isProtected: true) }
-            if lower.contains(".venv") || lower.contains("venv") { return .init(category: "Python 环境", risk: .environmentOrRuntime, isProtected: true) }
-            if lower.contains(".next/cache") || lower.contains(".turbo") || lower.contains(".vite") {
-                return .init(category: "框架缓存", risk: .sharedOrExpensive, isProtected: true)
-            }
         default:
             break
         }
@@ -2076,5 +2323,72 @@ private extension UInt64 {
     func multipliedClamped(by other: UInt64) -> UInt64 {
         let result = multipliedReportingOverflow(by: other)
         return result.overflow ? .max : result.partialValue
+    }
+}
+
+
+/// Metadata only. A change to any directory entry updates its parent's ctime.
+/// Never accept symlinks, other mounts, shared files, or partial traversals.
+public struct StorageCacheAudit: Codable, Hashable, Sendable {
+    private var count = 0
+    private var stamp: UInt64 = 0
+    private var device: dev_t?
+    fileprivate var safe = true
+
+    fileprivate mutating func record(_ info: stat) {
+        let kind = info.st_mode & S_IFMT
+        if device == nil { device = info.st_dev }
+        guard device == info.st_dev, info.st_uid == geteuid(),
+              kind == S_IFDIR || (kind == S_IFREG && info.st_nlink == 1) else {
+            safe = false
+            return
+        }
+        count += 1
+        stamp &+= info.st_ino &* 0x9e3779b97f4a7c15 ^ UInt64(bitPattern: info.st_size)
+            ^ UInt64(truncatingIfNeeded: info.st_ctimespec.tv_sec) &* 1_000_000_000
+            ^ UInt64(truncatingIfNeeded: info.st_ctimespec.tv_nsec)
+    }
+
+    public func matches(path: String) -> Bool {
+        guard safe, count > 0 else { return false }
+        var actual = StorageCacheAudit()
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return false }
+        actual.record(info)
+        var failed = false
+        guard let walker = FileManager.default.enumerator(at: URL(fileURLWithPath: path),
+            includingPropertiesForKeys: nil, errorHandler: { _, _ in failed = true; return false }) else { return false }
+        for case let file as URL in walker {
+            guard !Task.isCancelled, actual.count < count, lstat(file.path, &info) == 0 else { return false }
+            actual.record(info)
+            if !actual.safe { return false }
+        }
+        return !failed && actual == self
+    }
+}
+
+
+// A suspended root worker holds no cooperative executor thread. Production scans
+// share this limiter, including overlapping source refreshes.
+private actor StorageReadBudget {
+    static let shared = StorageReadBudget()
+    private var active: [String: Int] = [:]
+    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    func acquire(_ key: String, limit: Int) async {
+        if active[key, default: 0] < limit {
+            active[key, default: 0] += 1
+        } else {
+            await withCheckedContinuation { waiters[key, default: []].append($0) }
+        }
+    }
+
+    func release(_ key: String) {
+        if waiters[key]?.isEmpty == false {
+            waiters[key]?.removeFirst().resume()
+            if waiters[key]?.isEmpty == true { waiters.removeValue(forKey: key) }
+        } else if let count = active[key] {
+            active[key] = count > 1 ? count - 1 : nil
+        }
     }
 }

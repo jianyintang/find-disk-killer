@@ -287,3 +287,94 @@ private struct PageLifetimeProbe: View {
     }
     print("FDK_UI_BENCHMARK samples=100 rank_1000_p95_us=\(sortTimes.sorted()[94] / 1000) expand_10000_p95_us=\(treeTimes.sorted()[94] / 1000)")
 }
+
+@MainActor @Test func storageNoticesRetainAllReasonsWithoutDisplayingRawErrorsInTheToolbar() {
+    let error = String(repeating: "failure ", count: 500)
+    let combined = StorageMapNotices(error: error, showingPrevious: true, requiresValidation: true,
+                                     skipped: 3, unmapped: 8_192, shared: 4_096)
+    #expect(combined.messages.count == 5)
+    #expect(combined.messages.first == error)
+    #expect(combined.warning)
+    #expect(combined.summary == L10n.text("需要核对"))
+    let shared = StorageMapNotices(error: nil, showingPrevious: false, requiresValidation: false,
+                                   skipped: 0, unmapped: 0, shared: 4_096)
+    #expect(!shared.warning)
+    #expect(shared.messages.first == combined.messages.last)
+    #expect(shared.summary != shared.messages.first)
+}
+
+@MainActor @Test(arguments: [CGFloat(512), 640, 743, 744, 819, 820, 950, 1_070, 1_420])
+func storageNoticesPreserveDashboardGeometry(width: CGFloat) {
+    let quiet = StorageMapNotices(error: nil, showingPrevious: false, requiresValidation: false,
+                                  skipped: 0, unmapped: 0, shared: 0)
+    let refresh = StorageMapNotices(error: nil, showingPrevious: true, requiresValidation: false,
+                                    skipped: 0, unmapped: 0, shared: 0)
+    let warning = StorageMapNotices(error: String(repeating: "failure ", count: 200), showingPrevious: true,
+                                    requiresValidation: true, skipped: 12, unmapped: 1_024, shared: 8_192)
+    func size(_ notices: StorageMapNotices, cleanup: UInt64?, running: Bool) -> CGSize {
+        let host = NSHostingView(rootView: VStack(spacing: 14) {
+            StorageMapDashboardHeader(analyzedBytes: 123_456, entryCount: 123, volumeCount: 2,
+                                      scannedAt: .distantPast, analysisActivity: nil, safeCleanupBytes: cleanup,
+                                      isPresentingLiveResults: false, isAnalysisRunning: running, isStopping: false,
+                                      canAnalyze: true, startAnalysis: {}, stopAnalysis: {}, openSafeCleanup: {})
+            StorageMapStatusBar(checked: 4, total: 6, notices: notices, availableWidth: width, panel: .constant(nil))
+        }.frame(width: width))
+        return host.fittingSize
+    }
+    let original = size(quiet, cleanup: 512, running: false)
+    #expect(original.height > 100)
+    #expect(size(refresh, cleanup: nil, running: true) == original)
+    #expect(size(warning, cleanup: nil, running: false) == original)
+    #expect(size(quiet, cleanup: 0, running: false) == original)
+}
+
+@MainActor @Test func noticeIconFootprintIsIndependentOfMessageAndRetryAvailability() {
+    let empty = NSHostingView(rootView: StatusNotice(messages: []))
+    let full = NSHostingView(rootView: StatusNotice(messages: [String(repeating: "error ", count: 200)],
+                                                   action: .init(title: L10n.text("重试"), perform: {})))
+    #expect(empty.fittingSize == CGSize(width: 24, height: 24))
+    #expect(full.fittingSize == empty.fittingSize)
+}
+
+
+@Test func instrumentGlyphsAreDistinctAndStayInsideTheDrawingGrid() {
+    let bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
+    var shapes = [Path]()
+    for glyph in InstrumentGlyph.allCases {
+        let path = glyph.outline
+        let ink = path.strokedPath(StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+        #expect(!path.isEmpty)
+        #expect(bounds.contains(ink.boundingRect), "\(glyph) stroke clips the drawing grid")
+        #expect(!shapes.contains(path), "Duplicated icon for \(glyph)")
+        shapes.append(path)
+    }
+    #expect(Set(AppSection.allCases.map(\.navigationIcon)).count == AppSection.allCases.count)
+    #expect(Set(StorageInspectorTab.allCases.map(\.glyph)).count == StorageInspectorTab.allCases.count)
+    #expect(InstrumentInk.rank(5) == InstrumentInk.mutedMeter)
+}
+
+@MainActor @Test func instrumentColorsPreserveLegibilityInBothAppearances() {
+    func luminance(_ color: Color, dark: Bool) -> Double {
+        var values = EnvironmentValues()
+        values.colorScheme = dark ? .dark : .light
+        let rgb = color.resolve(in: values)
+        return 0.2126 * Double(rgb.linearRed) + 0.7152 * Double(rgb.linearGreen) + 0.0722 * Double(rgb.linearBlue)
+    }
+    for dark in [false, true] {
+        func contrast(_ ink: Color, _ background: Color) -> Double {
+            let foreground = luminance(ink, dark: dark)
+            let paper = luminance(background, dark: dark)
+            return (max(foreground, paper) + 0.05) / (min(foreground, paper) + 0.05)
+        }
+        for ink in [InstrumentInk.secondary, InstrumentInk.strong, InstrumentInk.accent,
+                    InstrumentInk.caution, InstrumentInk.positive] {
+            #expect(contrast(ink, InstrumentInk.surface) >= 4.5)
+            #expect(contrast(ink, InstrumentInk.canvas) >= 4.5)
+        }
+        #expect(contrast(InstrumentInk.onPrimary, InstrumentInk.primaryButton) >= 4.5)
+        #expect(contrast(InstrumentInk.accent, InstrumentInk.selection) >= 4.5)
+        #expect(contrast(InstrumentInk.meter, InstrumentInk.track) >= 3)
+        let ramp = InstrumentInk.ranks.map { luminance($0, dark: dark) }
+        #expect(zip(ramp, ramp.dropFirst()).allSatisfy { dark ? $0 > $1 : $0 < $1 })
+    }
+}

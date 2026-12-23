@@ -93,7 +93,7 @@ struct ProcessesPageHeader: View {
 
     private var processSearchField: some View {
         HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass")
+            InstrumentGlyph.search.icon(15)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
 

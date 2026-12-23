@@ -86,8 +86,7 @@ struct DockerStorageInspector: Sendable {
             let referencesAreVerified = verifiedReferences != nil
             let containerCount = records.compactMap { Int($0.containers) }.max()
             let unique = records.compactMap { parseSize($0.uniqueSize) }.max()
-                ?? records.compactMap { parseSize($0.size) }.max()
-                ?? 0
+
             let shared = records.compactMap { parseSize($0.sharedSize) }.max() ?? 0
             let virtual = records.compactMap { image in
                 image.virtualSize.flatMap(parseSize) ?? parseSize(image.size)
@@ -96,7 +95,7 @@ struct DockerStorageInspector: Sendable {
             let canRemove = referencesAreVerified && containerCount == 0
             let title = references.first ?? String(id.prefix(19))
             var detailLocalization = [
-                StorageLocalizedText("独占 %@", arguments: [formatBytes(unique)]),
+                unique.map { StorageLocalizedText("独占 %@", arguments: [formatBytes($0)]) } ?? StorageLocalizedText("独占大小未知"),
                 StorageLocalizedText("共享 %@", arguments: [formatBytes(shared)]),
                 StorageLocalizedText("总大小 %@", arguments: [formatBytes(virtual)])
             ]
@@ -120,7 +119,7 @@ struct DockerStorageInspector: Sendable {
                 title: title,
                 detailLocalization: detailLocalization,
                 symbol: "shippingbox.fill",
-                allocatedBytes: unique,
+                allocatedBytes: unique ?? 0,
                 logicalBytes: virtual,
                 entryCount: 1,
                 risk: isDangling ? .rebuildableCache : .environmentOrRuntime,

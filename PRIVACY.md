@@ -37,6 +37,21 @@ not silently extend retention or upload data. You can pause saving or choose
 sampling interval, retention, and storage budget, remain in the app's local
 preferences domain.
 
+## Space Map
+
+Space Map checks known storage locations and folders you choose. It uses file
+metadata, local tool settings and, for supported agents, local session indexes.
+The folder explorer runs on demand. It skips nested symbolic link targets and
+other mounted filesystems. It does not add its results to source totals.
+
+Selected folders are stored locally with their volume and directory identities.
+Removing a folder from the selection leaves the files intact. Cached scan
+results can include paths, file identities and sizes. The local comparison
+history contains source totals, root paths, volume identifiers and timestamps.
+Each source retains up to 2,400 samples. Recording a complete scan of that
+source discards samples older than 32 days. These comparisons are independent
+of the optional live monitoring history. The app does not upload this data.
+
 ## Permissions and the Trace Component
 
 Basic monitoring does not request administrator approval. When you explicitly

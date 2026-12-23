@@ -110,26 +110,10 @@ struct SettingsPage: View {
                         }
                     }
 
-                    Toggle(
-                        L10n.text("登录后打开主窗口"),
-                        isOn: $openMainWindowAtLogin
-                    )
-                    .disabled(!loginItem.canConfigureOpenMainWindowAtLogin)
-
-                    if loginItem.effectiveStatus == .requiresApproval {
-                        SettingsInlineStatus(
-                            text: L10n.text("登录项正在等待你在系统设置中批准。"),
-                            systemImage: "person.badge.clock",
-                            color: .orange,
-                            actionTitle: L10n.text("打开登录项设置"),
-                            action: loginItem.openSystemSettings
-                        )
-                    } else if case .failed(let message) = loginItem.effectiveStatus {
-                        SettingsInlineStatus(
-                            text: L10n.format("无法更改登录项：%@", message),
-                            systemImage: "exclamationmark.triangle",
-                            color: .orange
-                        )
+                    HStack {
+                        Toggle(L10n.text("登录后打开主窗口"), isOn: $openMainWindowAtLogin)
+                            .disabled(!loginItem.canConfigureOpenMainWindowAtLogin)
+                        loginNotice
                     }
                 }
 
@@ -206,6 +190,7 @@ struct SettingsPage: View {
                                 .fill(nodeRuntimeStatusColor)
                                 .frame(width: 8, height: 8)
                                 .accessibilityHidden(true)
+                            StatusNotice(messages: nodeIssues)
                             Text(nodeRuntimeStatusText)
                                 .foregroundStyle(.secondary)
                         }
@@ -253,14 +238,6 @@ struct SettingsPage: View {
                     case .checking, .available:
                         EmptyView()
                     }
-
-                    if case .failed(let message) = nodeRuntime.phase {
-                        SettingsInlineStatus(
-                            text: message,
-                            systemImage: "exclamationmark.triangle",
-                            color: .orange
-                        )
-                    }
                 }
             }
             .formStyle(.grouped)
@@ -275,7 +252,7 @@ struct SettingsPage: View {
                         isOn: $usesAgentStorageMockTitles
                     )
 
-                    Text(L10n.text("将 Codex、Claude 和 OpenCode 的聊天标题替换为预设英文标题。只影响显示，不会修改本地数据或清理目标。"))
+                    Text(L10n.text("仅替换界面上的聊天标题，不更改本地数据。"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -363,7 +340,7 @@ struct SettingsPage: View {
                                             .lineLimit(1)
                                             .truncationMode(.middle)
                                     } icon: {
-                                        Image(systemName: "folder.badge.plus")
+                                        InstrumentGlyph.addFolder.icon(16)
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer(minLength: 8)
@@ -379,7 +356,7 @@ struct SettingsPage: View {
                             }
                         } label: {
                             HStack {
-                                Label(L10n.text("数据源"), systemImage: "folder")
+                                InstrumentGlyph.folder.label(L10n.text("数据源"))
                                 Spacer()
                                 Text(L10n.format("已发现 %d 个数据位置", sourceCount + agentStorage.customRoots.count))
                                     .font(.caption)
@@ -389,8 +366,9 @@ struct SettingsPage: View {
                     }
 
                     HStack {
+                        StatusNotice(messages: [agentStorage.customRootError].compactMap { $0 })
                         Button(action: addAgentStorageLocation) {
-                            Label(L10n.text("添加数据位置"), systemImage: "folder.badge.plus")
+                            InstrumentGlyph.addFolder.label(L10n.text("添加数据位置"))
                         }
                         .buttonStyle(AppActionButtonStyle(kind: .secondary))
                         Spacer()
@@ -407,14 +385,6 @@ struct SettingsPage: View {
                         .buttonStyle(AppActionButtonStyle(
                             kind: agentStorage.isScanning ? .destructive : .primary
                         ))
-                    }
-
-                    if let error = agentStorage.customRootError {
-                        SettingsInlineStatus(
-                            text: error,
-                            systemImage: "exclamationmark.triangle",
-                            color: .orange
-                        )
                     }
                 }
 
@@ -501,21 +471,18 @@ struct SettingsPage: View {
                             .tint(storageTint)
                     }
 
-                    LabeledContent(L10n.text("状态"), value: storageStateText)
-                    LabeledContent(L10n.text("最近保存"), value: lastSavedText)
-
-                    if let error = history.initializationError {
-                        SettingsInlineStatus(
-                            text: error,
-                            systemImage: "exclamationmark.triangle",
-                            color: .orange
-                        )
+                    LabeledContent(L10n.text("状态")) {
+                        HStack {
+                            StatusNotice(messages: [history.initializationError].compactMap { $0 })
+                            Text(storageStateText)
+                        }
                     }
+                    LabeledContent(L10n.text("最近保存"), value: lastSavedText)
 
                     Button(role: .destructive) {
                         confirmation = .clearSavedHistory
                     } label: {
-                        Label(L10n.text("清除已保存历史"), systemImage: "trash")
+                        InstrumentGlyph.trash.label(L10n.text("清除已保存历史"))
                     }
                     .buttonStyle(AppActionButtonStyle(kind: .destructive))
                     .disabled(history.isClearing || history.storageInfo.totalBytes == 0)
@@ -527,7 +494,7 @@ struct SettingsPage: View {
                                 : databaseURL.deletingLastPathComponent()
                             NSWorkspace.shared.activateFileViewerSelecting([target])
                         } label: {
-                            Label(L10n.text("在 Finder 中显示数据文件"), systemImage: "folder")
+                            InstrumentGlyph.folder.label(L10n.text("在 Finder 中显示数据文件"))
                         }
                         .buttonStyle(AppActionButtonStyle(kind: .secondary))
                     }
@@ -542,7 +509,7 @@ struct SettingsPage: View {
                         store.clearHistory()
                         historyWasCleared = true
                     } label: {
-                        Label(L10n.text("清除实时会话数据"), systemImage: "trash")
+                        InstrumentGlyph.trash.label(L10n.text("清除实时会话数据"))
                     }
                     .buttonStyle(AppActionButtonStyle(kind: .destructive))
 
@@ -555,12 +522,13 @@ struct SettingsPage: View {
 
                 Section(L10n.text("深度追踪组件")) {
                     LabeledContent(L10n.text("状态")) {
-                        if isTraceHelperStateLoading {
-                            ProgressView()
-                                .controlSize(.small)
-                                .accessibilityLabel(L10n.text("检测中…"))
-                        } else {
-                            Text(traceHelperStatusText)
+                        HStack {
+                            StatusNotice(messages: traceIssues)
+                            if isTraceHelperStateLoading {
+                                ProgressView().controlSize(.small).accessibilityLabel(L10n.text("检测中…"))
+                            } else {
+                                Text(traceHelperStatusText)
+                            }
                         }
                     }
 
@@ -573,14 +541,6 @@ struct SettingsPage: View {
                             Label(L10n.text("停用并移除追踪组件"), systemImage: "xmark.shield")
                         }
                         .buttonStyle(AppActionButtonStyle(kind: .destructive))
-                    }
-
-                    if case .operationFailed(let message) = traceHelperState {
-                        SettingsInlineStatus(
-                            text: L10n.format("无法移除追踪组件：%@", message),
-                            systemImage: "exclamationmark.triangle",
-                            color: .orange
-                        )
                     }
                 }
             }
@@ -663,6 +623,30 @@ struct SettingsPage: View {
         }
     }
 
+    private var loginNotice: StatusNotice {
+        switch loginItem.effectiveStatus {
+        case .requiresApproval:
+            StatusNotice(messages: [L10n.text("登录项正在等待你在系统设置中批准。")], symbol: "person.badge.clock",
+                         action: .init(title: L10n.text("打开登录项设置"), perform: loginItem.openSystemSettings))
+        case .failed(let message):
+            StatusNotice(messages: [L10n.format("无法更改登录项：%@", message)])
+        default:
+            StatusNotice(messages: [])
+        }
+    }
+
+    private var nodeIssues: [String] {
+        if case .failed(let message) = nodeRuntime.phase { return [message] }
+        return []
+    }
+
+    private var traceIssues: [String] {
+        if case .operationFailed(let message) = traceHelperState {
+            return [L10n.format("无法移除追踪组件：%@", message)]
+        }
+        return []
+    }
+
     @ViewBuilder
     private func settingsPanePicker(style: SettingsPickerStyle) -> some View {
         let picker = Picker(L10n.text("设置类别"), selection: settingsPaneBinding) {
@@ -700,7 +684,12 @@ struct SettingsPage: View {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        agentStorage.addCustomRoot(url)
+        Task {
+            let recognized = await Task.detached(priority: .userInitiated) {
+                AgentDataLocationDiscovery.recognizedProvider(at: url) != nil
+            }.value
+            agentStorage.addCustomRoot(url, recognized: recognized)
+        }
     }
 
     private func agentStoragePath(_ path: String) -> String {
@@ -708,11 +697,7 @@ struct SettingsPage: View {
     }
 
     private func agentStorageSourceSymbol(_ source: AgentStorageSource) -> String {
-        switch source.provider {
-        case .codex: "terminal"
-        case .claude: "sparkles"
-        case .openCode: "curlybraces"
-        }
+        source.provider.chatSymbol
     }
 
     private var traceHelperCanBeRemoved: Bool {
@@ -935,44 +920,6 @@ private enum HistorySettingsConfirmation: Identifiable {
         case .retention(let value): "retention-\(value.rawValue)"
         case .budget(let value): "budget-\(value.rawValue)"
         case .clearSavedHistory: "clear"
-        }
-    }
-}
-
-private struct SettingsInlineStatus: View {
-    let text: String
-    let systemImage: String
-    let color: Color
-    let actionTitle: String?
-    let action: (() -> Void)?
-
-    init(
-        text: String,
-        systemImage: String,
-        color: Color,
-        actionTitle: String? = nil,
-        action: (() -> Void)? = nil
-    ) {
-        self.text = text
-        self.systemImage = systemImage
-        self.color = color
-        self.actionTitle = actionTitle
-        self.action = action
-    }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: systemImage)
-                .foregroundStyle(color)
-            Text(text)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(AppActionButtonStyle(kind: .secondary, size: .compact))
-            }
         }
     }
 }

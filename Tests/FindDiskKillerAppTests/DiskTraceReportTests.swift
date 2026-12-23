@@ -220,7 +220,8 @@ import FindDiskKillerTraceProtocol
         host.cacheDisplay(in:host.bounds,to:bitmap)
         let data = try #require(bitmap.representation(using:.png,properties:[:]))
         let name = "fdk-trace-\(model.page.id)-\(scheme == .light ? "light" : "dark")\(suffix).png"
-        try data.write(to:URL(fileURLWithPath:"/tmp").appendingPathComponent(name))
+        let output = ProcessInfo.processInfo.environment["FDK_TRACE_RENDER_OUTPUT"] ?? "/tmp"
+        try data.write(to: URL(fileURLWithPath: output).appendingPathComponent(name))
         #expect(host.fittingSize.width <= width + 1,"\(model.page.id)\(suffix), \(scheme), \(width)×\(height)")
         #expect(host.fittingSize.height <= height + 1,"\(model.page.id)\(suffix), \(scheme), \(width)×\(height)")
     }

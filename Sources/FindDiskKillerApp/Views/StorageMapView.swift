@@ -96,12 +96,17 @@ struct StorageMapView: View {
     @State private var displayedSourceOrder: [StorageSourceID] = []
     @State private var interactingWithDashboard = false
     @State private var pendingReorder = false
-    @State private var overviewCleanupIndex = StorageSafeCleanupIndex.empty
+    @State private var cleanupBatch: UUID?
+    @State private var projectedCleanup = StorageSafeCleanupIndex.empty
+    private var overviewCleanupIndex: StorageSafeCleanupIndex {
+        guard !model.needsValidation, cleanupBatch == model.snapshot?.id else { return .empty }
+        return projectedCleanup
+    }
     @State private var scopeUpdateTask: Task<Void, Never>?
     @Environment(\.instrumentReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
+        ZStack {
             switch route {
             case .overview:
                 overview
@@ -113,6 +118,7 @@ struct StorageMapView: View {
                 agentAnalysis(provider: provider)
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.17), value: route)
         .task {
             await model.prepare()
             guard !Task.isCancelled else { return }
@@ -121,9 +127,18 @@ struct StorageMapView: View {
                 startFullAnalysis()
             }
         }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            model.invalidateMounts()
+            if route == .safeCleanup { route = .overview }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            model.invalidateMounts()
+            if route == .safeCleanup { route = .overview }
+        }
         .task(id: model.snapshot?.id) {
             guard let snapshot = model.snapshot else {
-                overviewCleanupIndex = .empty
+                projectedCleanup = .empty
+                cleanupBatch = nil
                 return
             }
             await Task.yield()
@@ -131,7 +146,8 @@ struct StorageMapView: View {
                 StorageSafeCleanupIndex(snapshot: snapshot)
             }.value
             guard !Task.isCancelled else { return }
-            overviewCleanupIndex = index
+            projectedCleanup = index
+            cleanupBatch = snapshot.id
         }
         .onChange(of: scope) { _, newScope in
             scopeUpdateTask?.cancel()
@@ -154,7 +170,7 @@ struct StorageMapView: View {
                 synchronizeDisplayedOrder(animated: wasRunning)
             }
         }
-        .focusedValue(\.agentStorageRefreshAction, !isPageActive || isFullAnalysisRunning ? nil : {
+        .focusedValue(\.agentStorageRefreshAction, !isPageActive || isFullAnalysisRunning || route != .overview ? nil : {
             startFullAnalysis()
         })
         .focusedValue(\.agentStorageBackAction, !isPageActive || route == .overview ? nil : {
@@ -166,12 +182,6 @@ struct StorageMapView: View {
         GeometryReader { proxy in
             ZStack {
                 switch overviewPresentation {
-                case .discovery:
-                    detectorLoading
-                        .transition(.opacity)
-                case .noSources:
-                    noSources
-                        .transition(.opacity)
                 case .firstRun:
                     StorageMapFirstRunView(
                         candidates: model.candidates,
@@ -179,29 +189,30 @@ struct StorageMapView: View {
                         startAnalysis: startFullAnalysis
                     )
                     .transition(.opacity)
-                case .analysis:
+                case .discovery, .analysis, .noSources:
                     if proxy.size.width >= 460 {
                         StorageMapDashboardView(
                             scope: $scope,
+                            model: model,
+                            agentStorage: agentStorage,
                             items: dashboardItems,
-                            volumes: model.presentationVolumes,
-                            analyzedBytes: model.presentationTotalAllocatedBytes,
-                            entryCount: model.presentationEntryCount,
+                            volumes: model.snapshot?.volumes ?? (model.presentationVolumes.isEmpty ? model.explorer.initialVolumes : model.presentationVolumes),
+                            analyzedBytes: model.snapshot?.totalAllocatedBytes ?? model.presentationTotalAllocatedBytes,
+                            entryCount: model.snapshot?.measuredEntryCount ?? model.presentationEntryCount,
                             scannedAt: model.snapshot?.scannedAt,
                             analysisActivity: StorageMapAnalysisActivity.resolve(
                                 model: model, agentStorage: agentStorage
                             ),
-                            safeCleanupBytes: overviewCleanupIndex.totalBytes,
-                            isPresentingLiveResults: model.isPresentingLiveResults,
+                            safeCleanupBytes: !model.needsValidation && cleanupBatch != nil && cleanupBatch == model.snapshot?.id
+                                ? overviewCleanupIndex.totalBytes : nil,
+                            isPresentingLiveResults: model.snapshot == nil && model.isPresentingLiveResults,
                             errorMessage: model.errorMessage,
                             skippedEntryCount: model.snapshot?.skippedEntryCount ?? 0,
                             conflictBytes: model.snapshot?.conflictBytes ?? 0,
                             safeCleanupBytesBySource: safeCleanupBytesBySource,
                             isAnalysisRunning: isFullAnalysisRunning,
                             isStopping: model.phase == .stopping,
-                            canAnalyze: model.phase != .detecting
-                                && model.phase != .stopping
-                                && !model.candidates.isEmpty,
+                            canAnalyze: model.phase != .detecting && model.phase != .stopping,
                             openAvailability: resultAccess,
                             unavailableMessage: unavailableMessage,
                             canReanalyze: canReanalyze,
@@ -209,7 +220,7 @@ struct StorageMapView: View {
                             reanalyze: reanalyze,
                             startAnalysis: startFullAnalysis,
                             stopAnalysis: stopFullAnalysis,
-                            openSafeCleanup: { route = .safeCleanup }
+                            cleanup: overviewCleanupIndex
                         )
                         .onHover { inside in
                             interactingWithDashboard = inside
@@ -227,15 +238,13 @@ struct StorageMapView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .background(InstrumentDesign.Palette.canvas)
-            .animation(
-                reduceMotion ? nil : .easeInOut(duration: 0.24),
-                value: overviewPresentation
-            )
+
         }
     }
 
     private var overviewPresentation: StorageMapOverviewPresentation {
-        StorageMapOverviewPresentation.resolve(
+        if model.snapshot != nil || model.phase == .scanning { return .analysis }
+        return StorageMapOverviewPresentation.resolve(
             isDetecting: model.phase == .detecting,
             isPendingAutomaticAnalysis: shouldStartInitialAnalysis,
             hasCandidates: !model.candidates.isEmpty,
@@ -402,21 +411,6 @@ struct StorageMapView: View {
         .accessibilityIdentifier("storage-map-filter-empty-state")
     }
 
-    private var detectorLoading: some View {
-        StorageMapDiscoveryView(candidates: model.candidates)
-    }
-
-    private var noSources: some View {
-        ContentUnavailableView {
-            Label(L10n.text("未发现支持的来源"), systemImage: "externaldrive.badge.questionmark")
-        } description: {
-            Text(L10n.text("安装受支持的工具后重新探测。"))
-        } actions: {
-            Button(L10n.text("重新探测")) { model.retryDetection() }
-                .buttonStyle(AppActionButtonStyle(kind: .primary))
-        }
-    }
-
     private var minimumWidthNotice: some View {
         ContentUnavailableView(
             L10n.text("增大窗口以查看空间地图"),
@@ -447,6 +441,7 @@ struct StorageMapView: View {
                 isScanning: isScanning(sourceID),
                 refreshError: model.refreshErrorsBySource[sourceID],
                 isFullAnalysisRunning: isFullAnalysisRunning,
+                requiresValidation: model.needsValidation || model.explorer.workspace.executing,
                 hasFullDiskRepositoryAccess: model.hasFullDiskRepositoryAccess,
                 startAnalysis: { model.startAnalysis(sourceID: sourceID) },
                 stopAnalysis: { model.stopAnalysis(sourceID: sourceID) },
@@ -468,7 +463,8 @@ struct StorageMapView: View {
         AgentStorageView(
             model: agentStorage,
             initialProvider: provider,
-            allowsAnalysisActions: false,
+            measuredResult: model.snapshot?.result(for: provider.storageSourceID),
+            allowsAnalysisActions: true,
             nodeRuntime: nodeRuntime,
             providerExitAction: { route = .overview },
             cleanupDidAffectProviders: { providers in
@@ -495,6 +491,7 @@ struct StorageMapView: View {
     }
 
     private func resultAccess(for sourceID: StorageSourceID) -> StorageSourceResultAccess {
+        if sourceID.agentStorageProvider != nil { return .available }
         if sourceID == .workspace,
            model.candidates.contains(where: { $0.id == .workspace }) {
             return .available
@@ -542,7 +539,8 @@ struct StorageMapView: View {
         result: StorageSourceResult?
     ) -> StorageSourceActivityPresentation {
         let isRunning = model.phase == .scanning || model.phase == .stopping
-        if let provider = candidate.id.agentStorageProvider {
+        if let provider = candidate.id.agentStorageProvider,
+           agentStorage.isAnalyzing(provider) || agentSummary(for: candidate.id) != nil {
             return .agent(
                 provider: provider,
                 candidate: candidate,
@@ -569,18 +567,12 @@ struct StorageMapView: View {
         guard canReanalyze(sourceID) else { return }
         stabilizeDisplayedOrder()
         model.startAnalysis(sourceID: sourceID)
-        if let provider = sourceID.agentStorageProvider {
-            agentStorage.startAnalysis(provider: provider)
-        }
     }
 
     private func canReanalyze(_ sourceID: StorageSourceID) -> Bool {
         guard !isFullAnalysisRunning,
               !isReanalyzing(sourceID),
               model.snapshot?.result(for: sourceID) != nil else { return false }
-        if sourceID.agentStorageProvider != nil {
-            return agentSummary(for: sourceID) != nil
-        }
         return true
     }
 
@@ -591,7 +583,7 @@ struct StorageMapView: View {
     }
 
     private var isFullAnalysisRunning: Bool {
-        model.isFullAnalysisRunning(including: agentStorage)
+        model.phase == .scanning || model.phase == .stopping
     }
 
     private var isAnyAnalysisRunning: Bool {
@@ -602,11 +594,12 @@ struct StorageMapView: View {
 
     private func startFullAnalysis() {
         stabilizeDisplayedOrder()
-        model.startAnalysis(including: agentStorage)
+        model.startAnalysis()
     }
 
     private func stopFullAnalysis() {
-        model.stopAnalysis(including: agentStorage)
+        model.explorer.cancel()
+        model.stopAnalysis()
     }
 
     private var visibleItems: [StorageMapSourcePresentation] {
@@ -622,9 +615,12 @@ struct StorageMapView: View {
     private var dashboardItems: [StorageMapDashboardItem] {
         orderedCandidates.map { candidate in
             let id = candidate.id
+            let result = model.snapshot?.result(for: id)
+            let known = result.flatMap { $0.isComplete || $0.entryCount > 0 ? $0.allocatedBytes : nil }
+            let live = model.progressBySource[id].flatMap { $0.sourceProcessedEntryCount > 0 ? $0.sourceProcessedBytes : nil }
             return StorageMapDashboardItem(candidate: candidate,
-                activity: activityPresentation(candidate: candidate, result: model.snapshot?.result(for: id)),
-                displayBytes: model.presentationAllocatedBytes(for: id) ?? 0)
+                activity: activityPresentation(candidate: candidate, result: result),
+                displayBytes: model.snapshot == nil ? live : known)
         }
     }
 
@@ -725,299 +721,6 @@ struct StorageMapView: View {
             Text("—").foregroundStyle(.tertiary)
         }
     }
-}
-
-private struct StorageMapDiscoveryView: View {
-    let candidates: [StorageSourceCandidate]
-
-    @Environment(\.instrumentReduceMotion) private var reduceMotion
-
-    var body: some View {
-        GeometryReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 30) {
-                    header
-                    confirmedSources
-                    discoveryScope
-                }
-                .frame(maxWidth: 1120)
-                .frame(maxWidth: .infinity, minHeight: max(560, proxy.size.height - 64), alignment: .top)
-                .padding(.horizontal, 32)
-                .padding(.top, 72)
-                .padding(.bottom, 56)
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                boundaryBar
-            }
-            .background(Color(nsColor: .windowBackgroundColor))
-        }
-        .accessibilityElement(children: .contain)
-        .animation(
-            reduceMotion ? nil : .snappy(duration: 0.46, extraBounce: 0),
-            value: candidates.map(\.id)
-        )
-    }
-
-    private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 28) {
-                headerCopy
-                Spacer(minLength: 24)
-                latestConfirmation
-            }
-            VStack(alignment: .leading, spacing: 18) {
-                headerCopy
-                latestConfirmation
-            }
-        }
-    }
-
-    private var headerCopy: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(L10n.text("正在发现本机存储来源"), systemImage: "externaldrive.badge.magnifyingglass")
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
-            Text(L10n.format("%d 个应用与工具已确认", candidates.count))
-                .font(.title.weight(.semibold))
-                .contentTransition(.numericText(value: Double(candidates.count)))
-            Text(L10n.text("确认后立即加入下方列表，完成后自动开始分析。"))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    @ViewBuilder
-    private var latestConfirmation: some View {
-        if let candidate = candidates.last {
-            HStack(spacing: 12) {
-                StorageSourceBrandIcon(
-                    sourceID: candidate.id,
-                    fallbackSymbol: candidate.descriptor.symbol
-                )
-                VStack(alignment: .leading, spacing: 3) {
-                    Label(L10n.text("刚刚确认"), systemImage: "checkmark.circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.green)
-                    Text(L10n.text(candidate.descriptor.title))
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text(discoveryDetail(for: candidate))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .id(candidate.id)
-            .transition(.blurReplace.combined(with: .opacity))
-            .frame(minWidth: 230, alignment: .leading)
-        } else {
-            HStack(spacing: 12) {
-                ProgressView().controlSize(.small)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L10n.text("正在检查已知应用、工具与数据位置"))
-                        .font(.callout.weight(.medium))
-                    Text(L10n.text("发现仍在进行"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(minWidth: 230, alignment: .leading)
-        }
-    }
-
-    private var confirmedSources: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(L10n.text("已确认的应用与工具"))
-                    .font(.headline)
-                Spacer()
-                if !candidates.isEmpty {
-                    Text(L10n.format("%d 个已确认", candidates.count))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if candidates.isEmpty {
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text(L10n.text("正在检查已知应用、工具与数据位置"))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(minHeight: 64)
-            } else {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 180, maximum: 240), spacing: 10)],
-                    alignment: .leading,
-                    spacing: 10
-                ) {
-                    ForEach(candidates) { candidate in
-                        HStack(spacing: 10) {
-                            StorageSourceBrandIcon(
-                                sourceID: candidate.id,
-                                fallbackSymbol: candidate.descriptor.symbol
-                            )
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L10n.text(candidate.descriptor.title))
-                                    .font(.callout.weight(.semibold))
-                                    .lineLimit(1)
-                                Text(discoveryDetail(for: candidate))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 4)
-                            Image(systemName: "checkmark")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.green)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 58)
-                        .background(
-                            Color(nsColor: .controlBackgroundColor).opacity(0.52),
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .transition(.blurReplace.combined(with: .opacity))
-                    }
-                }
-            }
-        }
-    }
-
-    private var discoveryScope: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(L10n.text("正在并行确认"))
-                    .font(.headline)
-                Spacer()
-                Label(L10n.text("只读取位置，不读取文件内容"), systemImage: "lock.shield")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 170, maximum: 220), spacing: 10)],
-                alignment: .leading,
-                spacing: 10
-            ) {
-                ForEach(Self.areas) { area in
-                    discoveryArea(area)
-                }
-            }
-        }
-    }
-
-    private func discoveryDetail(for candidate: StorageSourceCandidate) -> String {
-        if candidate.id == .workspace, candidate.roots.isEmpty {
-            return L10n.text("在详情中分析")
-        }
-        return L10n.format("%d 个已知位置", candidate.roots.count)
-    }
-
-    private func discoveryArea(_ area: StorageMapDiscoveryArea) -> some View {
-        let count = candidates.filter { area.includes($0.descriptor.family) }.count
-        return HStack(spacing: 12) {
-            Image(systemName: area.symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(area.color)
-                .frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(L10n.text(area.title))
-                    .font(.callout.weight(.semibold))
-                Text(count > 0 ? L10n.format("%d 个已确认", count) : L10n.text("正在检查"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 6)
-            if count > 0 {
-                Text("\(count)")
-                    .font(.system(.callout, design: .rounded, weight: .semibold))
-                    .monospacedDigit()
-                    .contentTransition(.numericText(value: Double(count)))
-            } else {
-                ProgressView().controlSize(.mini)
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(count > 0 ? area.color.opacity(0.7) : Color.primary.opacity(0.1))
-                .frame(height: 2)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var boundaryBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 22) {
-                boundary(L10n.text("本机完成"), symbol: "macbook")
-                boundary(L10n.text("只读元数据"), symbol: "doc.text.magnifyingglass")
-                boundary(L10n.text("不执行清理"), symbol: "hand.raised.fill")
-                Spacer(minLength: 12)
-                Text(L10n.format("%d 个应用与工具已确认", candidates.count))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
-            }
-            HStack(spacing: 12) {
-                Label(L10n.text("本机只读分析，不执行清理"), systemImage: "checkmark.shield")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                ProgressView().controlSize(.mini)
-            }
-        }
-        .padding(.horizontal, 28)
-        .frame(minHeight: 64)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
-    }
-
-    private func boundary(_ title: String, symbol: String) -> some View {
-        Label(title, systemImage: symbol)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-    }
-
-    private static let areas: [StorageMapDiscoveryArea] = [
-        .init(
-            id: "applications",
-            title: "应用数据",
-            symbol: "app.badge.checkmark",
-            color: .blue,
-            includes: { $0 == .applications }
-        ),
-        .init(
-            id: "developer-tools",
-            title: "开发工具",
-            symbol: "hammer.fill",
-            color: .green,
-            includes: { $0 == .developerTools }
-        ),
-        .init(
-            id: "containers",
-            title: "容器环境",
-            symbol: "shippingbox.fill",
-            color: .orange,
-            includes: { $0 == .containers }
-        ),
-        .init(
-            id: "ai-tools",
-            title: "AI 工具",
-            symbol: "sparkles",
-            color: .purple,
-            includes: { $0 == .aiTools }
-        ),
-    ]
-}
-
-private struct StorageMapDiscoveryArea: Identifiable {
-    let id: String
-    let title: String
-    let symbol: String
-    let color: Color
-    let includes: (StorageSourceFamily) -> Bool
 }
 
 private struct StorageSourceWorkbenchRow: View {
@@ -1238,7 +941,7 @@ private struct StorageSourceWorkbenchRow: View {
         ) {
         case .available:
             Button(action: reanalyze) {
-                Image(systemName: "arrow.clockwise")
+                InstrumentGlyph.refresh.icon(17)
             }
             .buttonStyle(AppIconButtonStyle(size: 30))
             .help(L10n.text("重新分析"))
@@ -1321,115 +1024,142 @@ private struct StorageSourceWorkbenchRow: View {
 struct StorageSourceBrandIcon: View {
     let sourceID: StorageSourceID
     let fallbackSymbol: String
+    var size: CGFloat = 40
 
     var body: some View {
+        let artwork = StorageArtwork.entry(for: sourceID)
         Group {
-            if let image = Self.images[sourceID] {
-                if sourceID == .codex {
-                    Image(nsImage: image)
-                        .renderingMode(.template)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .foregroundStyle(.primary)
-                        .padding(5)
+            if let image = artwork.image {
+                if sourceID == .codex || sourceID == .go || sourceID == .rust || sourceID == .gradle {
+                    // The bundled Go wordmark is packed into a square bitmap.
+                    Image(decorative: image, scale: 1).renderingMode(.template).resizable().interpolation(.high)
+                        .frame(width: size * 0.8, height: size * (sourceID == .go ? 0.32 : 0.8))
+                        .foregroundStyle(InstrumentInk.strong)
                 } else {
-                    Image(nsImage: image)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .padding(3)
+                    Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFit()
+                        .padding(usesBacking ? size * 0.12 : 0)
+                        .background(usesBacking ? Color.white : .clear,
+                                    in: RoundedRectangle(cornerRadius: size * 0.23, style: .continuous))
                 }
+            } else if let glyph {
+                glyph.icon(size * 0.7).foregroundStyle(InstrumentInk.secondary)
             } else {
-                Image(systemName: fallbackSymbol)
-                    .font(.system(size: 17, weight: .semibold))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(fallbackColor)
-                    .padding(8)
+                Image(systemName: fallbackSymbol).font(.system(size: size * 0.56)).foregroundStyle(InstrumentInk.secondary)
             }
-        }
-        .frame(width: 40, height: 40)
-        .background(iconBackgroundColor, in: RoundedRectangle(cornerRadius: 7))
-        .accessibilityHidden(true)
+        }.frame(width: size, height: size).accessibilityHidden(true)
+            .task(id: sourceID) { await artwork.load(sourceID) }
     }
 
-    private var fallbackColor: Color {
+    private var usesBacking: Bool {
         switch sourceID {
-        case .gradle: Color(red: 0.10, green: 0.53, blue: 0.46)
-        case .androidSDK: Color(red: 0.24, green: 0.72, blue: 0.36)
-        case .cursor: Color(red: 0.48, green: 0.40, blue: 0.95)
-        case .flutter: Color(red: 0.16, green: 0.62, blue: 0.88)
-        case .cocoaPods: Color(red: 0.86, green: 0.20, blue: 0.25)
-        case .homebrew: Color(red: 0.91, green: 0.60, blue: 0.12)
-        case .rust: Color(red: 0.72, green: 0.29, blue: 0.14)
-        case .toolCaches: Color(red: 0.32, green: 0.48, blue: 0.64)
-        default: .secondary
+        case .npm, .pnpm, .pip, .bun, .homebrew: true
+        default: false
         }
     }
 
-    private var iconBackgroundColor: Color {
-        guard Self.images[sourceID] != nil else {
-            return fallbackColor.opacity(0.12)
-        }
+    private var glyph: InstrumentGlyph? {
         switch sourceID {
-        case .gradle: return Color.white.opacity(0.92)
-        case .rust: return fallbackColor
-        default: return Color.primary.opacity(0.045)
+        case .mobileBackup: .backup
+        case .workspace: .branch
+        case .folders: .folder
+        case .colima, .docker, .podman: .target
+        case .yarn, .maven, .swiftPM: .dependencies
+        case .pythonEnvs, .jetBrains, .vscode, .cursor, .openCode: .terminal
+        case .toolCaches: .archive
+        case .ollama, .lmStudio, .huggingFace, .gemini: .model
+        case .orbStack: .orbit
+        default: nil
         }
     }
+}
 
-    private static let images: [StorageSourceID: NSImage] = {
-        var values: [StorageSourceID: NSImage] = [:]
-        values[.chrome] = applicationIcon(
+/// Each installed app lookup and PNG decode runs once, off the UI thread. Only
+/// views showing that particular source observe the resulting change.
+@MainActor @Observable
+private final class StorageArtwork {
+    private static var entries = [StorageSourceID: StorageArtwork]()
+    private(set) var image: CGImage?
+    private var requested = false
+
+    static func entry(for source: StorageSourceID) -> StorageArtwork {
+        if let entry = entries[source] { return entry }
+        let entry = StorageArtwork()
+        entries[source] = entry
+        return entry
+    }
+
+    func load(_ source: StorageSourceID) async {
+        guard !requested else { return }
+        requested = true
+        image = await StorageArtworkLoader.shared.image(for: source)
+    }
+}
+
+private actor StorageArtworkLoader {
+    static let shared = StorageArtworkLoader()
+    func image(for source: StorageSourceID) -> CGImage? {
+        guard let icon = Self.load(source) else { return nil }
+        var rect = CGRect(x: 0, y: 0, width: 96, height: 96)
+        return icon.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+    }
+
+    private static func load(_ source: StorageSourceID) -> NSImage? {
+        switch source {
+        case .chrome: applicationIcon(
             bundleIdentifiers: ["com.google.Chrome"],
             paths: ["/Applications/Google Chrome.app"]
         ) ?? resourceImage("chrome")
-        values[.xcode] = applicationIcon(
+        case .xcode: applicationIcon(
             bundleIdentifiers: ["com.apple.dt.Xcode"],
             paths: ["/Applications/Xcode.app"]
         ) ?? resourceImage("xcode")
-        values[.vscode] = applicationIcon(
+        case .vscode: applicationIcon(
             bundleIdentifiers: ["com.microsoft.VSCode"],
             paths: ["/Applications/Visual Studio Code.app"]
         )
-        values[.cursor] = applicationIcon(
+        case .cursor: applicationIcon(
             bundleIdentifiers: ["com.todesktop.230313mzl4w4u92"],
             paths: ["/Applications/Cursor.app"]
         )
-        values[.androidSDK] = applicationIcon(
+        case .androidSDK: applicationIcon(
             bundleIdentifiers: ["com.google.android.studio"],
             paths: ["/Applications/Android Studio.app"]
         )
-        values[.gradle] = resourceImage("gradle")
-        values[.flutter] = resourceImage("flutter")
-        values[.cocoaPods] = resourceImage("cocoapods")
-        values[.homebrew] = resourceImage("homebrew")
-        values[.rust] = resourceImage("rust")
-        values[.simulators] = applicationIcon(
+        case .gradle: resourceImage("gradle")
+        case .flutter: resourceImage("flutter")
+        case .cocoaPods: resourceImage("cocoapods")
+        case .homebrew: resourceImage("homebrew")
+        case .rust: resourceImage("rust")
+        case .simulators: applicationIcon(
             bundleIdentifiers: ["com.apple.iphonesimulator"],
             paths: ["/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app"]
         )
-        values[.docker] = applicationIcon(
+        case .docker: applicationIcon(
             bundleIdentifiers: ["com.docker.docker"],
             paths: ["/Applications/Docker.app"]
         ) ?? resourceImage("docker")
-        values[.go] = resourceImage("go")
-        values[.npm] = resourceImage("npm")
-        values[.pnpm] = resourceImage("pnpm")
-        values[.bun] = resourceImage("bun")
-        values[.pip] = resourceImage("python")
-        values[.podman] = applicationIcon(
+        case .go: resourceImage("go")
+        case .npm: resourceImage("npm")
+        case .pnpm: resourceImage("pnpm")
+        case .bun: resourceImage("bun")
+        case .pip: resourceImage("python")
+        case .podman: applicationIcon(
             bundleIdentifiers: ["com.redhat.PodmanDesktop"],
             paths: ["/Applications/Podman Desktop.app"]
         ) ?? resourceImage("podman")
-        values[.codex] = resourceImage("codex-openai")
-        values[.claude] = resourceImage("claude-code")
-        values[.openCode] = applicationIcon(
+        case .codex: resourceImage("codex-openai")
+        case .claude: resourceImage("claude-code")
+        case .openCode: applicationIcon(
             bundleIdentifiers: ["ai.opencode.desktop"],
             paths: ["/Applications/OpenCode.app"]
         )
-        return values
-    }()
+        case .safari: applicationIcon(bundleIdentifiers: ["com.apple.Safari"], paths: [])
+        case .edge: applicationIcon(bundleIdentifiers: ["com.microsoft.edgemac"], paths: [])
+        case .firefox: applicationIcon(bundleIdentifiers: ["org.mozilla.firefox"], paths: [])
+        case .brave: applicationIcon(bundleIdentifiers: ["com.brave.Browser"], paths: [])
+        default: nil
+        }
+    }
 
     private static func applicationIcon(
         bundleIdentifiers: [String],
@@ -1475,6 +1205,7 @@ private struct StorageSafeCleanupView: View {
     @State private var didInitializeSelection = false
     @State private var isExecuting = false
     @State private var currentRequestID: String?
+    @State private var availableChanges: [String: Int64] = [:]
     @State private var outcomesByID: [String: StorageCleanupOutcome] = [:]
     @State private var executionTask: Task<Void, Never>?
     @State private var scopeUpdateTask: Task<Void, Never>?
@@ -1497,7 +1228,7 @@ private struct StorageSafeCleanupView: View {
         self.goBack = goBack
         self.reanalyze = reanalyze
         _projection = State(initialValue: initialProjection)
-        _selectedIDs = State(initialValue: initialProjection.allRequestIDs)
+        _selectedIDs = State(initialValue: [])
         _didInitializeSelection = State(initialValue: !initialProjection.allRequestIDs.isEmpty)
         if let firstSourceID = initialProjection.groups.first?.id {
             _expandedSourceIDs = State(initialValue: [firstSourceID])
@@ -1577,10 +1308,21 @@ private struct StorageSafeCleanupView: View {
         .padding(.vertical, 20)
     }
 
+    private var volumeChanges: [String] {
+        let changes = availableChanges.keys.sorted().compactMap { id -> String? in
+            guard let volume = snapshot?.volumes.first(where: { $0.id == id }), let delta = availableChanges[id] else { return nil }
+            let sign = delta > 0 ? "+" : delta < 0 ? "−" : ""
+            return volume.name + "  " + sign + AgentStorageSizeFormatter.string(delta.magnitude)
+        }
+        return changes.isEmpty ? [] : [L10n.text("卷可用空间变化，含其他磁盘活动")] + changes
+    }
+
     private var cleanupIdentity: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.text("安全清理"))
-                .font(.title2.weight(.semibold))
+            HStack(spacing: 8) {
+                Text(L10n.text("安全清理")).font(.title2.weight(.semibold))
+                StatusNotice(messages: volumeChanges, symbol: "info.circle.fill", tint: .accentColor)
+            }
             HStack(spacing: 12) {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: 28, weight: .semibold))
@@ -1608,13 +1350,13 @@ private struct StorageSafeCleanupView: View {
             Text(L10n.format("已选 %@", AgentStorageSizeFormatter.string(selectedBytes)))
                 .font(.callout.weight(.semibold).monospacedDigit())
             let hidden = selectedIDs.subtracting(succeededRequestIDs).subtracting(visibleRequestIDs).count
-            if hidden > 0 {
-                Text(L10n.format("筛选外已选 %d 项", hidden)).foregroundStyle(.orange).font(.caption)
-            }
-            Text(L10n.format("%d 个项目", selectedEntries.count))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(hidden > 0 ? L10n.format("筛选外已选 %d 项", hidden) : L10n.format("%d 个项目", selectedEntries.count))
+                .font(.caption).lineLimit(1)
+                .foregroundStyle(hidden > 0 ? Color.orange : .secondary)
+                .help(L10n.format("%d 个项目", selectedEntries.count))
         }
+        .frame(width: 164, alignment: .trailing)
+        .lineLimit(1)
         .accessibilityElement(children: .combine)
     }
 
@@ -1629,11 +1371,14 @@ private struct StorageSafeCleanupView: View {
         }
         .buttonStyle(AppActionButtonStyle(kind: .primary, size: .large))
         .disabled(selectedEntries.isEmpty || isExecuting)
+        .disabled(StorageReadScope.isReadOnly || isRefreshing)
+        .disabled(isPreparingProjection)
         .accessibilityIdentifier("storage-safe-cleanup-execute")
     }
 
     private var scopeBar: some View {
-        ZStack {
+        HStack(spacing: 10) {
+            Spacer(minLength: 0)
             Picker(L10n.text("来源分类"), selection: $scope) {
                 ForEach(availableScopes) { item in
                     Text(item.title).tag(item)
@@ -1643,37 +1388,20 @@ private struct StorageSafeCleanupView: View {
             .labelsHidden()
             .frame(maxWidth: 620)
             .disabled(isExecuting)
-            HStack {
-                Spacer(minLength: 0)
+            Spacer(minLength: 0)
+            HStack(spacing: 5) {
                 if isRefreshing {
-                    HStack(spacing: 7) {
-                        ProgressView().controlSize(.small)
-                        Text(L10n.text("正在刷新"))
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    ProgressView().controlSize(.small).accessibilityLabel(L10n.text("正在刷新"))
                 } else if let refreshErrorSummary {
-                    HStack(spacing: 7) {
-                        Label(refreshErrorSummary, systemImage: "exclamationmark.triangle.fill")
-                            .lineLimit(1)
-                            .help(refreshErrorSummary)
-                        Button {
-                            reanalyze(Set(refreshErrorsBySource.keys))
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .buttonStyle(.plain)
-                        .help(L10n.text("重试同步"))
-                        .accessibilityLabel(L10n.text("重试同步"))
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                    StatusNotice(messages: [refreshErrorSummary], summary: L10n.text("重试同步"),
+                                 action: .init(title: L10n.text("重试同步")) {
+                                     reanalyze(Set(refreshErrorsBySource.keys))
+                                 })
                 } else {
                     Text(L10n.format("%d 个项目", visibleRequestIDs.count))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
-            }
+            }.frame(width: 100, height: 26, alignment: .trailing).lineLimit(1)
         }
         .padding(.horizontal, 24)
         .frame(height: 54)
@@ -1906,11 +1634,11 @@ private struct StorageSafeCleanupView: View {
     }
 
     private var selectedBytes: UInt64 {
-        projection.selectedBytes(for: selectedIDs.subtracting(succeededRequestIDs))
+        projection.selectedBytes(for: selectedIDs.intersection(visibleRequestIDs))
     }
 
     private var selectedEntries: [(StorageSourceID, StorageCleanupRequest)] {
-        projection.selectedEntries(for: selectedIDs.subtracting(succeededRequestIDs))
+        projection.selectedEntries(for: selectedIDs.intersection(visibleRequestIDs))
     }
 
     @MainActor
@@ -1931,7 +1659,7 @@ private struct StorageSafeCleanupView: View {
         if didInitializeSelection {
             selectedIDs.formIntersection(newProjection.allRequestIDs)
         } else if !newProjection.allRequestIDs.isEmpty {
-            selectedIDs = newProjection.allRequestIDs
+            selectedIDs = []
             didInitializeSelection = true
             if let first = newProjection.groups.first {
                 expandedSourceIDs.insert(first.id)
@@ -1995,7 +1723,8 @@ private struct StorageSafeCleanupView: View {
 
     private func executeSelected() {
         let entries = selectedEntries
-        guard !entries.isEmpty, !isExecuting else { return }
+        guard !StorageReadScope.isReadOnly, !entries.isEmpty, !isExecuting, !isPreparingProjection else { return }
+        availableChanges = [:]
         isExecuting = true
         for (_, request) in entries {
             outcomesByID.removeValue(forKey: request.id)
@@ -2014,7 +1743,11 @@ private struct StorageSafeCleanupView: View {
                 guard !Task.isCancelled else { break }
                 attemptedSourceIDs.insert(sourceID)
                 currentRequestID = request.id
+                let before = await StorageCapacityReading.read(request.target)
                 let summary = await executor.execute([request])
+                if let before, let after = await StorageCapacityReading.read(request.target), before.volume == after.volume {
+                    availableChanges[before.volume, default: 0] += after.available - before.available
+                }
                 guard let outcome = summary.outcomes.first else { continue }
                 outcomesByID[request.id] = outcome
                 if outcome.succeeded {
@@ -2225,10 +1958,10 @@ private struct StorageMapSummaryBand: View {
             HStack(spacing: 10) {
                 ZStack {
                     if isAnalysisRunning {
-                        Image(systemName: "stop.fill")
+                        InstrumentGlyph.stop.icon(17)
                             .font(.system(size: 12, weight: .bold))
                     } else {
-                        Image(systemName: "arrow.clockwise")
+                        InstrumentGlyph.refresh.icon(17)
                             .font(.system(size: 18, weight: .semibold))
                     }
                 }
@@ -2497,11 +2230,8 @@ private struct StorageVolumeComposition: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image(systemName: volume.mountPath == "/" ? "internaldrive.fill" : "externaldrive.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(volume.mountPath == "/" ? Color.secondary : Color.accentColor)
-                    .frame(width: 34, height: 34)
-                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+                (volume.mountPath == "/" ? InstrumentGlyph.drive : .portable).icon(24)
+                    .foregroundStyle(InstrumentInk.secondary).frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(volume.name)
                         .font(.callout.weight(.semibold))
@@ -2683,31 +2413,7 @@ private struct StorageVolumeComposition: View {
     }
 
     private func storageSourceColor(_ id: StorageSourceID) -> Color {
-        switch id {
-        case .chrome: .cyan
-        case .go: .green
-        case .npm: .mint
-        case .pnpm: .teal
-        case .bun: .yellow
-        case .pip: .blue
-        case .gradle: .green
-        case .androidSDK: Color(red: 0.25, green: 0.70, blue: 0.38)
-        case .flutter: Color(red: 0.20, green: 0.67, blue: 0.90)
-        case .cocoaPods: Color(red: 0.86, green: 0.24, blue: 0.38)
-        case .homebrew: Color(red: 0.82, green: 0.56, blue: 0.22)
-        case .rust: Color(red: 0.74, green: 0.32, blue: 0.18)
-        case .toolCaches: Color(red: 0.40, green: 0.52, blue: 0.66)
-        case .xcode: .indigo
-        case .vscode: Color(red: 0.13, green: 0.56, blue: 0.82)
-        case .cursor: Color(red: 0.48, green: 0.46, blue: 0.90)
-        case .simulators: .purple
-        case .docker: .orange
-        case .podman: .brown
-        case .workspace: .gray
-        case .codex: .pink
-        case .claude: .red
-        default: .secondary
-        }
+        storageDashboardSourceColor(id)
     }
 }
 
@@ -2855,6 +2561,7 @@ private struct StorageSourceDetailView: View {
     let isScanning: Bool
     let refreshError: String?
     let isFullAnalysisRunning: Bool
+    let requiresValidation: Bool
     let hasFullDiskRepositoryAccess: Bool
     let startAnalysis: () -> Void
     let stopAnalysis: () -> Void
@@ -2890,10 +2597,7 @@ private struct StorageSourceDetailView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if let result = item.result {
-                    Text(AgentStorageSizeFormatter.string(result.allocatedBytes))
-                        .font(.system(.title3, design: .monospaced, weight: .semibold))
-                }
+                StatusNotice(messages: [item.result?.inventoryDiagnostic].compactMap { $0 }.map { L10n.text($0) })
                 if isScanning {
                     HStack(spacing: 7) {
                         ProgressView().controlSize(.small)
@@ -2905,20 +2609,14 @@ private struct StorageSourceDetailView: View {
                                 .buttonStyle(AppActionButtonStyle(kind: .secondary))
                         }
                     }
-                } else if let refreshError {
-                    HStack(spacing: 7) {
-                        Label(refreshError, systemImage: "exclamationmark.triangle.fill")
-                            .lineLimit(1)
-                            .help(refreshError)
-                        Button(action: startAnalysis) {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .buttonStyle(.plain)
-                        .help(L10n.text("重试同步"))
-                        .accessibilityLabel(L10n.text("重试同步"))
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                } else {
+                    StatusNotice(messages: [refreshError].compactMap { $0 },
+                                 action: .init(title: L10n.text("重试同步"), perform: startAnalysis))
+                }
+                if let result = item.result {
+                    Text(AgentStorageSizeFormatter.string(result.allocatedBytes))
+                        .font(.system(.title3, design: .monospaced, weight: .semibold))
+                        .lineLimit(1).fixedSize()
                 }
             }
             .padding(.horizontal, 18)
@@ -2944,11 +2642,6 @@ private struct StorageSourceDetailView: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 containerEngineDetail(result)
-                                if let diagnostic = result.inventoryDiagnostic {
-                                    Label(L10n.text(diagnostic), systemImage: "exclamationmark.triangle")
-                                        .font(.caption)
-                                        .foregroundStyle(.orange)
-                                }
                             }
                         } else {
                             VStack(alignment: .leading, spacing: 7) {
@@ -3016,9 +2709,11 @@ private struct StorageSourceDetailView: View {
                 }
             }
         }
+        .onChange(of: item.resultRevision) { _, _ in cleanupReview = nil }
         .sheet(item: $cleanupReview) { context in
             StorageCleanupReviewSheet(
                 context: context,
+                requiresValidation: requiresValidation || isScanning || isFullAnalysisRunning || refreshError != nil,
                 close: { cleanupReview = nil },
                 didFinish: { summary in
                     let succeeded = Set(summary.outcomes.filter(\.succeeded).map(\.id))
@@ -3298,12 +2993,6 @@ private struct StorageSourceDetailView: View {
                     .stroke(Color(nsColor: .separatorColor), lineWidth: 0.5)
             }
             .clipShape(RoundedRectangle(cornerRadius: 7))
-
-            if let diagnostic = result.inventoryDiagnostic {
-                Label(L10n.text(diagnostic), systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
 
             Label(
                 result.isComplete ? L10n.text("本次读取范围完整") : L10n.text("部分位置无法读取，容量可能偏低"),
@@ -3599,11 +3288,11 @@ extension StorageSourceFamily {
 
     var color: Color {
         switch self {
-        case .applications: .cyan
-        case .developerTools: .green
-        case .containers: .orange
-        case .aiTools: .pink
-        case .workspaces: .secondary
+        case .applications: InstrumentInk.ranks[0]
+        case .developerTools: InstrumentInk.ranks[1]
+        case .containers: InstrumentInk.ranks[2]
+        case .aiTools: InstrumentInk.ranks[3]
+        case .workspaces: InstrumentInk.ranks[4]
         }
     }
 }

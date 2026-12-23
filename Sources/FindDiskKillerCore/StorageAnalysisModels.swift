@@ -9,6 +9,23 @@ public struct StorageSourceID: RawRepresentable, Codable, Hashable, Identifiable
 
     public var id: String { rawValue }
 
+    public static let swiftPM = Self(rawValue: "swiftPM")
+    public static let yarn = Self(rawValue: "yarn")
+    public static let maven = Self(rawValue: "maven")
+    public static let pythonEnvs = Self(rawValue: "pythonEnvs")
+    public static let jetBrains = Self(rawValue: "jetBrains")
+    public static let ollama = Self(rawValue: "ollama")
+    public static let lmStudio = Self(rawValue: "lmStudio")
+    public static let huggingFace = Self(rawValue: "huggingFace")
+    public static let gemini = Self(rawValue: "gemini")
+    public static let orbStack = Self(rawValue: "orbStack")
+    public static let colima = Self(rawValue: "colima")
+    public static let safari = Self(rawValue: "safari")
+    public static let edge = Self(rawValue: "edge")
+    public static let firefox = Self(rawValue: "firefox")
+    public static let brave = Self(rawValue: "brave")
+    public static let mobileBackup = Self(rawValue: "mobileBackup")
+    public static let folders = Self(rawValue: "folders")
     public static let chrome = Self(rawValue: "chrome")
     public static let go = Self(rawValue: "go")
     public static let npm = Self(rawValue: "npm")
@@ -200,9 +217,24 @@ public struct StorageSourceCandidate: Identifiable, Codable, Hashable, Sendable 
     }
 }
 
+/// Review builds keep preferences and caches isolated while enumerating only the
+/// explicitly selected account. The override never grants cleanup permission.
+public enum StorageReadScope {
+    public static let reviewHome: URL? = {
+        let env = ProcessInfo.processInfo.environment
+        guard env["FINDDISKKILLER_VALIDATION_INSTANCE"] != nil,
+              let path = env["FDK_REVIEW_STORAGE_HOME"], path.hasPrefix("/"), path != "/" else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+    }()
+    public static var home: URL { reviewHome ?? FileManager.default.homeDirectoryForCurrentUser }
+    public static var isReadOnly: Bool { reviewHome != nil }
+}
+
 public struct StorageScanConfiguration: Sendable {
     public let homeDirectory: URL
     public let workspaceRoots: [URL]
+    public let additionalFolders: [URL]
+    public let protectedFolderPaths: [String]
     public let agentDataLocations: [AgentDataLocation]?
     public let agentAdditionalRoots: [URL]
     public let environment: [String: String]
@@ -223,6 +255,8 @@ public struct StorageScanConfiguration: Sendable {
     public init(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         workspaceRoots: [URL] = [],
+        additionalFolders: [URL] = [],
+        protectedFolderPaths: [String] = [],
         agentDataLocations: [AgentDataLocation]? = nil,
         agentAdditionalRoots: [URL] = [],
         environment: [String: String]? = nil,
@@ -236,6 +270,8 @@ public struct StorageScanConfiguration: Sendable {
     ) {
         self.homeDirectory = homeDirectory
         self.workspaceRoots = workspaceRoots
+        self.additionalFolders = additionalFolders
+        self.protectedFolderPaths = protectedFolderPaths
         self.agentDataLocations = agentDataLocations
         self.agentAdditionalRoots = agentAdditionalRoots
         let requestedHome = homeDirectory.resolvingSymlinksInPath().standardizedFileURL.path
@@ -321,6 +357,8 @@ public struct StorageVolumeSnapshot: Identifiable, Codable, Equatable, Sendable 
     public let totalCapacity: UInt64
     public let availableCapacity: UInt64
     public let sourceUsages: [StorageVolumeSourceUsage]
+    public private(set) var conflictBytes: UInt64?
+    public private(set) var capacityUnknown: Bool?
 
     public init(
         id: String,
@@ -328,7 +366,9 @@ public struct StorageVolumeSnapshot: Identifiable, Codable, Equatable, Sendable 
         mountPath: String,
         totalCapacity: UInt64,
         availableCapacity: UInt64,
-        sourceUsages: [StorageVolumeSourceUsage]
+        sourceUsages: [StorageVolumeSourceUsage],
+        conflictBytes: UInt64? = nil,
+        capacityUnknown: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -336,6 +376,8 @@ public struct StorageVolumeSnapshot: Identifiable, Codable, Equatable, Sendable 
         self.totalCapacity = totalCapacity
         self.availableCapacity = min(availableCapacity, totalCapacity)
         self.sourceUsages = sourceUsages
+        self.conflictBytes = conflictBytes
+        self.capacityUnknown = capacityUnknown
     }
 
     public var usedBytes: UInt64 {
@@ -343,7 +385,7 @@ public struct StorageVolumeSnapshot: Identifiable, Codable, Equatable, Sendable 
     }
 
     public var analyzedBytes: UInt64 {
-        sourceUsages.reduce(0) { partial, usage in
+        sourceUsages.reduce(conflictBytes ?? 0) { partial, usage in
             let sum = partial.addingReportingOverflow(usage.allocatedBytes)
             return sum.overflow ? .max : sum.partialValue
         }
@@ -414,7 +456,7 @@ public enum StorageResourceKind: String, Codable, Hashable, Sendable {
 }
 
 public enum StorageResourceCleanupTarget: Codable, Hashable, Sendable {
-    case removePathContents(path: String, identity: StoragePathIdentity, sourceID: StorageSourceID, rootID: String)
+    case removePathContents(path: String, identity: StoragePathIdentity, sourceID: StorageSourceID, rootID: String, audit: StorageCacheAudit? = nil)
     case trashRepository(path: String, identity: StoragePathIdentity)
     case removeGitWorktree(path: String, mainRepositoryPath: String, identity: StoragePathIdentity)
     case simulatorDevice(identifier: String)
@@ -578,6 +620,10 @@ public struct StorageAnalysisSnapshot: Codable, Equatable, Sendable {
         self.measuredEntryCount = measuredEntryCount
         self.skippedEntryCount = skippedEntryCount
         self.volumes = volumes
+    }
+
+    public var unmappedBytes: UInt64 {
+        volumes.reduce(totalAllocatedBytes) { $0 - min($0, $1.analyzedBytes) }
     }
 
     public func result(for id: StorageSourceID) -> StorageSourceResult? {

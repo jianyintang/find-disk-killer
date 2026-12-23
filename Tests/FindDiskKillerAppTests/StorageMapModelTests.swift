@@ -1637,21 +1637,19 @@ func storageMapStoppedInitialAnalysisRemainsRestartableWithoutReturningToDiscove
     try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
     try Data([0x01]).write(to: root.appending(path: "state_5.sqlite"))
     try Data(repeating: 0x41, count: 4_096).write(to: cache.appending(path: "download.bin"))
-    var value = stat()
-    try #require(stat(cache.path, &value) == 0)
+    let snapshot = try await StorageAnalyzer(configuration: .init(
+        homeDirectory: root.deletingLastPathComponent(), agentAdditionalRoots: [root],
+        environment: ["CODEX_HOME": root.path], repositorySearchRoots: [], providerInventoryEnabled: false
+    )).scan(sourceID: .codex)
+    let cacheNode = try #require(snapshot.result(for: .codex)?.resourceTree.first { node in
+        if case .removePathContents(let path, _, _, _, _) = node.cleanupTarget { return path.hasSuffix("/cache") }
+        return false
+    })
     let request = StorageCleanupRequest(
         id: "codex.custom.cache",
         title: "Codex CLI · cache",
         displayBytes: 4_096,
-        target: .removePathContents(
-            path: cache.path,
-            identity: StoragePathIdentity(
-                device: UInt64(value.st_dev),
-                inode: UInt64(value.st_ino)
-            ),
-            sourceID: .codex,
-            rootID: "codex.custom.fixture.cache.123"
-        )
+        target: try #require(cacheNode.cleanupTarget)
     )
 
     let summary = await StorageResourceCleanupExecutor().execute([request])
@@ -3137,4 +3135,88 @@ private func accountingSnapshot(
     #expect(activity.title == L10n.text("正在核对共享占用"))
     #expect(activity.rows.isEmpty)
     #expect(!activity.isStopping)
+}
+
+@Test func storageScopeDirectoryScanSkipsSymlinksAndCountsHardlinksOnce() async throws {
+    let fm = FileManager.default
+    let parent = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    let root = parent.appending(path: "scope")
+    try fm.createDirectory(at: root.appending(path: "first"), withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: parent) }
+    let file = root.appending(path: "first/file")
+    try Data(repeating: 1, count: 8192).write(to: file)
+    try fm.linkItem(at: file, to: root.appending(path: "second"))
+    try Data(repeating: 1, count: 65536).write(to: parent.appending(path: "outside"))
+    try fm.createSymbolicLink(at: root.appending(path: "alias"), withDestinationURL: parent)
+    let folder = try #require(StorageFolder(root))
+    #expect(folder.validatedURL != nil)
+    let result = try StorageDirectoryScan.measure(root) { _ in }
+    #expect(result.skipped == 0)
+    #expect(result.rows.count == 3)
+    #expect(result.entries == 3)
+    #expect(result.rows.first?.url.lastPathComponent == "first")
+    #expect(result.allocated < 65_536)
+    #expect(result.rows.first { $0.url.lastPathComponent == "second" }?.bytes == 0)
+    try fm.moveItem(at: root, to: parent.appending(path: "old"))
+    try fm.createDirectory(at: root, withIntermediateDirectories: false)
+    #expect(folder.validatedURL == nil)
+}
+
+@Test func storageScopeTrendsRequireComparablePathsAndDates() throws {
+    var history = StorageTrends()
+    let descriptor = try #require(StorageSourceCatalog.descriptor(for: .npm))
+    func record(_ time: Double, _ value: UInt64, path: String = "cache", skipped: Int = 0) {
+        let component = StorageComponent(id: "abc", title: path, rootDisplayName: path, rootID: "abc", rootPath: path,
+            allocatedBytes: value, logicalBytes: value, entryCount: 1, newestModificationDate: nil,
+            risk: .protectedUserData, isProtected: true)
+        let result = StorageSourceResult(descriptor: descriptor, availability: .available, allocatedBytes: value,
+            logicalBytes: value, entryCount: 1, reclaimableCandidateBytes: 0, components: [component], skippedEntryCount: skipped)
+        history.record(StorageAnalysisSnapshot(scannedAt: Date(timeIntervalSince1970: time), results: [result],
+            totalAllocatedBytes: value, conflictBytes: 0, measuredEntryCount: 1, skippedEntryCount: skipped), updated: [.npm])
+    }
+    record(0, 100)
+    #expect(history.delta(.npm, period: .last) == nil)
+    record(86_400, 180)
+    record(86_401, 90)
+    #expect(history.delta(.npm, period: .last) == -90)
+    #expect(history.delta(.npm, period: .day) == -10)
+    #expect(history.delta(.npm, period: .week) == nil)
+    record(86_402, 0, skipped: 1)
+    #expect(history.history["npm"]?.last?.bytes == 90)
+    record(86_403, 100, path: "moved")
+    #expect(history.delta(.npm, period: .last) == nil)
+    let copy = try JSONDecoder().decode(StorageTrends.self, from: JSONEncoder().encode(history))
+    #expect(copy.history == history.history)
+}
+
+@Test func storageScopeAgentProjectsSeparateProvidersAndUnattributedSessions() {
+    func family(_ id: String, _ path: String?, _ provider: AgentStorageProvider = .codex) -> AgentStorageThreadFamily {
+        AgentStorageThreadFamily(id: id, provider: provider, sourceID: "fixture", nativeThreadID: id,
+            title: id, project: "same", updatedAt: .distantPast, isArchived: false,
+            mainAllocatedBytes: 10, subagentAllocatedBytes: 4, familyOtherAllocatedBytes: 2,
+            mainDatabaseAttributedBytes: 3, artifactCount: 1, path: nil,
+            subagents: [], composition: [:], projectPath: path)
+    }
+    let rows = AgentProject.rank([family("1", "A"), family("2", "A"), family("3", nil), family("4", "A", .claude)], provider: .codex)
+    #expect(rows.count == 2)
+    #expect(rows.first?.id == "A")
+    #expect(rows.first?.bytes == 38)
+    #expect(rows.last?.bytes == 19)
+}
+
+@Test func storageScopeChangedCacheCannotBeMovedToTrash() async throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    let cache = home.appending(path: ".codex/cache")
+    try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: home) }
+    try Data([1]).write(to: home.appending(path: ".codex/state_5.sqlite"))
+    let file = cache.appending(path: "a")
+    try Data(repeating: 1, count: 4096).write(to: file)
+    let result = try await StorageAnalyzer(configuration: .init(homeDirectory: home, repositorySearchRoots: [])).scan()
+    let request = try #require(StorageSafeCleanupIndex(snapshot: result).groups.first?.requests.first)
+    try Data(repeating: 1, count: 32768).write(to: file)
+    let summary = await StorageResourceCleanupExecutor().execute([request])
+    #expect(summary.failedCount == 1)
+    #expect(try Data(contentsOf: file).count == 32768)
 }

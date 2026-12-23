@@ -59,6 +59,10 @@ struct AboutUpdateSection: View {
 
                     Spacer(minLength: 20)
 
+                    StatusNotice(messages: [updates.blockReason].compactMap { $0 },
+                                 symbol: "info.circle.fill", tint: .secondary,
+                                 action: updates.blockAction == .openInstallationLocation
+                                    ? .init(title: L10n.text("在 Finder 中打开")) { updates.openInstallationLocation() } : nil)
                     Button(action: updates.checkForUpdates) {
                         if updates.isChecking {
                             HStack(spacing: 7) {
@@ -73,26 +77,6 @@ struct AboutUpdateSection: View {
                     .disabled(!updates.canCheckForUpdates)
                 }
                 .padding(16)
-
-                if let reason = updates.blockReason {
-                    Divider()
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Image(systemName: "info.circle")
-                            .foregroundStyle(.secondary)
-                        Text(reason)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        if updates.blockAction == .openInstallationLocation {
-                            Button(L10n.text("在 Finder 中打开")) {
-                                updates.openInstallationLocation()
-                            }
-                            .buttonStyle(AppActionButtonStyle(kind: .secondary, size: .compact))
-                        }
-                    }
-                    .padding(16)
-                }
             }
             .glassSurface(padding: 0)
         }

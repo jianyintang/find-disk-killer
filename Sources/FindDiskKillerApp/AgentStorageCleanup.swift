@@ -234,6 +234,15 @@ enum AgentStorageCleanupValidator {
     }
 }
 
+private struct ReadOnlyChatAdapter: AgentStorageCleanupCapabilityProviding {
+    func availability(for family: AgentStorageThreadFamily) async -> AgentStorageCleanupAvailability {
+        .unsupported(L10n.text("仅分析"))
+    }
+    func delete(_ family: AgentStorageThreadFamily) async -> AgentStorageCleanupOutcome {
+        .skipped(L10n.text("仅分析"))
+    }
+}
+
 protocol AgentStorageCleanupCapabilityProviding: Sendable {
     func availability(for family: AgentStorageThreadFamily) async -> AgentStorageCleanupAvailability
     func delete(_ family: AgentStorageThreadFamily) async -> AgentStorageCleanupOutcome
@@ -525,7 +534,8 @@ actor AgentStorageCleanupCoordinator {
         var targets = prepared
         let before = allocatedBytesStillPresent(in: targets)
         for index in targets.indices {
-            if await shouldCancel() {
+            let cancelled = await shouldCancel()
+            if StorageReadScope.isReadOnly || cancelled {
                 for pending in targets.indices where targets[pending].outcome == nil {
                     targets[pending].outcome = .cancelled
                 }
@@ -579,6 +589,7 @@ actor AgentStorageCleanupCoordinator {
         case .codex: codex
         case .claude: claude
         case .openCode: openCode
+        case .gemini, .ollama, .lmStudio, .huggingFace: ReadOnlyChatAdapter()
         }
     }
 
@@ -840,7 +851,7 @@ struct AgentStorageCleanupReviewView: View {
                 if !providerTargets.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(
-                            provider == .codex ? "Codex" : provider == .claude ? "Claude" : "OpenCode",
+                            provider.productName,
                             systemImage: provider == .codex
                                 ? "terminal"
                                 : provider == .claude ? "bubble.left.and.text.bubble.right" : "curlybraces"

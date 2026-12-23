@@ -166,20 +166,17 @@ struct ProcessIcon: View {
                         .scaledToFit()
                 }
             } else {
-                Image(systemName: process.brand == nil ? "terminal" : "questionmark.app")
-                    .resizable()
-                    .scaledToFit()
-                    .padding(5)
-                    .foregroundStyle(.secondary)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                (process.appBundlePath != nil ? InstrumentGlyph.applications : .terminal)
+                    .icon(size * 0.72).foregroundStyle(InstrumentInk.secondary)
             }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
         .task(id: process.id) {
-            guard let result = await ProcessIconCache.shared.image(for: process) else { return }
-            image = result.image
-            isTemplate = result.isTemplate
+            let result = await ProcessIconCache.shared.image(for: process)
+            guard !Task.isCancelled else { return }
+            image = result?.image
+            isTemplate = result?.isTemplate ?? false
         }
     }
 }

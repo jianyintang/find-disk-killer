@@ -5,6 +5,99 @@ import Testing
 
 @Suite(.serialized)
 struct StorageAnalyzerTests {
+    @Test func storageScopePreservesDedicatedClaimsAndAccountsConflictsByVolume() async throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        try fixture.writeFile(".npm/custom-file", byteCount: 8192)
+        let pip = try fixture.createDirectory("Library/Caches/pip")
+        try FileManager.default.linkItem(at: fixture.home.appending(path: ".npm/custom-file"), to: pip.appending(path: "shared"))
+        try fixture.writeFile("Dev/DerivedData/cache", byteCount: 16384)
+        let volume = VolumeInfo(id: "fixture", name: "Fixture", mountPath: fixture.home.path,
+            totalCapacity: 1_000_000, availableCapacity: 50_000, isLocal: true, isWritable: true,
+            hasStableIdentity: true, isRemovable: false, physicalDiskBSDNames: [])
+        let snapshot = try await StorageAnalyzer(configuration: .init(homeDirectory: fixture.home,
+            additionalFolders: [fixture.home.appending(path: "Dev")],
+            environment: ["DERIVED_DATA_DIR": fixture.home.appending(path: "Dev/DerivedData").path],
+            discoversCodeRepositories: false), sourceStartHook: { _ in }, volumeProvider: { [volume] in [volume] }).scan()
+        #expect(snapshot.conflictBytes > 0)
+        #expect(snapshot.volumes.first?.conflictBytes == snapshot.conflictBytes)
+        #expect(snapshot.unmappedBytes == 0)
+        #expect(snapshot.volumes.first?.analyzedBytes == snapshot.totalAllocatedBytes)
+        #expect(snapshot.results.reduce(snapshot.conflictBytes) { $0 + $1.allocatedBytes } == snapshot.totalAllocatedBytes)
+        #expect(snapshot.result(for: .xcode)?.entryCount == 2)
+        #expect(snapshot.result(for: .folders)?.entryCount == 1)
+        #expect(snapshot.results.flatMap(\.resourceTree).allSatisfy { $0.cleanupTarget == nil })
+        #expect(try JSONDecoder().decode(StorageAnalysisSnapshot.self, from: JSONEncoder().encode(snapshot)) == snapshot)
+    }
+
+    @Test func storageScopeSeparatesVerifiedCacheFromMixedAndChangedFiles() async throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        try fixture.writeFile(".npm/_cacache/payload")
+        try fixture.writeFile(".npm/personal")
+        try fixture.writeFile(".npm/_logs/log")
+        let logs = fixture.home.appending(path: ".npm/_logs")
+        try FileManager.default.createSymbolicLink(at: logs.appending(path: "link"), withDestinationURL: fixture.home)
+        let scan = try await StorageAnalyzer(configuration: .init(homeDirectory: fixture.home,
+            packageManagerRootsAggregationOnly: true)).scan(sourceID: .npm)
+        let result = try #require(scan.result(for: .npm))
+        #expect(result.components.contains { $0.rootID == "npm.cache" && $0.isProtected })
+        #expect(result.resourceTree.compactMap { $0.cleanupTarget == nil ? nil : $0.id } == ["npm.content"])
+        let target = try #require(result.resourceTree.first { $0.id == "npm.content" }?.cleanupTarget)
+        guard case let .removePathContents(path, _, _, _, audit) = target else { Issue.record("cache target"); return }
+        let signature = try #require(audit)
+        #expect(signature.matches(path: path))
+        try fixture.writeFile(".npm/_cacache/new-file")
+        #expect(!signature.matches(path: path))
+        #expect(!signature.matches(path: logs.path))
+    }
+
+    @Test func storageScopeDetectsConfiguredPathsAndKeepsThemReadOnly() async throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        let paths: [(StorageSourceID, String)] = [(.ollama, ".ollama/models"), (.swiftPM, ".swiftpm"),
+            (.huggingFace, "HF"), (.go, "cache-go"), (.npm, "cache-npm"), (.pnpm, "store"), (.pip, "python"),
+            (.folders, "project"), (.colima, ".lima"), (.edge, "Library/Caches/Microsoft Edge"), (.yarn, ".yarn/cache")]
+        for (_, path) in paths { try fixture.writeFile(path + "/build/file.bin") }
+        try "store-dir=~/store\n".write(to: fixture.home.appending(path: ".npmrc"), atomically: true, encoding: .utf8)
+        let scan = try await StorageAnalyzer(configuration: .init(homeDirectory: fixture.home,
+            additionalFolders: [fixture.home.appending(path: "project")],
+            environment: ["HF_HOME": "~/HF", "GOCACHE": "~/cache-go", "npm_config_cache": "~/cache-npm", "PIP_CACHE_DIR": "~/python"],
+            repositorySearchRoots: [])).scan()
+        #expect(Set(scan.results.map(\.id)) == Set(paths.map(\.0)))
+        #expect(scan.results.flatMap(\.resourceTree).allSatisfy { $0.cleanupTarget == nil })
+        // An ordinary build/ folder is not proof of any tool's output.
+        #expect(scan.result(for: .folders)?.components.contains { $0.title == "构建产物" } == false)
+        #expect(scan.measuredEntryCount == paths.count * 3)
+    }
+
+    @Test func storageScopeIncrementalAgreesWithForcedRescan() async throws {
+        let fixture = try StorageFixture()
+        defer { fixture.remove() }
+        try fixture.writeFile(".npm/file")
+        try fixture.writeFile(".swiftpm/nested/cache")
+        let session = StorageAnalysisSession(incremental: true)
+        let analyzer = StorageAnalyzer(configuration: .init(homeDirectory: fixture.home, discoversCodeRepositories: false), session: session)
+        let first = try await analyzer.scan()
+        let second = try await analyzer.scan()
+        #expect(first.results == second.results)
+        #expect(await session.reusedSourceIDs.contains(.swiftPM))
+        try fixture.writeFile(".swiftpm/nested/another", byteCount: 32768)
+        let updated = try await analyzer.scan()
+        let full = try await analyzer.scan(force: true)
+        #expect(full.measuredEntryCount == first.measuredEntryCount + 1)
+        #expect(full.results == updated.results)
+        #expect(full.totalAllocatedBytes == updated.totalAllocatedBytes)
+        #expect(await session.reusedSourceIDs.isEmpty)
+        for step in 1...8 {
+            try fixture.writeFile(".swiftpm/nested/cache", byteCount: step * 8192)
+            let immediate = try await analyzer.scan()
+            let verified = try await analyzer.scan(force: true)
+            #expect(immediate.results == verified.results)
+        }
+    }
+
+
     @Test func volumeSnapshotConservesUsedOtherAndAvailableCapacity() {
         let volume = StorageVolumeSnapshot(
             id: "disk",
@@ -741,7 +834,10 @@ struct StorageAnalyzerTests {
     @Test func workspaceScanMeasuresEachTopLevelRepositoryAsOneAggregate() async throws {
         let fixture = try StorageFixture()
         defer { fixture.remove() }
-        try fixture.createDirectory("Downloads/code/project/.git")
+        try fixture.createDirectory("Downloads/code/project/.git/objects")
+        try fixture.createDirectory("Downloads/code/project/.git/refs")
+        try fixture.writeFile("Downloads/code/project/.git/HEAD")
+        try fixture.writeFile("Downloads/code/project/package.json")
         try fixture.writeFile("Downloads/code/project/Sources/App.swift", byteCount: 8_192)
         try fixture.writeFile("Downloads/code/project/node_modules/package/index.js", byteCount: 16_384)
 
@@ -751,11 +847,14 @@ struct StorageAnalyzerTests {
         )).scan(sourceID: .workspace)
         let workspace = try #require(snapshot.result(for: .workspace))
 
-        #expect(workspace.entryCount == 7)
+        #expect(workspace.entryCount == 11)
         #expect(workspace.resourceTree.count == 1)
-        #expect(workspace.resourceTree.first?.entryCount == 7)
-        #expect(workspace.resourceTree.first?.children.count == 1)
-        #expect(workspace.resourceTree.first?.children.first?.entryCount == 7)
+        #expect(workspace.resourceTree.first?.entryCount == 11)
+        let children = try #require(workspace.resourceTree.first?.children)
+        #expect(children.reduce(0) { $0 + $1.entryCount } == 11)
+        #expect(children.contains { $0.title == "依赖目录" && $0.entryCount == 3 })
+        #expect(children.contains { $0.title == "Git" && $0.entryCount == 4 })
+        #expect(children.allSatisfy { $0.cleanupTarget == nil })
         #expect(workspace.allocatedBytes > 0)
     }
 

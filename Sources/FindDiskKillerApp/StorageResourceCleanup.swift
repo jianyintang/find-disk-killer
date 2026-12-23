@@ -29,6 +29,18 @@ struct StorageCleanupRequest: Identifiable, Hashable, Sendable {
     }
 }
 
+struct StorageCapacityReading: Sendable {
+    let volume: String
+    let available: Int64
+
+    static func read(_ target: StorageResourceCleanupTarget) async -> Self? {
+        guard case .removePathContents(let path, _, _, _, _) = target,
+              let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeUUIDStringKey, .volumeAvailableCapacityKey]),
+              let volume = values.volumeUUIDString, let bytes = values.volumeAvailableCapacity else { return nil }
+        return Self(volume: volume, available: Int64(bytes))
+    }
+}
+
 struct StorageCleanupOutcome: Identifiable, Sendable {
     let request: StorageCleanupRequest
     let errorDescription: String?
@@ -68,10 +80,11 @@ struct StorageSafeCleanupIndex: Equatable, Sendable {
     let sourceIDByRequestID: [String: StorageSourceID]
     let requestOrder: [String]
     let totalBytes: UInt64
+    let bytesByVolume: [String: [StorageSourceID: UInt64]]
 
     static let empty = StorageSafeCleanupIndex(groups: [])
 
-    init(groups: [StorageSafeCleanupGroup]) {
+    init(groups: [StorageSafeCleanupGroup], volumes: [StorageVolumeSnapshot] = []) {
         self.groups = groups
         groupsByFamily = Dictionary(grouping: groups, by: \.family)
 
@@ -80,6 +93,9 @@ struct StorageSafeCleanupIndex: Equatable, Sendable {
         var requestsByID: [String: StorageCleanupRequest] = [:]
         var sourceIDByRequestID: [String: StorageSourceID] = [:]
         var requestOrder: [String] = []
+        var totals: [String: [StorageSourceID: UInt64]] = [:]
+        var identities: Set<StoragePathIdentity> = []
+        let sortedVolumes = volumes.sorted { $0.mountPath.count > $1.mountPath.count }
 
         for group in groups {
             let requestIDs = Set(group.requests.map(\.id))
@@ -89,6 +105,11 @@ struct StorageSafeCleanupIndex: Equatable, Sendable {
                 requestsByID[request.id] = request
                 sourceIDByRequestID[request.id] = group.id
                 requestOrder.append(request.id)
+                if case .removePathContents(let path, let identity, _, _, _) = request.target,
+                   identities.insert(identity).inserted,
+                   let volume = sortedVolumes.first(where: { VolumePathResolver.contains(path: path, in: $0.mountPath) }) {
+                    totals[volume.id, default: [:]][group.id, default: 0] += request.displayBytes
+                }
             }
         }
 
@@ -98,11 +119,12 @@ struct StorageSafeCleanupIndex: Equatable, Sendable {
         self.requestsByID = requestsByID
         self.sourceIDByRequestID = sourceIDByRequestID
         self.requestOrder = requestOrder
+        self.bytesByVolume = totals
         totalBytes = StorageSafeCleanupProjection.totalBytes(in: groups)
     }
 
     init(snapshot: StorageAnalysisSnapshot?) {
-        self.init(groups: StorageSafeCleanupProjection.groups(in: snapshot))
+        self.init(groups: StorageSafeCleanupProjection.groups(in: snapshot), volumes: snapshot?.volumes ?? [])
     }
 
     func groups(for family: StorageSourceFamily?) -> [StorageSafeCleanupGroup] {
@@ -139,7 +161,10 @@ enum StorageSafeCleanupProjection {
     static func groups(in snapshot: StorageAnalysisSnapshot?) -> [StorageSafeCleanupGroup] {
         guard let snapshot else { return [] }
         return snapshot.results.compactMap { result in
-            let requests = safeRequests(in: result.resourceTree)
+            guard result.isComplete else { return nil }
+            // Engine bytes may be shared or remain inside a VM after removal.
+            // Keep engine operations in their dedicated resource tree.
+            let requests = safeRequests(in: result.resourceTree).filter(\.movesToTrash)
             guard !requests.isEmpty else { return nil }
             return StorageSafeCleanupGroup(
                 sourceID: result.id,
@@ -206,7 +231,7 @@ enum StorageSafeCleanupProjection {
     static func independentRequests(_ requests: [StorageCleanupRequest]) -> [StorageCleanupRequest] {
         func contentPath(_ target: StorageResourceCleanupTarget) -> String? {
             switch target {
-            case .removePathContents(let path, _, _, _), .goModuleCache(let path, _): path
+            case .removePathContents(let path, _, _, _, _), .goModuleCache(let path, _): path
             default: nil
             }
         }
@@ -254,6 +279,11 @@ actor StorageResourceCleanupExecutor {
     }
 
     func execute(_ requests: [StorageCleanupRequest]) async -> StorageCleanupSummary {
+        guard !StorageReadScope.isReadOnly else {
+            return StorageCleanupSummary(outcomes: requests.map {
+                StorageCleanupOutcome(request: $0, errorDescription: L10n.text("只读验收"))
+            })
+        }
         // Linked worktrees must be removed before their main repositories can
         // be trashed, so a batch selection of both completes in one pass.
         // The main-repository guard refuses to trash while worktrees remain
@@ -289,21 +319,43 @@ actor StorageResourceCleanupExecutor {
         }
     }
 
+    private static func isIdleCache(_ path: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        process.arguments = ["-nP", "-t", "+D", path]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        do { try process.run() } catch { return false }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationReason == .exit && process.terminationStatus == 1 && data.isEmpty
+    }
+
     private func execute(_ target: StorageResourceCleanupTarget) async throws {
         switch target {
-        case .removePathContents(let path, let identity, let sourceID, let rootID):
+        case .removePathContents(let path, let identity, let sourceID, let rootID, let audit):
             guard try validateIdentityIfPresent(path: path, expected: identity) else { return }
+            guard !StorageFolder.saved.contains(where: {
+                VolumePathResolver.contains(path: path, in: $0.path) || VolumePathResolver.contains(path: $0.path, in: path)
+            }), let audit, StorageSourceCatalog.descriptor(for: sourceID)?.cleanupCapability == .verifiedFiles else {
+                throw StorageCleanupError.sourceChanged
+            }
             let candidates = StorageSourceCatalog.detect(configuration: .init(
                 repositorySearchRoots: [],
                 providerInventoryEnabled: false
             ))
             let isCurrentCatalogRoot = candidates.first(where: { $0.id == sourceID })?
-                .roots.contains(where: { $0.id == rootID && samePhysicalPath($0.path, path) }) == true
+                .roots.contains(where: { $0.id == rootID && !$0.isProtected && $0.defaultRisk == .rebuildableCache && samePhysicalPath($0.path, path) }) == true
             guard isCurrentCatalogRoot || isVerifiedCustomCodexCacheRoot(
                 path: path,
                 sourceID: sourceID,
                 rootID: rootID
             ) else {
+                throw StorageCleanupError.sourceChanged
+            }
+            guard Self.isIdleCache(path), audit.matches(path: path),
+                  try validateIdentityIfPresent(path: path, expected: identity) else {
                 throw StorageCleanupError.sourceChanged
             }
             let url = URL(fileURLWithPath: path, isDirectory: true)

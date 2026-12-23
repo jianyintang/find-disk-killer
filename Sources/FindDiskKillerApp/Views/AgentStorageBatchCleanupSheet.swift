@@ -760,11 +760,7 @@ struct AgentStorageBatchCleanupSheet: View {
     }
 
     private var providerSymbol: String {
-        switch context.provider {
-        case .codex: "terminal"
-        case .claude: "bubble.left.and.text.bubble.right"
-        case .openCode: "curlybraces"
-        }
+        context.provider.chatSymbol
     }
 
     private var protectionSummary: String {

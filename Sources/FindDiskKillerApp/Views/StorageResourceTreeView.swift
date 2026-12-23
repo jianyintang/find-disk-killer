@@ -752,6 +752,7 @@ struct StorageCleanupReviewContext: Identifiable {
 
 struct StorageCleanupReviewSheet: View {
     let context: StorageCleanupReviewContext
+    let requiresValidation: Bool
     let close: () -> Void
     let didFinish: (StorageCleanupSummary) -> Void
     @State private var isExecuting = false
@@ -841,7 +842,8 @@ struct StorageCleanupReviewSheet: View {
                             }
                         }
                         .buttonStyle(AppActionButtonStyle(kind: .destructive, size: .large))
-                        .disabled(isExecuting)
+                        .disabled(isExecuting || StorageReadScope.isReadOnly || requiresValidation)
+                        .help(L10n.text(StorageReadScope.isReadOnly ? "只读验收" : requiresValidation ? "需要核对" : "检查并清理"))
                     }
                 }
             }
@@ -864,11 +866,9 @@ struct StorageCleanupReviewSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if let error = outcome?.errorDescription {
-                    Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
-                }
             }
             Spacer()
+            StatusNotice(messages: [outcome?.errorDescription].compactMap { $0 }, tint: .red)
             Text(AgentStorageSizeFormatter.string(request.displayBytes))
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -917,6 +917,7 @@ struct StorageCleanupReviewSheet: View {
     }
 
     private func execute() {
+        guard !isExecuting, !requiresValidation, !StorageReadScope.isReadOnly else { return }
         isExecuting = true
         let requests = context.requests
         Task {

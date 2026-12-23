@@ -36,6 +36,7 @@ struct DMFSEventWatcher {
     size_t head;
     size_t count;
     int had_gap;
+    int history_done;
 };
 
 static void dm_fsevent_callback(
@@ -55,6 +56,10 @@ static void dm_fsevent_callback(
     pthread_mutex_lock(&watcher->lock);
     for (size_t index = 0; index < event_count; index++) {
         FSEventStreamEventFlags flags = event_flags[index];
+        if (flags & kFSEventStreamEventFlagHistoryDone) {
+            watcher->history_done = 1;
+            if (flags == kFSEventStreamEventFlagHistoryDone) continue;
+        }
         if ((flags & (kFSEventStreamEventFlagMustScanSubDirs
             | kFSEventStreamEventFlagUserDropped
             | kFSEventStreamEventFlagKernelDropped
@@ -94,9 +99,9 @@ static void dm_fsevent_callback(
     pthread_mutex_unlock(&watcher->lock);
 }
 
-DMFSEventWatcher *dm_fsevent_watcher_create_paths(
+static DMFSEventWatcher *dm_watch_since(
     const char *const root_paths[],
-    int path_count
+    int path_count, uint64_t since
 ) {
     if (root_paths == NULL || path_count <= 0 || path_count > DM_FILE_EVENT_MAX_ROOTS) {
         return NULL;
@@ -147,8 +152,8 @@ DMFSEventWatcher *dm_fsevent_watcher_create_paths(
         dm_fsevent_callback,
         &context,
         paths,
-        kFSEventStreamEventIdSinceNow,
-        2.0,
+        since,
+        since == kFSEventStreamEventIdSinceNow ? 2.0 : 0.05,
         kFSEventStreamCreateFlagUseCFTypes
             | kFSEventStreamCreateFlagWatchRoot
     );
@@ -162,6 +167,41 @@ DMFSEventWatcher *dm_fsevent_watcher_create_paths(
     return watcher;
 }
 
+DMFSEventWatcher *dm_fsevent_watcher_create_paths(const char *const paths[], int count) {
+    return dm_watch_since(paths, count, kFSEventStreamEventIdSinceNow);
+}
+
+uint64_t dm_storage_event_cursor(void) { return FSEventsGetCurrentEventId(); }
+
+// A journal gap, a wrapped ID or an incomplete replay invalidates the hint.
+// This hint is never used to authorize a cleanup.
+int dm_storage_history_clean(const char *path, uint64_t cursor) {
+    if (!cursor || cursor > FSEventsGetCurrentEventId()) return 0;
+    const char *paths[] = {path};
+    DMFSEventWatcher *w = dm_watch_since(paths, 1, cursor);
+    if (!w) return 0;
+    int clean = 0;
+    if (dm_fsevent_watcher_start(w)) {
+        for (int i = 0; i < 40; ++i) {
+            pthread_mutex_lock(&w->lock);
+            int changed = w->had_gap || w->count;
+            int done = w->history_done;
+            pthread_mutex_unlock(&w->lock);
+            if (changed) break;
+            if (done) {
+                dm_fsevent_watcher_flush(w);
+                pthread_mutex_lock(&w->lock);
+                clean = !w->had_gap && !w->count;
+                pthread_mutex_unlock(&w->lock);
+                break;
+            }
+            usleep(5000);
+        }
+    }
+    dm_fsevent_watcher_destroy(w);
+    return clean;
+}
+
 DMFSEventWatcher *dm_fsevent_watcher_create(const char *root_path) {
     const char *paths[] = {root_path};
     return dm_fsevent_watcher_create_paths(paths, 1);
@@ -172,6 +212,10 @@ int dm_fsevent_watcher_start(DMFSEventWatcher *watcher) {
         return 0;
     }
     return FSEventStreamStart(watcher->stream) ? 1 : 0;
+}
+
+void dm_fsevent_watcher_flush(DMFSEventWatcher *watcher) {
+    if (watcher && watcher->stream) FSEventStreamFlushSync(watcher->stream);
 }
 
 int dm_fsevent_watcher_drain(
@@ -922,4 +966,205 @@ int dm_collect_network_interfaces(DMNetworkInterface *output, int capacity) {
     }
     free(buffer);
     return output_count;
+}
+
+// Bulk metadata validation for the short window before FSEvents delivers
+// writes. The caller treats errors and unsupported filesystems as cache misses.
+#include <sys/attr.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+typedef struct __attribute__((packed, aligned(4))) {
+    uint32_t length;
+    attribute_set_t returned;
+    attrreference_t name;
+    struct timespec change;
+    uint64_t file_id;
+} DMStorageMetadata;
+
+uint64_t dm_storage_stamp(uint64_t inode, int64_t seconds, int64_t nanos) {
+    uint64_t value = inode * UINT64_C(0x9e3779b97f4a7c15) ^ (uint64_t)seconds;
+    value ^= (uint64_t)nanos * UINT64_C(0xbf58476d1ce4e5b9);
+    value = (value ^ (value >> 30)) * UINT64_C(0x94d049bb133111eb);
+    return value ^ (value >> 27);
+}
+
+int dm_storage_directory_stamp(const char *path, uint64_t *stamp, uint64_t *count) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    struct attrlist attrs = {0};
+    attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
+    attrs.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_CHGTIME | ATTR_CMN_FILEID;
+    uint32_t buffer[8192];
+    int entries;
+    while ((entries = getattrlistbulk(fd, &attrs, buffer, sizeof(buffer), 0)) > 0) {
+        size_t offset = 0;
+        for (int i = 0; i < entries; ++i) {
+            if (sizeof(buffer) - offset < sizeof(DMStorageMetadata)) goto invalid;
+            const DMStorageMetadata *item = (const void *)((const char *)buffer + offset);
+            if (item->length < sizeof(*item) || item->length > sizeof(buffer) - offset ||
+                item->returned.commonattr != attrs.commonattr) goto invalid;
+            *stamp += dm_storage_stamp(item->file_id, item->change.tv_sec, item->change.tv_nsec);
+            ++*count;
+            offset += item->length;
+        }
+    }
+    close(fd);
+    return entries == 0;
+invalid:
+    close(fd);
+    return 0;
+}
+#include <sys/vnode.h>
+#include <dirent.h>
+
+// Read common metadata in one syscall per batch. Do not assume a fixed-size
+// record. macOS can omit file attributes for directories and package entries.
+struct DMStorageReader {
+    dev_t device;
+    int fd, left, started, exhausted;
+    DIR *fallback;
+    size_t cursor;
+    struct attrlist attrs;
+    int64_t private_bytes;
+    uint32_t buffer[16384];
+};
+
+DMStorageReader *dm_storage_open(const char *path, uint64_t device, uint64_t inode) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return NULL;
+    struct stat s;
+    if (fstat(fd, &s) || (uint64_t)s.st_dev != device || s.st_ino != inode) {
+        close(fd);
+        return NULL;
+    }
+    DMStorageReader *r = malloc(sizeof(*r));
+    if (!r) { close(fd); return NULL; }
+    r->device = s.st_dev;
+    r->fd = fd;
+    r->fallback = NULL;
+    r->private_bytes = -1;
+    r->left = r->started = r->exhausted = 0;
+    r->attrs = (struct attrlist){.bitmapcount = ATTR_BIT_MAP_COUNT,
+        .commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE |
+                      ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME | ATTR_CMN_OWNERID | ATTR_CMN_FILEID,
+        .fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE};
+    return r;
+}
+
+void dm_storage_close(DMStorageReader *r) {
+    if (r->fallback) closedir(r->fallback);
+    else close(r->fd);
+    free(r);
+}
+
+static int dm_storage_fill(DMStorageReader *r) {
+    if (r->exhausted) return 0;
+    if (!r->left && !r->fallback) {
+        uint64_t flags = r->attrs.forkattr ? FSOPT_ATTR_CMN_EXTENDED : 0;
+        int n = getattrlistbulk(r->fd, &r->attrs, r->buffer, sizeof(r->buffer), flags);
+        if (n < 0 && !r->started && flags && (errno == ENOTSUP || errno == EINVAL)) {
+            r->attrs.forkattr = 0;
+            n = getattrlistbulk(r->fd, &r->attrs, r->buffer, sizeof(r->buffer), 0);
+        }
+        if (n == 0) { r->exhausted = 1; return 0; }
+        if (n < 0) {
+            if (r->started || !(r->fallback = fdopendir(r->fd))) return -1;
+        } else {
+            r->started = 1;
+            r->cursor = 0;
+            r->left = n;
+        }
+    }
+    return 1;
+}
+
+static DMStorageReader *dm_storage_begin(const char *path, uint64_t device, uint64_t inode, uint32_t extra) {
+    DMStorageReader *r = dm_storage_open(path, device, inode);
+    if (r) r->attrs.forkattr = extra;
+    if (r && dm_storage_fill(r) < 0) {
+        dm_storage_close(r);
+        return NULL;
+    }
+    return r;
+}
+
+DMStorageReader *dm_storage_prefetch(const char *path, uint64_t device, uint64_t inode) {
+    return dm_storage_begin(path, device, inode, 0);
+}
+
+DMStorageReader *dm_storage_prefetch_private(const char *path, uint64_t device, uint64_t inode) {
+    return dm_storage_begin(path, device, inode, ATTR_CMNEXT_PRIVATESIZE);
+}
+
+int64_t dm_storage_private_bytes(const DMStorageReader *r) {
+    return r->private_bytes;
+}
+
+int dm_storage_next(DMStorageReader *r, struct stat *s, const char **name) {
+    r->private_bytes = -1;
+    int result = dm_storage_fill(r);
+    if (result <= 0) return result;
+    if (r->fallback) {
+        for (;;) {
+            errno = 0;
+            struct dirent *entry = readdir(r->fallback);
+            if (!entry) return errno ? -1 : 0;
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+            *name = entry->d_name;
+            return fstatat(r->fd, *name, s, AT_SYMLINK_NOFOLLOW) == 0 ? 1 : -2;
+        }
+    }
+    unsigned char *start = (unsigned char *)r->buffer + r->cursor;
+    size_t remaining = sizeof(r->buffer) - r->cursor;
+    uint32_t length;
+    if (remaining < sizeof(length)) return -1;
+    memcpy(&length, start, sizeof(length));
+    if (length > remaining || length < 4 + sizeof(attribute_set_t) + sizeof(attrreference_t)) return -1;
+    r->left--;
+    r->cursor += length;
+    attribute_set_t got;
+    memcpy(&got, start + 4, sizeof(got));
+    if (!(got.commonattr & ATTR_CMN_NAME)) return -2;
+    unsigned char *p = start + 4 + sizeof(got);
+    attrreference_t ref;
+    memcpy(&ref, p, sizeof(ref));
+    if (ref.attr_dataoffset < (int)sizeof(ref) || !ref.attr_length ||
+        (size_t)(p - start) + (size_t)ref.attr_dataoffset + ref.attr_length > length) return -2;
+    *name = (const char *)(p + ref.attr_dataoffset);
+    if ((*name)[ref.attr_length - 1] || !**name || strchr(*name, '/') ||
+        !strcmp(*name, ".") || !strcmp(*name, "..")) return -2;
+    p += sizeof(ref);
+    if (got.commonattr == r->attrs.commonattr && got.fileattr == r->attrs.fileattr) {
+        // Attributes are packed to 4 bytes, not native 64-bit alignment.
+        uint32_t kind, links;
+        off_t allocated;
+#define DM_TAKE(field) do { if (p + sizeof(field) > start + length) return -2; \
+        memcpy(&(field), p, sizeof(field)); p += sizeof(field); } while (0)
+        DM_TAKE(kind);
+        if (kind == VREG) {
+            DM_TAKE(s->st_mtimespec);
+            DM_TAKE(s->st_ctimespec);
+            DM_TAKE(s->st_uid);
+            DM_TAKE(s->st_ino);
+            DM_TAKE(links);
+            DM_TAKE(s->st_size);
+            DM_TAKE(allocated);
+            if (links && links <= UINT16_MAX && allocated >= 0 && !(allocated % 512)) {
+                s->st_dev = r->device;
+                s->st_mode = S_IFREG;
+                s->st_nlink = (nlink_t)links;
+                s->st_blocks = allocated / 512;
+                if (got.forkattr == ATTR_CMNEXT_PRIVATESIZE) {
+                    off_t exclusive;
+                    DM_TAKE(exclusive);
+                    if (exclusive >= 0 && exclusive <= allocated) r->private_bytes = exclusive;
+                }
+                return 1;
+            }
+        }
+#undef DM_TAKE
+    }
+    return fstatat(r->fd, *name, s, AT_SYMLINK_NOFOLLOW) == 0 ? 1 : -2;
 }

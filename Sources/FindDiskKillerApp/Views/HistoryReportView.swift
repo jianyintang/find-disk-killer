@@ -17,22 +17,6 @@ struct HistoryReportView: View {
     var body: some View {
         VStack(spacing: 0) {
             reportToolbar
-            if case let .loaded(report) = history.reportState,
-               history.requestedRange != nil || history.refreshFailure != nil || report.range != range {
-                HStack(spacing: 8) {
-                    if history.requestedRange != nil {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                        if let failure = history.refreshFailure { Text(failure).textSelection(.enabled) }
-                        Button(L10n.text("重试")) { reloadID &+= 1 }
-                    }
-                    Text(L10n.format("当前显示和导出：%@", report.range.localizedAnalysisTitle))
-                    Spacer()
-                }
-                .font(.callout).padding(.horizontal, InstrumentDesign.Spacing.page)
-                .accessibilityElement(children: .contain)
-            }
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -68,7 +52,9 @@ struct HistoryReportView: View {
                 }
                 .frame(width: 260)
 
-                storageStatus
+                reportStatus
+                    .frame(width: 156, height: 30, alignment: .leading)
+                    .lineLimit(1)
 
                 if case .loaded(let report) = history.reportState {
                     Menu {
@@ -83,17 +69,20 @@ struct HistoryReportView: View {
                             Label(L10n.text("导出 CSV"), systemImage: "tablecells")
                         }
                     } label: {
-                        Image(systemName: "square.and.arrow.up")
+                        InstrumentGlyph.share.menuIcon
                     }
                     .menuStyle(.borderlessButton)
                     .help(L10n.text("导出历史分析"))
                     .accessibilityLabel(L10n.text("导出历史分析"))
+                    .frame(width: 30)
+                } else {
+                    Color.clear.frame(width: 30, height: 30).accessibilityHidden(true)
                 }
 
                 Button {
                     reloadID &+= 1
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    InstrumentGlyph.refresh.icon(17, weight: 1.9)
                 }
                 .buttonStyle(AppIconButtonStyle(size: 30))
                 .disabled(history.requestedRange != nil || history.isClearing)
@@ -137,19 +126,16 @@ struct HistoryReportView: View {
 
     private var emptyView: some View {
         ContentUnavailableView {
-            Label(
-                history.configuration.isEnabled
-                    ? L10n.text("正在积累历史数据")
-                    : L10n.text("尚未保存监测历史"),
-                systemImage: "chart.xyaxis.line"
-            )
+            InstrumentGlyph.history.label(history.configuration.isEnabled
+                ? L10n.text("正在积累历史数据")
+                : L10n.text("尚未保存监测历史"), size: 37)
         } description: {
             Text(history.configuration.isEnabled
                 ? L10n.text("完成第一个分钟汇总后，这里会出现趋势和应用排名。")
                 : L10n.text("在设置中开启后，聚合数据将每分钟保存一次且只留在本机。"))
         } actions: {
             Button(action: openDataSettings) {
-                Label(L10n.text("打开数据设置"), systemImage: "gear")
+                InstrumentGlyph.preferences.label(L10n.text("打开数据设置"))
             }
             .buttonStyle(AppActionButtonStyle(kind: .primary))
         }
@@ -181,7 +167,7 @@ struct HistoryReportView: View {
     private func reportHeader(_ report: HistoryReport) -> some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 5) {
-                Text(range.localizedAnalysisTitle)
+                Text(report.range.localizedAnalysisTitle)
                     .font(.title2.weight(.semibold))
                 Text(L10n.date(report.start, date: .abbreviated, time: .omitted)
                     + " – "
@@ -227,7 +213,7 @@ struct HistoryReportView: View {
             value: report.summary.diskObservedSeconds > 0
                 ? ByteRateFormatter.bytes(report.summary.diskWriteBytes)
                 : L10n.text("不可用"),
-            symbol: "arrow.down.to.line",
+            glyph: .write,
             color: InstrumentDesign.ColorRole.diskWrite
         )
     }
@@ -238,7 +224,7 @@ struct HistoryReportView: View {
             value: report.summary.diskObservedSeconds > 0
                 ? ByteRateFormatter.bytes(report.summary.diskReadBytes)
                 : L10n.text("不可用"),
-            symbol: "arrow.up.from.line",
+            glyph: .read,
             color: InstrumentDesign.ColorRole.diskRead
         )
     }
@@ -247,7 +233,7 @@ struct HistoryReportView: View {
         ReportMetric(
             title: L10n.text("平均 CPU"),
             value: report.summary.averageCPUPercent.map(PercentFormatter.cpu) ?? L10n.text("不可用"),
-            symbol: "cpu",
+            glyph: .chip,
             color: InstrumentDesign.ColorRole.cpu
         )
     }
@@ -260,7 +246,7 @@ struct HistoryReportView: View {
                     report.summary.networkReceiveBytes + report.summary.networkSendBytes
                 )
                 : L10n.text("不可用"),
-            symbol: "arrow.up.arrow.down",
+            glyph: .transfer,
             color: InstrumentDesign.ColorRole.read
         )
     }
@@ -297,7 +283,7 @@ struct HistoryReportView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L10n.text("周期观察"))
                 .font(.headline)
-            Label(insightText(report), systemImage: "scope")
+            InstrumentGlyph.scope.label(insightText(report))
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -320,6 +306,30 @@ struct HistoryReportView: View {
             } else {
                 HistoryApplicationTable(applications: report.applications, revision: history.reportRevision)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var reportStatus: some View {
+        if case .loaded(let report) = history.reportState,
+           history.requestedRange != nil || history.refreshFailure != nil || report.range != range {
+            let displayed = L10n.format("当前显示和导出：%@", report.range.localizedTitle)
+            let shortTitle = L10n.format("正在显示 %@", report.range.localizedTitle)
+            if history.requestedRange != nil {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    ViewThatFits(in: .horizontal) {
+                        Text(displayed).fixedSize()
+                        Text(shortTitle)
+                    }.font(.caption).accessibilityLabel(displayed)
+                }.help(displayed + "\n" + storageStatusText)
+            } else {
+                StatusNotice(messages: [history.refreshFailure, displayed, storageStatusText].compactMap { $0 },
+                             summary: shortTitle,
+                             action: .init(title: L10n.text("重试")) { reloadID &+= 1 })
+            }
+        } else {
+            storageStatus.help(storageStatusText)
         }
     }
 
@@ -456,7 +466,7 @@ private struct HistoryReportLoadingToolbar: View {
                 Label(L10n.text("历史保存正常"), systemImage: "checkmark.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Image(systemName: "arrow.clockwise")
+                InstrumentGlyph.refresh.icon(17, weight: 1.9)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
@@ -624,12 +634,12 @@ private struct HistoryReportLoadingContent: View {
 private struct ReportMetric: View {
     let title: String
     let value: String
-    let symbol: String
+    let glyph: InstrumentGlyph
     let color: Color
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Label(title, systemImage: symbol)
+            glyph.label(title, size: 15)
                 .font(.caption)
                 .foregroundStyle(color)
             Text(value)

@@ -164,6 +164,27 @@ public struct AgentDataLocationDiscovery {
         if configuration.includesDesktopData {
             candidates.append(contentsOf: desktopCandidates(home: home))
         }
+        let roots: [(AgentStorageProvider, AgentStorageSourceKind, String)] = [
+            (.gemini, .localChats, ".gemini/tmp"), (.gemini, .modelLibrary, ".gemini/history"),
+            (.ollama, .modelLibrary, ".ollama/models"),
+            (.lmStudio, .modelLibrary, ".lmstudio/models"), (.lmStudio, .modelLibrary, ".cache/lm-studio/models"),
+            (.lmStudio, .localChats, ".lmstudio/conversations"), (.lmStudio, .localChats, ".cache/lm-studio/conversations"),
+            (.huggingFace, .modelLibrary, ".cache/huggingface")
+        ]
+        for (provider, kind, path) in roots {
+            candidates.append(candidate(provider.rawValue + "." + stablePathHash(path), provider, kind,
+                                        provider.productName, home.appending(path: path), .officialDefault))
+        }
+        let history = home.appending(path: "chat_history")
+        if LocalChatReader.provider(at: history) == .huggingFace {
+            candidates.append(candidate("huggingFace.chats", .huggingFace, .localChats, "Hugging Face", history, .officialDefault))
+        }
+        if configuration.includesDesktopData {
+            let app = home.appending(path: "Library/Application Support/Ollama")
+            if fileManager.fileExists(atPath: app.appending(path: "db.sqlite").path) {
+                candidates.append(candidate("ollama.desktop", .ollama, .localChats, "Ollama", app, .officialDefault))
+            }
+        }
         candidates.append(contentsOf: customCandidates())
 
         candidates.append(contentsOf: rebuildableCacheCandidates(from: candidates, home: home))
@@ -191,6 +212,7 @@ public struct AgentDataLocationDiscovery {
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
               isDirectory.boolValue else { return nil }
+        if let provider = LocalChatReader.provider(at: resolved) { return provider }
         if fileManager.fileExists(atPath: resolved.appending(path: "state_5.sqlite").path)
             || fileManager.fileExists(atPath: resolved.appending(path: "sessions").path) {
             return .codex
@@ -226,6 +248,13 @@ public struct AgentDataLocationDiscovery {
                 "claude.environment.CLAUDE_CONFIG_DIR", .claude, .claudeCode, "Claude Code",
                 url, .environmentVariable, "CLAUDE_CONFIG_DIR"
             ))
+        }
+        for (key, provider) in [("OLLAMA_MODELS", AgentStorageProvider.ollama), ("HF_HOME", .huggingFace), ("HF_HUB_CACHE", .huggingFace)] {
+            if let url = environmentURL(named: key, home: home), url.path != "/", url.path != home.path,
+               url.resolvingSymlinksInPath().path != "/", url.resolvingSymlinksInPath().path != home.resolvingSymlinksInPath().path {
+                result.append(candidate(provider.rawValue + ".environment." + key, provider, .modelLibrary,
+                                        provider.productName, url, .environmentVariable, key))
+            }
         }
         if let dataHome = environmentURL(named: "XDG_DATA_HOME", home: home) {
             result.append(candidate(
@@ -272,7 +301,7 @@ public struct AgentDataLocationDiscovery {
                         relativePath: relativePath
                     ))
                 }
-            case .claudeCode, .claudeDesktopAgent, .openCode, .rebuildableCache:
+            case .claudeCode, .claudeDesktopAgent, .openCode, .localChats, .modelLibrary, .rebuildableCache:
                 break
             }
         }
@@ -371,6 +400,9 @@ public struct AgentDataLocationDiscovery {
             case .claude:
                 kind = .claudeCode
                 displayName = "Claude Code"
+            case .gemini, .ollama, .lmStudio, .huggingFace:
+                kind = .localChats
+                displayName = provider.productName
             case .openCode:
                 kind = .openCode
                 displayName = "OpenCode"

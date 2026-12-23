@@ -70,7 +70,6 @@ struct FileAccessTraceView: View {
                     targetHeader
                         .glassSurface(padding: 16)
                     if contextProcessName != nil { applicationContextNote }
-                    if needsStatusBand { statusBand }
                     measurementRail
                     GlassSurface(padding: 15) {
                         TraceRateChart(points: store.ratePoints)
@@ -118,6 +117,8 @@ struct FileAccessTraceView: View {
                         .font(.title3.weight(.semibold))
                         .lineLimit(1)
                     TraceStateLabel(state: store.state)
+                    StatusNotice(messages: needsStatusNotice ? [statusTitle, statusDetail] : [],
+                                 symbol: statusSymbol, tint: statusColor)
                 }
                 Text(store.selection?.privatePath ?? "")
                     .font(.caption)
@@ -172,6 +173,8 @@ struct FileAccessTraceView: View {
                     )
                 }
                 .buttonStyle(AppActionButtonStyle(kind: .primary))
+            } else {
+                statusActions
             }
 
             Menu {
@@ -191,31 +194,6 @@ struct FileAccessTraceView: View {
             .menuStyle(.borderlessButton)
             .frame(width: 28)
             .help(L10n.text("更多操作"))
-        }
-    }
-
-    private var statusBand: some View {
-        HStack(spacing: 12) {
-            Image(systemName: statusSymbol)
-                .font(.title3)
-                .foregroundStyle(statusColor)
-                .frame(width: 28)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(statusTitle)
-                    .font(.headline)
-                Text(statusDetail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 16)
-            statusActions
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .glassSurface(padding: 14)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(statusColor).frame(width: 3)
         }
     }
 
@@ -263,42 +241,42 @@ struct FileAccessTraceView: View {
                 TraceMetric(
                     title: "累计请求读取",
                     value: bytes(store.requestedReadBytes),
-                    symbol: "eye",
+                    glyph: .read,
                     color: InstrumentDesign.ColorRole.diskRead
                 )
                 Divider().frame(height: 42).padding(.horizontal, 10)
                 TraceMetric(
                     title: "累计请求写入",
                     value: bytes(store.requestedWriteBytes),
-                    symbol: "pencil.line",
+                    glyph: .write,
                     color: InstrumentDesign.ColorRole.diskWrite
                 )
                 Divider().frame(height: 42).padding(.horizontal, 10)
                 TraceMetric(
                     title: "当前请求读取 · 5 秒",
                     value: rate(store.currentReadBytesPerSecond),
-                    symbol: "arrow.down.to.line",
+                    glyph: .read,
                     color: InstrumentDesign.ColorRole.diskRead
                 )
                 Divider().frame(height: 42).padding(.horizontal, 10)
                 TraceMetric(
                     title: "当前请求写入 · 5 秒",
                     value: rate(store.currentWriteBytesPerSecond),
-                    symbol: "arrow.right.to.line",
+                    glyph: .write,
                     color: InstrumentDesign.ColorRole.diskWrite
                 )
                 Divider().frame(height: 42).padding(.horizontal, 10)
                 TraceMetric(
                     title: "已运行",
                     value: elapsedText,
-                    symbol: "timer",
+                    glyph: .clock,
                     color: InstrumentDesign.ColorRole.cpu
                 )
                 Divider().frame(height: 42).padding(.horizontal, 10)
                 TraceMetric(
                     title: "会话峰值 · 读 / 写",
                     value: peakText,
-                    symbol: "waveform.path.ecg",
+                    glyph: .activity,
                     color: InstrumentDesign.ColorRole.memory
                 )
             }
@@ -348,7 +326,7 @@ struct FileAccessTraceView: View {
         }
     }
 
-    private var needsStatusBand: Bool {
+    private var needsStatusNotice: Bool {
         switch store.state {
         case .permissionRequired, .waitingForApproval, .repairing,
                 .repairAvailable, .installationRequired, .failed, .unsupportedFormat,
@@ -563,16 +541,12 @@ private struct TraceStateLabel: View {
 private struct TraceMetric: View {
     let title: String
     let value: String
-    let symbol: String
+    let glyph: InstrumentGlyph
     let color: Color
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: 28, height: 28)
-                .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+            glyph.icon(19).frame(width: 28, height: 28).foregroundStyle(color)
             VStack(alignment: .leading, spacing: 2) {
                 Text(value)
                     .font(.system(.callout, design: .monospaced, weight: .semibold))

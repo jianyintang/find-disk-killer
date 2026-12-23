@@ -55,7 +55,7 @@ struct DisksView: View {
 
                     if selectedMode == .health {
                         Button(action: refreshHealth) {
-                            Image(systemName: "arrow.clockwise")
+                            InstrumentGlyph.refresh.icon(17, weight: 1.9)
                         }
                         .buttonStyle(AppIconButtonStyle(size: 30))
                         .help(L10n.text("重新读取健康数据"))
@@ -91,7 +91,7 @@ struct DisksView: View {
                         value: store.isDiskAvailable
                             ? ByteRateFormatter.rate(store.currentReadRate)
                             : "采样缺口",
-                        symbol: "eye",
+                        glyph: .read,
                         color: InstrumentDesign.ColorRole.diskRead
                     )
                     Divider().frame(height: 38)
@@ -100,15 +100,15 @@ struct DisksView: View {
                         value: store.isDiskAvailable
                             ? ByteRateFormatter.rate(store.currentWriteRate)
                             : "采样缺口",
-                        symbol: "pencil.line",
+                        glyph: .write,
                         color: InstrumentDesign.ColorRole.diskWrite
                     )
                     Divider().frame(height: 38)
                     MetricValue(
                         title: "已挂载卷",
                         value: L10n.number(store.volumes.count),
-                        symbol: "externaldrive.connected.to.line.below",
-                        color: .blue
+                        glyph: .portable,
+                        color: InstrumentInk.secondary
                     )
                 }
                 .glassSurface(padding: 16)
@@ -152,7 +152,7 @@ struct DisksView: View {
                     SectionHeading("追踪物理磁盘", subtitle: "分析此设备上的所有已映射卷")
                     ForEach(topology.sorted.filter(\.isPhysical)) { disk in
                         HStack {
-                            Label(disk.name, systemImage: "internaldrive")
+                            InstrumentGlyph.drive.label(disk.name, size: 17)
                             Text(disk.bsdName).font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             Button(L10n.text("追踪磁盘")) {
@@ -194,6 +194,7 @@ struct DisksView: View {
             HStack {
                 Text(L10n.text("本次追踪报告")).font(.headline)
                 Spacer()
+                StatusNotice(messages: [diskTrace.error].compactMap { $0 })
                 Button(L10n.text("打开已保存报告")) {
                     Task {
                         if let session = await diskTrace.importReport() {
@@ -219,7 +220,6 @@ struct DisksView: View {
                     }
                 }
             }
-            if let error = diskTrace.error { Text(error).font(.caption).foregroundStyle(.orange) }
             Text(L10n.text("报告仅保留在本次应用会话中，保存后可在以后重新打开。"))
                 .font(.caption).foregroundStyle(.secondary)
         }.glassSurface(padding: 16)
@@ -980,8 +980,7 @@ private struct VolumeRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: volume.isRemovable ? "externaldrive" : "internaldrive")
-                .font(.title3)
+            (volume.isRemovable ? InstrumentGlyph.portable : .drive).icon(20)
                 .foregroundStyle(.secondary)
                 .frame(width: 30)
             VStack(alignment: .leading, spacing: 2) {
@@ -995,7 +994,7 @@ private struct VolumeRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Spacer()
             Button(action: onTraceAccessSource) {
-                Image(systemName: "scope")
+                InstrumentGlyph.scope.icon(17)
             }
             .buttonStyle(AppIconButtonStyle(size: 30, isFramed: false))
             .contentShape(Rectangle())

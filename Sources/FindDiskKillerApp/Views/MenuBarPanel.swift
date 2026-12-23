@@ -16,7 +16,7 @@ struct MenuBarPanel: View {
                     value: store.isDiskAvailable
                         ? ByteRateFormatter.rate(store.currentReadRate)
                         : "采样缺口",
-                    symbol: "eye",
+                    glyph: .read,
                     color: InstrumentDesign.ColorRole.diskRead
                 ),
                 right: MetricValue(
@@ -24,7 +24,7 @@ struct MenuBarPanel: View {
                     value: store.isDiskAvailable
                         ? ByteRateFormatter.rate(store.currentWriteRate)
                         : "采样缺口",
-                    symbol: "pencil.line",
+                    glyph: .write,
                     color: InstrumentDesign.ColorRole.diskWrite
                 )
             )
@@ -35,7 +35,7 @@ struct MenuBarPanel: View {
                     value: store.isSystemCPUAvailable
                         ? PercentFormatter.cpu(store.currentCPUPercent)
                         : "采样缺口",
-                    symbol: "cpu",
+                    glyph: .chip,
                     color: .blue
                 ),
                 right: MetricValue(
@@ -43,7 +43,7 @@ struct MenuBarPanel: View {
                     value: store.isSystemNetworkAvailable
                         ? "↓ \(ByteRateFormatter.rate(store.currentNetworkReceiveRate))  ↑ \(ByteRateFormatter.rate(store.currentNetworkSendRate))"
                         : "不可用",
-                    symbol: "network",
+                    glyph: .transfer,
                     color: .green
                 )
             )
@@ -124,7 +124,7 @@ struct MenuBarPanel: View {
                     .foregroundStyle(.secondary)
                 }
             } else {
-                Image(systemName: "chart.bar.xaxis")
+                InstrumentGlyph.history.icon(16)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.tertiary)
                     .frame(width: 28, height: 28)
@@ -147,7 +147,7 @@ struct MenuBarPanel: View {
         return Button {
             store.isCollecting ? store.stop() : store.start()
         } label: {
-            Image(systemName: store.isCollecting ? "stop.fill" : "play.fill")
+            (store.isCollecting ? InstrumentGlyph.stop : .play).icon(17, weight: 2.2)
         }
         .buttonStyle(AppIconButtonStyle(size: 30))
         .help(title)

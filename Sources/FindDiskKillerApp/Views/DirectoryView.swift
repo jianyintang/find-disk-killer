@@ -575,7 +575,11 @@ struct DirectoryWorkspaceView: View {
                     "目录读写排行",
                     subtitle: "每条请求只计入文件所在目录，父目录不重复累计。"
                 ) {
-                    traceStateBadge
+                    HStack(spacing: 6) {
+                        StatusNotice(messages: needsDiagnosticNotice ? [diagnosticStatusTitle, diagnosticStatusDetail] : [],
+                                     symbol: diagnosticStatusSymbol, tint: diagnosticStatusColor)
+                        traceStateBadge
+                    }
                 }
 
                 topControls
@@ -593,7 +597,6 @@ struct DirectoryWorkspaceView: View {
                         ranking = next
                         rankingPending = false
                     }
-                if needsDiagnosticStatusBand { diagnosticStatusBand }
                 DirectoryDirectoryTableView(
                     store: volumeTraceStore,
                     sort: ranking.sort,
@@ -689,16 +692,9 @@ struct DirectoryWorkspaceView: View {
 
     private var directorySelector: some View {
         HStack(spacing: 9) {
-            Capsule()
-                .fill(Color.blue)
-                .frame(width: 3, height: 38)
-                .accessibilityHidden(true)
-
-            Image(systemName: "folder.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.blue)
+            InstrumentGlyph.folder.icon(22)
+                .foregroundStyle(InstrumentInk.accent)
                 .frame(width: 26, height: 26)
-                .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -731,9 +727,8 @@ struct DirectoryWorkspaceView: View {
     private var monitorPathActions: some View {
         HStack(spacing: 2) {
             Button(action: copyMonitorPath) {
-                Image(systemName: monitorPathCopied ? "checkmark.circle.fill" : "doc.on.doc")
-                    .font(.system(size: 13, weight: .semibold))
-                    .contentTransition(.symbolEffect(.replace))
+                if monitorPathCopied { Image(systemName: "checkmark.circle.fill") }
+                else { InstrumentGlyph.copy.icon(16) }
             }
             .buttonStyle(AppIconButtonStyle(
                 size: 28,
@@ -749,7 +744,7 @@ struct DirectoryWorkspaceView: View {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 14, weight: .semibold))
             }
-            .buttonStyle(AppIconButtonStyle(size: 28, isFramed: false, tint: .blue))
+            .buttonStyle(AppIconButtonStyle(size: 28, isFramed: false, tint: InstrumentInk.accent))
             .help(L10n.text("编辑监控目录"))
             .accessibilityLabel(L10n.text("编辑监控目录"))
         }
@@ -771,12 +766,7 @@ struct DirectoryWorkspaceView: View {
     private var diagnosticAction: some View {
         Button(action: performDiagnosticPrimaryAction) {
             HStack(spacing: 9) {
-                Image(systemName: diagnosticActionSymbol)
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 26, height: 26)
-                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityHidden(true)
-
+                diagnosticActionGlyph.icon(20).frame(width: 23, height: 23)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(diagnosticActionTitle)
                         .font(.caption.weight(.bold))
@@ -789,13 +779,13 @@ struct DirectoryWorkspaceView: View {
                 if diagnosticActionShowsProgress {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(.white)
+                        .tint(diagnosticActionIsDestructive ? .white : InstrumentInk.onPrimary)
                         .frame(width: 16)
                 }
             }
             .frame(minWidth: 138, alignment: .leading)
         }
-        .buttonStyle(DirectoryDiagnosticButtonStyle(isDestructive: diagnosticActionIsDestructive))
+        .buttonStyle(AppActionButtonStyle(kind: diagnosticActionIsDestructive ? .destructive : .primary, size: .large))
         .disabled(monitoredVolume == nil || diagnosticActionIsDisabled)
         .accessibilityIdentifier("directory.startDiagnosis")
     }
@@ -815,35 +805,6 @@ struct DirectoryWorkspaceView: View {
         .padding(.vertical, 5)
         .background(traceStateColor.opacity(0.09), in: Capsule())
         .accessibilityElement(children: .combine)
-    }
-
-    private var diagnosticStatusBand: some View {
-        HStack(spacing: 12) {
-            Image(systemName: diagnosticStatusSymbol)
-                .font(.title3)
-                .foregroundStyle(diagnosticStatusColor)
-                .frame(width: 28)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(diagnosticStatusTitle)
-                    .font(.headline)
-                Text(diagnosticStatusDetail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 16)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .glassSurface(padding: 0)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(diagnosticStatusColor)
-                .frame(width: 3)
-        }
     }
 
     private var guardContent: some View {
@@ -905,7 +866,7 @@ struct DirectoryWorkspaceView: View {
                     }
                     Spacer(minLength: 12)
                     Button(action: chooseNewGuardDirectory) {
-                        Label(L10n.text("添加目录"), systemImage: "plus")
+                        InstrumentGlyph.addFolder.label(L10n.text("添加目录"))
                     }
                     .buttonStyle(AppActionButtonStyle(kind: .primary, size: .compact))
                     .accessibilityIdentifier("directory.guard.addRule")
@@ -1089,9 +1050,8 @@ struct DirectoryWorkspaceView: View {
 
     private var guardRulesEmptyState: some View {
         VStack(spacing: 9) {
-            Image(systemName: "folder.badge.plus")
-                .font(.system(size: 25))
-                .foregroundStyle(Color.accentColor.opacity(0.78))
+            InstrumentGlyph.addFolder.icon(30)
+                .foregroundStyle(InstrumentInk.accent)
             Text(L10n.text("还没有守护目录"))
                 .font(.headline)
             Text(L10n.text("添加需要持续观察的目录，再为每个目录配置允许的程序和读写类型。"))
@@ -1188,15 +1148,15 @@ struct DirectoryWorkspaceView: View {
         }
     }
 
-    private var diagnosticActionSymbol: String {
+    private var diagnosticActionGlyph: InstrumentGlyph {
         switch volumeTraceStore.state {
-        case .running, .starting, .repairing: "stop.fill"
-        case .permissionRequired: "lock.open"
-        case .waitingForApproval: "gearshape"
-        case .repairAvailable: "wrench.and.screwdriver"
-        case .installationRequired: "folder.badge.plus"
-        case .failed, .unsupportedFormat: "arrow.clockwise"
-        default: "waveform.path.ecg"
+        case .running, .starting, .repairing: .stop
+        case .permissionRequired: .shield
+        case .waitingForApproval: .preferences
+        case .repairAvailable: .refresh
+        case .installationRequired: .install
+        case .failed, .unsupportedFormat: .refresh
+        default: .activity
         }
     }
 
@@ -1221,7 +1181,7 @@ struct DirectoryWorkspaceView: View {
         }
     }
 
-    private var needsDiagnosticStatusBand: Bool {
+    private var needsDiagnosticNotice: Bool {
         switch volumeTraceStore.state {
         case .permissionRequired, .waitingForApproval, .repairing,
                 .repairAvailable, .installationRequired, .failed,
@@ -1590,19 +1550,19 @@ private struct DirectoryTopMetricsView: View {
                 metric(
                     title: "累计请求读取",
                     value: store.requestedReadBytes.map(ByteRateFormatter.bytes) ?? L10n.text("尚未开始"),
-                    symbol: "arrow.down.to.line",
+                    glyph: .read,
                     color: InstrumentDesign.ColorRole.diskRead
                 )
                 metric(
                     title: "累计请求写入",
                     value: store.requestedWriteBytes.map(ByteRateFormatter.bytes) ?? L10n.text("尚未开始"),
-                    symbol: "arrow.up.to.line",
+                    glyph: .write,
                     color: InstrumentDesign.ColorRole.diskWrite
                 )
                 metric(
                     title: "已发现目录",
                     value: store.directories.isEmpty ? "--" : L10n.number(store.directories.count),
-                    symbol: "folder",
+                    glyph: .folder,
                     color: InstrumentDesign.ColorRole.cpu
                 )
                 metric(
@@ -1610,15 +1570,15 @@ private struct DirectoryTopMetricsView: View {
                     value: store.samplingStride > 1
                         ? L10n.format("采样 ×%d", store.samplingStride)
                         : L10n.text("完整捕获"),
-                    symbol: store.samplingStride > 1 ? "dial.medium" : "scope",
+                    glyph: store.samplingStride > 1 ? .overview : .scope,
                     color: store.samplingStride > 1 ? .orange : InstrumentDesign.ColorRole.healthy
                 )
             }
         }
     }
 
-    private func metric(title: String, value: String, symbol: String, color: Color) -> some View {
-        DirectoryMetric(title: L10n.text(title), value: value, color: color, symbol: symbol)
+    private func metric(title: String, value: String, glyph: InstrumentGlyph, color: Color) -> some View {
+        DirectoryMetric(title: L10n.text(title), value: value, color: color, glyph: glyph)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -1644,14 +1604,14 @@ private struct DirectoryRateReconciliationView: View {
                         title: L10n.text("请求写入"),
                         value: traceStore.currentWriteBytesPerSecond.map(ByteRateFormatter.rate)
                             ?? L10n.text("尚未开始"),
-                        symbol: "arrow.up.to.line",
+                        glyph: .write,
                         color: InstrumentDesign.ColorRole.diskWrite
                     )
                     liveMetric(
                         title: L10n.text("物理设备写入"),
                         value: physicalWriteRate.map(ByteRateFormatter.rate)
                             ?? L10n.text("暂无关联设备"),
-                        symbol: "internaldrive",
+                        glyph: .drive,
                         color: InstrumentDesign.ColorRole.cpu
                     )
                 }
@@ -1662,15 +1622,11 @@ private struct DirectoryRateReconciliationView: View {
     private func liveMetric(
         title: String,
         value: String,
-        symbol: String,
+        glyph: InstrumentGlyph,
         color: Color
     ) -> some View {
         HStack(spacing: 9) {
-            Image(systemName: symbol)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(color)
-                .frame(width: 25, height: 25)
-                .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            glyph.icon(19).foregroundStyle(color).frame(width: 25, height: 25)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.caption)
@@ -1913,9 +1869,8 @@ private struct DirectoryTraceNoActivityStateView: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: "folder.badge.questionmark")
-                .font(.system(size: 27))
-                .foregroundStyle(.secondary.opacity(0.68))
+            InstrumentGlyph.monitorFolder.icon(34, weight: 1.5)
+                .foregroundStyle(InstrumentInk.secondary)
             Text(L10n.text(isCollecting ? "暂未观察到目录活动" : "暂无目录读写"))
                 .font(.headline)
             Text(L10n.text(isCollecting
@@ -2190,11 +2145,11 @@ private struct DirectorySelectionDetailView: View {
             }
             HStack(spacing: 8) {
                 Button { onTrace(path) } label: {
-                    Label(L10n.text("实时程序追踪"), systemImage: "scope")
+                    InstrumentGlyph.scope.label(L10n.text("实时程序追踪"))
                 }
                 .buttonStyle(AppActionButtonStyle(kind: .primary, size: .compact))
                 Button { onGuard(path) } label: {
-                    Label(L10n.text("设置实时守护"), systemImage: "shield.lefthalf.filled")
+                    InstrumentGlyph.shield.label(L10n.text("设置实时守护"))
                 }
                 .buttonStyle(AppActionButtonStyle(kind: .secondary, size: .compact))
             }
@@ -2391,7 +2346,7 @@ private struct DirectoryGuardRuleRow: View {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 14, weight: .semibold))
                 }
-                .buttonStyle(AppIconButtonStyle(size: 28, isFramed: false, tint: .blue))
+                .buttonStyle(AppIconButtonStyle(size: 28, isFramed: false, tint: InstrumentInk.accent))
                 .help(L10n.text("编辑守护目录"))
                 .accessibilityLabel(L10n.text("编辑守护目录"))
 
@@ -3366,17 +3321,11 @@ private struct DirectoryMetric: View {
     let title: String
     let value: String
     let color: Color
-    let symbol: String
+    let glyph: InstrumentGlyph
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: 23, height: 23)
-                .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
-                .accessibilityHidden(true)
-
+            glyph.icon(18).foregroundStyle(color).frame(width: 23, height: 23)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.caption)
@@ -3451,69 +3400,6 @@ private struct DirectoryCompactUsageColumn: View {
                 .minimumScaleFactor(0.72)
         }
         .font(.caption2.monospacedDigit().weight(.medium))
-    }
-}
-
-private struct DirectoryDiagnosticButtonStyle: ButtonStyle {
-    let isDestructive: Bool
-
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        DirectoryDiagnosticButtonBody(
-            label: configuration.label,
-            isDestructive: isDestructive,
-            isEnabled: isEnabled,
-            isPressed: configuration.isPressed
-        )
-    }
-}
-
-private struct DirectoryDiagnosticButtonBody<Label: View>: View {
-    let label: Label
-    let isDestructive: Bool
-    let isEnabled: Bool
-    let isPressed: Bool
-
-    @State private var isHovering = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        label
-            .padding(.leading, 5)
-            .padding(.trailing, 12)
-            .frame(minHeight: 42)
-            .foregroundStyle(.white)
-            .background {
-                shape
-                    .fill(baseColor)
-                    .overlay {
-                        shape.fill(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.18), .clear, Color.black.opacity(0.10)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                    }
-            }
-            .overlay {
-                shape.strokeBorder(Color.white.opacity(0.20), lineWidth: 0.7)
-            }
-            .visualEffectShadow(color: baseColor.opacity(0.34), radius: 6, y: 3)
-            .contentShape(shape)
-            .opacity(isEnabled ? 1 : 0.46)
-            .scaleEffect(isPressed ? 0.975 : 1)
-            .animation(.easeOut(duration: 0.12), value: isPressed)
-            .animation(.easeOut(duration: 0.14), value: isHovering)
-            .onHover { isHovering = $0 }
-    }
-
-    private var baseColor: Color {
-        if isDestructive {
-            return isHovering ? Color.red.opacity(0.96) : Color.red.opacity(0.88)
-        }
-        return isHovering ? Color.accentColor.opacity(0.96) : Color.accentColor.opacity(0.86)
     }
 }
 

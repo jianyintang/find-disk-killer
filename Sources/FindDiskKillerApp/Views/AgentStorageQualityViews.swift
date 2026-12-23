@@ -200,58 +200,39 @@ struct AgentStorageQualityStatusCluster: View {
     }
 }
 
-struct AgentStorageQualityBar: View {
-    let presentation: AgentStorageQualityPresentation
-    let showDetails: () -> Void
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.orange)
-            Text(summaryText)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 12)
-            Button(L10n.text("查看详情"), action: showDetails)
-                .buttonStyle(.link)
-        }
-        .font(.caption)
-        .padding(.vertical, 3)
-        .accessibilityElement(children: .contain)
-    }
-
-    private var summaryText: String {
+extension AgentStorageQualityPresentation {
+    var summaryText: String {
         var parts: [String]
         switch (
-            presentation.isPhysicalMeasurementComplete,
-            presentation.attributionDiagnosticCount > 0
+            isPhysicalMeasurementComplete,
+            attributionDiagnosticCount > 0
         ) {
         case (true, true):
             parts = [L10n.format(
                 "空间占用已完整统计；%d 个归因问题可能影响聊天明细。",
-                presentation.attributionDiagnosticCount
+                attributionDiagnosticCount
             )]
         case (false, true):
             parts = [L10n.format(
                 "空间统计有 %d 个问题；聊天归因另有 %d 个问题。",
-                presentation.physicalDiagnosticCount,
-                presentation.attributionDiagnosticCount
+                physicalDiagnosticCount,
+                attributionDiagnosticCount
             )]
         case (false, false):
             parts = [L10n.format(
                 "空间统计有 %d 个问题；已识别聊天的归因保持完整。",
-                presentation.physicalDiagnosticCount
+                physicalDiagnosticCount
             )]
         case (true, false):
             parts = [L10n.text("空间占用与聊天归因均已完整确认。")]
         }
-        if presentation.knownAffectedBytes > 0 {
+        if knownAffectedBytes > 0 {
             parts.append(L10n.format(
                 "已知涉及 %@。",
-                AgentStorageSizeFormatter.string(presentation.knownAffectedBytes)
+                AgentStorageSizeFormatter.string(knownAffectedBytes)
             ))
         }
-        if presentation.hasUnknownAffectedBytes {
+        if hasUnknownAffectedBytes {
             parts.append(L10n.text("部分影响范围未知。"))
         }
         return parts.joined(separator: " ")

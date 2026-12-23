@@ -64,9 +64,12 @@ struct StorageMapFirstRunView: View {
 
     private var scanCenter: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Label(L10n.text("扫描范围已确认"), systemImage: "checkmark.circle.fill")
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(.green)
+            ZStack(alignment: .leading) {
+                Label(L10n.text("扫描范围已确认"), systemImage: "checkmark.circle.fill")
+                    .font(.callout.weight(.semibold)).foregroundStyle(.green)
+                    .opacity(errorMessage == nil ? 1 : 0).accessibilityHidden(errorMessage != nil)
+                StatusNotice(messages: [errorMessage].compactMap { $0 }, summary: L10n.text("上次分析未完成"))
+            }.frame(height: 24)
 
             Text(L10n.text("建立这台 Mac 的空间地图"))
                 .font(.system(size: 28, weight: .semibold))
@@ -85,13 +88,6 @@ struct StorageMapFirstRunView: View {
             }
             .padding(.top, 26)
 
-            if let errorMessage {
-                Label(L10n.text("上次分析未完成"), systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .help(errorMessage)
-                    .padding(.top, 18)
-            }
         }
         .padding(.horizontal, 26)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -120,7 +116,7 @@ struct StorageMapFirstRunView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Label(L10n.text("仅已知位置"), systemImage: "scope")
+                InstrumentGlyph.scope.label(L10n.text("仅已知位置"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -153,7 +149,7 @@ struct StorageMapFirstRunView: View {
             }
 
             HStack(spacing: 12) {
-                Label(L10n.text("本机只读分析，不执行清理"), systemImage: "checkmark.shield")
+                InstrumentGlyph.shield.label(L10n.text("本机只读分析，不执行清理"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -169,10 +165,7 @@ struct StorageMapFirstRunView: View {
 
     private var analysisButton: some View {
         Button(action: startAnalysis) {
-            Label(
-                L10n.format("开始分析 · %d 个位置", rootCount),
-                systemImage: "play.fill"
-            )
+            InstrumentGlyph.scope.label(L10n.format("开始分析 · %d 个位置", rootCount))
             .frame(minWidth: 176)
         }
         .buttonStyle(AppActionButtonStyle(kind: .primary, size: .large))
@@ -207,7 +200,7 @@ private struct DesktopTopologyBranch: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: plan.symbol)
+                plan.glyph.icon(17)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(plan.color)
                     .frame(width: 22, height: 22)
@@ -224,10 +217,7 @@ private struct DesktopTopologyBranch: View {
                 spacing: 11
             ) {
                 ForEach(plan.candidates) { candidate in
-                    TopologySourceNode(
-                        candidate: candidate,
-                        color: plan.color
-                    )
+                    TopologySourceNode(candidate: candidate)
                 }
             }
         }
@@ -287,7 +277,7 @@ private struct CompactTopologyBranch: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Image(systemName: plan.symbol).foregroundStyle(plan.color)
+                    plan.glyph.icon(17).foregroundStyle(plan.color)
                     Text(plan.title).font(.subheadline.weight(.semibold))
                     Text(L10n.format("%d 个位置", plan.rootCount))
                         .font(.caption)
@@ -305,10 +295,7 @@ private struct CompactTopologyBranch: View {
                     spacing: 10
                 ) {
                     ForEach(plan.candidates) { candidate in
-                        TopologySourceNode(
-                            candidate: candidate,
-                            color: plan.color
-                        )
+                        TopologySourceNode(candidate: candidate)
                     }
                 }
                 .padding(.bottom, isLast ? 0 : 22)
@@ -322,14 +309,10 @@ private struct CompactTopologyBranch: View {
 
 private struct TopologySourceNode: View {
     let candidate: StorageSourceCandidate
-    let color: Color
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: candidate.descriptor.symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: 20, height: 20)
+            StorageSourceBrandIcon(sourceID: candidate.id, fallbackSymbol: candidate.descriptor.symbol, size: 20)
             VStack(alignment: .leading, spacing: 1) {
                 Text(L10n.text(candidate.descriptor.title))
                     .font(.callout.weight(.medium))
@@ -340,9 +323,6 @@ private struct TopologySourceNode: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
-            Image(systemName: "scope")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -374,23 +354,15 @@ private struct StorageTopologyFamily: Identifiable {
         }
     }
 
-    var symbol: String {
+    var glyph: InstrumentGlyph {
         switch family {
-        case .applications: "safari"
-        case .developerTools: "hammer"
-        case .containers: "shippingbox"
-        case .aiTools: "sparkles"
-        case .workspaces: "folder.badge.gearshape"
+        case .applications: .applications
+        case .developerTools: .terminal
+        case .containers: .target
+        case .aiTools: .model
+        case .workspaces: .projects
         }
     }
 
-    var color: Color {
-        switch family {
-        case .applications: .cyan
-        case .developerTools: .green
-        case .containers: .orange
-        case .aiTools: .pink
-        case .workspaces: .secondary
-        }
-    }
+    var color: Color { InstrumentInk.accent }
 }

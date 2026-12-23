@@ -51,8 +51,50 @@ public struct AgentStorageScanProgress: Sendable, Equatable {
     }
 }
 
+/// One control per scan. A paused worker retains its enumeration cursor and
+/// ledger. Cancellation permanently opens the gate, including for log shards.
+public final class AgentScanControl: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var paused = false
+    private var cancelled = false
+    public init() {}
+
+    public func setPaused(_ value: Bool) {
+        condition.lock()
+        paused = value && !cancelled
+        if !paused { condition.broadcast() }
+        condition.unlock()
+    }
+
+    public func cancel() {
+        condition.lock()
+        cancelled = true
+        paused = false
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    public func checkpoint() throws {
+        try Task.checkCancellation()
+        condition.lock()
+        while paused && !cancelled { condition.wait() }
+        let stopped = cancelled
+        condition.unlock()
+        if stopped { throw CancellationError() }
+    }
+}
+
+private enum AgentScanContext {
+    @TaskLocal static var control: AgentScanControl?
+    static func checkpoint() throws {
+        try Task.checkCancellation()
+        try control?.checkpoint()
+    }
+}
+
 public actor AgentStorageScanner {
     public struct Configuration: Sendable {
+        public var control: AgentScanControl?
         public let homeDirectory: URL
         public let additionalRoots: [URL]
         public let agentDataLocations: [AgentDataLocation]?
@@ -160,11 +202,17 @@ public actor AgentStorageScanner {
                 progressHandler: progress,
                 interruptRegistry: interruptRegistry
             )
-            return try await engine.scan()
+            return try await AgentScanContext.$control.withValue(configuration.control) {
+                try AgentScanContext.checkpoint()
+                let result = try await engine.scan()
+                try AgentScanContext.checkpoint()
+                return result
+            }
         }
         return try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {
+            configuration.control?.cancel()
             interruptRegistry.cancelAndInterrupt()
             task.cancel()
         }
@@ -183,6 +231,7 @@ private final class AgentStorageProgressEmitter: @unchecked Sendable {
     }
 
     func emit(_ progress: AgentStorageScanProgress, force: Bool = false) {
+        guard (try? AgentScanContext.checkpoint()) != nil else { return }
         let now = clock.now
         lock.lock()
         if !force, let lastEmission = lastEmissionByProvider[progress.provider],
@@ -271,6 +320,7 @@ private struct AgentStorageScanEngine {
     private let interruptRegistry: AgentSQLiteInterruptRegistry
     private let fileManager = FileManager.default
     private var scopes: [ScanScope] = []
+    private var discoveredLocations: [AgentDataLocation] = []
     private var sources: [AgentStorageSource] = []
     private var families: [String: MutableFamily] = [:]
     private var codexTargets: [String: [String: ThreadTarget]] = [:]
@@ -279,8 +329,9 @@ private struct AgentStorageScanEngine {
     private var claudeSubagentTargets: [String: [String: [String: String]]] = [:]
     private var claudeToolResultTargets: [String: [String: ClaimOwnership]] = [:]
     private var claudeDesktopPathTargets: [String: ThreadTarget] = [:]
-    private var openCodeTargets: [String: [String: ThreadTarget]] = [:]
-    private var openCodeDatabaseEstimates: [String: OpenCodeDatabaseEstimate] = [:]
+    private var localFileTargets: [String: [String: ThreadTarget]] = [:]
+    private var sessionTargets: [String: [String: ThreadTarget]] = [:]
+    private var sessionDatabaseEstimates: [String: SessionDatabaseEstimate] = [:]
     private var physicalLedger: [FileIdentity: PhysicalEntry] = [:]
     private var globalAggregates: [String: MutableGlobalAggregate] = [:]
     private var unattributedAggregates: [String: MutableUnattributedAggregate] = [:]
@@ -316,10 +367,14 @@ private struct AgentStorageScanEngine {
         )
 
         let providers = AgentStorageProvider.allCases.filter(configuration.providers.contains)
+        let discovered = configuration.agentDataLocations ?? AgentDataLocationDiscovery(configuration: .init(
+            homeDirectory: configuration.homeDirectory, additionalRoots: configuration.additionalRoots,
+            includesDesktopData: configuration.includesDesktopData, environment: configuration.environment
+        ), fileManager: fileManager).discover()
         try await withThrowingTaskGroup(of: AgentStorageProviderScanResult.self) { group in
             var iterator = providers.makeIterator()
             let workerCount = min(
-                configuration.maximumConcurrentProviders ?? providers.count,
+                configuration.maximumConcurrentProviders ?? 3,
                 providers.count
             )
             func scheduleNextProvider() {
@@ -330,6 +385,7 @@ private struct AgentStorageScanEngine {
                         progressHandler: nil,
                         interruptRegistry: interruptRegistry
                     )
+                    providerEngine.discoveredLocations = discovered
                     providerEngine.progressEmitter = progressEmitter
                     try await providerEngine.scanProvider(
                         provider,
@@ -342,7 +398,7 @@ private struct AgentStorageScanEngine {
                 scheduleNextProvider()
             }
             while let result = try await group.next() {
-                try Task.checkCancellation()
+                try AgentScanContext.checkpoint()
                 merge(result.engine)
                 scheduleNextProvider()
             }
@@ -358,7 +414,7 @@ private struct AgentStorageScanEngine {
         )
         try resolvePhysicalLedger()
         applyDatabaseAttributionProjections()
-        applyOpenCodeDatabaseAttributionProjections()
+        applySessionDatabaseAttributionProjections()
         reportProgress(
             .organizingResults,
             completedCount: physicalLedger.count,
@@ -381,10 +437,10 @@ private struct AgentStorageScanEngine {
             provider: provider,
             force: true
         )
-        try Task.checkCancellation()
+        try AgentScanContext.checkpoint()
 
         let metadataScopes = scopes.filter {
-            $0.kind == .codexHome || $0.kind == .claudeCode || $0.kind == .openCode
+            $0.kind == .codexHome || $0.kind == .claudeCode || $0.kind == .openCode || $0.kind == .localChats
         }
         reportProgress(
             .readingMetadata,
@@ -419,7 +475,9 @@ private struct AgentStorageScanEngine {
                     completedScopes: index,
                     totalScopes: metadataScopes.count
                 )
-            case .codexDesktop, .claudeDesktop, .rebuildableCache:
+            case .localChats:
+                try loadLocalConversations(scope)
+            case .codexDesktop, .claudeDesktop, .rebuildableCache, .modelLibrary:
                 break
             }
             reportProgress(
@@ -437,7 +495,7 @@ private struct AgentStorageScanEngine {
         let exclusions = exclusionsByScope()
         reportProgress(.measuringEntries, provider: provider, force: true)
         for scope in scopes {
-            try Task.checkCancellation()
+            try AgentScanContext.checkpoint()
             scanPhysicalScope(scope, excluding: exclusions[scope.id] ?? [])
             reportProgress(
                 .measuringEntries,
@@ -448,7 +506,7 @@ private struct AgentStorageScanEngine {
                 force: true
             )
         }
-        try Task.checkCancellation()
+        try AgentScanContext.checkpoint()
         if !physicalLedger.isEmpty {
             validationGate.runOnce()
         }
@@ -489,8 +547,8 @@ private struct AgentStorageScanEngine {
         claudeSubagentTargets.merge(other.claudeSubagentTargets) { current, _ in current }
         claudeToolResultTargets.merge(other.claudeToolResultTargets) { current, _ in current }
         claudeDesktopPathTargets.merge(other.claudeDesktopPathTargets) { current, _ in current }
-        openCodeTargets.merge(other.openCodeTargets) { current, _ in current }
-        openCodeDatabaseEstimates.merge(other.openCodeDatabaseEstimates) { current, _ in current }
+        sessionTargets.merge(other.sessionTargets) { current, _ in current }
+        sessionDatabaseEstimates.merge(other.sessionDatabaseEstimates) { current, _ in current }
 
         for (identity, incoming) in other.physicalLedger {
             guard var existing = physicalLedger[identity] else {
@@ -565,16 +623,7 @@ private struct AgentStorageScanEngine {
     }
 
     private mutating func discoverScopes(for requestedProvider: AgentStorageProvider) -> [ScanScope] {
-        let home = configuration.homeDirectory.standardizedFileURL
-        let locations = configuration.agentDataLocations ?? AgentDataLocationDiscovery(
-            configuration: .init(
-                homeDirectory: home,
-                additionalRoots: configuration.additionalRoots,
-                includesDesktopData: configuration.includesDesktopData,
-                environment: configuration.environment
-            ),
-            fileManager: fileManager
-        ).discover()
+        let locations = discoveredLocations
         var result: [ScanScope] = []
         for location in locations where location.provider == requestedProvider {
             let resolved = URL(fileURLWithPath: location.resolvedPath, isDirectory: true)
@@ -594,7 +643,7 @@ private struct AgentStorageScanEngine {
                 path: location.resolvedPath,
                 isAvailable: location.availability == .readable,
                 isSessionSource: location.kind == .codexHome || location.kind == .claudeCode
-                    || location.kind == .openCode || location.kind == .claudeDesktopAgent,
+                    || location.kind == .openCode || location.kind == .claudeDesktopAgent || location.kind == .localChats,
                 kind: location.kind,
                 configuredPath: location.configuredPath,
                 resolvedPath: location.resolvedPath,
@@ -851,6 +900,109 @@ private struct AgentStorageScanEngine {
         }
     }
 
+    private mutating func registerConversation(_ chat: LocalChatReader.Chat, scope: ScanScope) -> ThreadTarget {
+        let id = stableFamilyID(provider: scope.provider, sourceID: scope.id, nativeID: chat.id)
+        let nodeID = stableNodeID(familyID: id, nativeID: chat.id)
+        let target = ThreadTarget(familyID: id, nodeID: nodeID)
+        // A migrated Gemini session may have both JSON and JSONL. Keep both file claims.
+        if let previous = families[id], previous.updatedAt > chat.updated { return target }
+        let title = normalizedTitleCandidate(chat.title, excluding: chat.id)
+            ?? "\(chat.project) · \(storageTitleDate(chat.updated))"
+        let node = MutableNode(id: nodeID, nativeID: chat.id, parentNativeID: nil, depth: 0,
+                               title: title, updatedAt: chat.updated, path: chat.url.path)
+        families[id] = MutableFamily(id: id, provider: scope.provider, sourceID: scope.id, nativeThreadID: chat.id,
+            title: title, project: chat.project, projectPath: nil, updatedAt: chat.updated, isArchived: false,
+            mainNodeID: nodeID, path: chat.url.path, nodes: [nodeID: node])
+        return target
+    }
+
+    private mutating func loadLocalConversations(_ scope: ScanScope) throws {
+        let provider = scope.provider
+        var examined = 0, valid = 0, malformed = 0
+        do {
+            if provider == .ollama {
+                let url = scope.root.appending(path: "db.sqlite")
+                let db = try ReadOnlyAgentSQLite(path: url.path, interruptRegistry: interruptRegistry)
+                let rows = try db.ollamaChats(url)
+                var sizes: [String: UInt64] = [:]
+                for (chat, size) in rows {
+                    try AgentScanContext.checkpoint()
+                    let target = registerConversation(chat, scope: scope)
+                    sessionTargets[scope.id, default: [:]][chat.id] = target
+                    sizes[chat.id] = size
+                }
+                sessionDatabaseEstimates[scope.id] = SessionDatabaseEstimate(path: url.path, bySessionID: sizes,
+                    totalEstimatedBytes: sizes.values.reduce(0) { $0.addingClamped($1) },
+                    processedRowCount: rows.count, totalRowCount: rows.count)
+                valid = rows.count
+            } else {
+                var pending: [LocalChatReader.Chat] = []
+                var roots: [String: LocalChatReader.Chat] = [:]
+                try LocalChatReader.visit(scope.root, provider: provider) { url in
+                    try AgentScanContext.checkpoint()
+                    examined += 1
+                    if examined.isMultiple(of: 32) {
+                        reportProgress(.readingMetadata, provider: provider, activityCount: examined)
+                    }
+                    let chat: LocalChatReader.Chat
+                    do {
+                        guard let item = try LocalChatReader.parse(url, root: scope.root, provider: provider) else {
+                            malformed += 1
+                            return true
+                        }
+                        chat = item
+                    } catch LocalChatReader.ReadError.noTurns {
+                        // Blank drafts and system notifications stay in global storage.
+                        return true
+                    } catch is CancellationError { throw CancellationError() }
+                    catch {
+                        recordDiagnostic(provider: provider, sourceID: scope.id, kind: .mainTranscriptUnreadable,
+                                         area: .mainChat, impact: .chatDiscovery, absolutePath: url.path)
+                        return true
+                    }
+                    if chat.parentID != nil { pending.append(chat); return true }
+                    if let prior = roots[chat.id], prior.projectHash != chat.projectHash {
+                        malformed += 1
+                        return true
+                    }
+                    roots[chat.id] = chat
+                    let target = registerConversation(chat, scope: scope)
+                    localFileTargets[scope.id, default: [:]][url.path] = target
+                    valid += 1
+                    return true
+                }
+                for chat in pending {
+                    try AgentScanContext.checkpoint()
+                    guard let parent = chat.parentID, let root = roots[parent], root.projectHash == chat.projectHash,
+                          chat.url.deletingLastPathComponent().deletingLastPathComponent().path == root.url.deletingLastPathComponent().path,
+                          let target = localFileTargets[scope.id]?[root.url.path] else { malformed += 1; continue }
+                    let nodeID = stableNodeID(familyID: target.familyID, nativeID: chat.id)
+                    let node = MutableNode(id: nodeID, nativeID: chat.id, parentNativeID: parent, depth: 1,
+                        title: normalizedTitleCandidate(chat.title, excluding: chat.id) ?? chat.id,
+                        updatedAt: chat.updated, path: chat.url.path)
+                    families[target.familyID]?.nodes[nodeID] = node
+                    if chat.updated > (families[target.familyID]?.updatedAt ?? .distantPast) { families[target.familyID]?.updatedAt = chat.updated }
+                    localFileTargets[scope.id, default: [:]][chat.url.path] = ThreadTarget(familyID: target.familyID, nodeID: nodeID)
+                }
+            }
+            try AgentScanContext.checkpoint()
+            recordMetadataOutcome(valid > 0 ? .supported : (malformed == 0 ? .empty : .unsupported), provider: provider)
+            if malformed > 0 {
+                recordDiagnostic(provider: provider, sourceID: scope.id, kind: .malformedTranscriptRecords,
+                    area: .dataSource, impact: .chatDiscovery, affectedEntityCount: malformed, absolutePath: scope.rootPath)
+            }
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            try AgentScanContext.checkpoint()
+            let unsupported: Bool
+            if case AgentSQLiteError.unsupportedSchema = error { unsupported = true } else { unsupported = false }
+            recordMetadataOutcome(unsupported ? .unsupported : .unreadable, provider: provider)
+            recordDiagnostic(provider: provider, sourceID: scope.id,
+                kind: unsupported ? .sourceUnsupportedFormat : .sourceUnreadable,
+                area: .dataSource, impact: .chatDiscovery, absolutePath: scope.rootPath)
+        }
+    }
+
     private mutating func loadOpenCodeMetadata(
         from scope: ScanScope,
         completedScopes: Int,
@@ -884,7 +1036,7 @@ private struct AgentStorageScanEngine {
             let snapshot = try openCodeSnapshotWithRetry(database: database) { count in
                 metadataProgress.setActivityCount(count)
             }
-            openCodeDatabaseEstimates[scope.id] = OpenCodeDatabaseEstimate(
+            sessionDatabaseEstimates[scope.id] = SessionDatabaseEstimate(
                 path: databaseURL.path,
                 bySessionID: snapshot.records.reduce(into: [:]) { result, record in
                     result[record.id] = record.estimatedBytes
@@ -1027,7 +1179,7 @@ private struct AgentStorageScanEngine {
                 }
                 targets[record.id] = ThreadTarget(familyID: familyID, nodeID: nodeID)
             }
-            openCodeTargets[scope.id] = targets
+            sessionTargets[scope.id] = targets
         } catch is CancellationError {
             throw CancellationError()
         } catch AgentSQLiteError.unsupportedSchema {
@@ -1117,7 +1269,7 @@ private struct AgentStorageScanEngine {
         )
 
         for project in projects {
-            try Task.checkCancellation()
+            try AgentScanContext.checkpoint()
             var projectStat = stat()
             guard lstat(project.path, &projectStat) == 0 else {
                 recordSkipped(provider: .claude)
@@ -1468,7 +1620,7 @@ private struct AgentStorageScanEngine {
                 var count = 0
                 for case let url as URL in enumerator {
                     count += 1
-                    if count.isMultiple(of: 64) { try Task.checkCancellation() }
+                    if count.isMultiple(of: 64) { try AgentScanContext.checkpoint() }
                     guard url.pathExtension == "json",
                           url.lastPathComponent.hasPrefix("local_") else { continue }
                     var fileStat = stat()
@@ -1538,7 +1690,7 @@ private struct AgentStorageScanEngine {
         var count = 0
         for case let url as URL in enumerator {
             count += 1
-            if count.isMultiple(of: 128) { try Task.checkCancellation() }
+            if count.isMultiple(of: 128) { try AgentScanContext.checkpoint() }
             var fileStat = stat()
             guard lstat(url.path, &fileStat) == 0 else {
                 recordSkipped(provider: .claude)
@@ -1588,7 +1740,7 @@ private struct AgentStorageScanEngine {
         var count = 0
         for case let url as URL in enumerator {
             count += 1
-            if count.isMultiple(of: 128) { try Task.checkCancellation() }
+            if count.isMultiple(of: 128) { try AgentScanContext.checkpoint() }
             var fileStat = stat()
             guard lstat(url.path, &fileStat) == 0 else {
                 recordSkipped(provider: .claude)
@@ -1634,7 +1786,7 @@ private struct AgentStorageScanEngine {
         var count = 0
         for case let url as URL in enumerator {
             count += 1
-            if count.isMultiple(of: 128), Task.isCancelled { return }
+            if count.isMultiple(of: 128), (try? AgentScanContext.checkpoint()) == nil { return }
             let path = url.path
             if exclusions.contains(path) {
                 enumerator.skipDescendants()
@@ -1731,7 +1883,7 @@ private struct AgentStorageScanEngine {
             var entry = originalEntry
             count += 1
             if count.isMultiple(of: 128) {
-                try Task.checkCancellation()
+                try AgentScanContext.checkpoint()
                 reportProgress(
                     .validatingEntries,
                     completedCount: count,
@@ -1776,6 +1928,16 @@ private struct AgentStorageScanEngine {
         let relative = relativePath(of: path, under: scope.rootPath)
         let components = relative.split(separator: "/").map(String.init)
         switch scope.kind {
+        case .modelLibrary:
+            return claim(scope, path, .global(.sharedAgentData), .other)
+        case .localChats:
+            if let target = localFileTargets[scope.id]?[path] {
+                return claim(scope, path, .node(target.familyID, target.nodeID), .conversation)
+            }
+            if scope.provider == .ollama && ["db.sqlite", "db.sqlite-wal", "db.sqlite-shm"].contains(relative) {
+                return claim(scope, path, .global(.sharedDatabase), .other)
+            }
+            return claim(scope, path, .global(.sharedAgentData), .other)
         case .rebuildableCache:
             return claim(scope, path, .global(.cache), .other)
         case .codexHome:
@@ -1831,12 +1993,12 @@ private struct AgentStorageScanEngine {
         if first == "storage" {
             if components.count >= 3, components[1] == "session_diff",
                let nativeID = openCodeSessionID(from: components[2]),
-               let target = openCodeTargets[scope.id]?[nativeID] {
+               let target = sessionTargets[scope.id]?[nativeID] {
                 return claim(scope, path, .node(target.familyID, target.nodeID), .conversation)
             }
             if components.count >= 4, components[1] == "session",
                let nativeID = openCodeSessionID(from: components[3]),
-               let target = openCodeTargets[scope.id]?[nativeID] {
+               let target = sessionTargets[scope.id]?[nativeID] {
                 return claim(scope, path, .node(target.familyID, target.nodeID), .conversation)
             }
             return claim(scope, path, .global(.sharedAgentData), .other)
@@ -2051,7 +2213,7 @@ private struct AgentStorageScanEngine {
         for entry in physicalLedger.values {
             count += 1
             if count.isMultiple(of: 128) {
-                try Task.checkCancellation()
+                try AgentScanContext.checkpoint()
                 reportProgress(
                     .organizingResults,
                     completedCount: count,
@@ -2143,7 +2305,7 @@ private struct AgentStorageScanEngine {
         var shards: [CodexLogScanShard] = []
 
         for (bundleOffset, bundle) in bundles.enumerated() {
-            try Task.checkCancellation()
+            try AgentScanContext.checkpoint()
             reportProgress(
                 .attributingDatabase,
                 completedCount: progressCoordinator.totals.completedCount,
@@ -2326,7 +2488,7 @@ private struct AgentStorageScanEngine {
         progressCoordinator: CodexLogDatabaseProgressCoordinator,
         shardDidStart: (@Sendable (String) -> Void)?
     ) throws -> CodexLogShardReadOutcome {
-        try Task.checkCancellation()
+        try AgentScanContext.checkpoint()
         var processedHighWater = 0
         var estimatedBytesHighWater: UInt64 = 0
         do {
@@ -2336,7 +2498,7 @@ private struct AgentStorageScanEngine {
                 interruptRegistry: interruptRegistry
             )
             shardDidStart?(shard.id)
-            try Task.checkCancellation()
+            try AgentScanContext.checkpoint()
             let snapshot = try database.codexLogEstimates(in: shard.range) {
                 processed,
                 estimatedBytes,
@@ -2576,9 +2738,10 @@ private struct AgentStorageScanEngine {
         pendingDatabaseProjections.removeAll(keepingCapacity: false)
     }
 
-    private mutating func applyOpenCodeDatabaseAttributionProjections() {
-        let key = "openCode:global:\(AgentStorageGlobalCategory.sharedDatabase.rawValue)"
-        for (sourceID, estimate) in openCodeDatabaseEstimates {
+    private mutating func applySessionDatabaseAttributionProjections() {
+        for (sourceID, estimate) in sessionDatabaseEstimates {
+            guard let source = scopes.first(where: { $0.id == sourceID }) else { continue }
+            let key = "\(source.provider.rawValue):global:\(AgentStorageGlobalCategory.sharedDatabase.rawValue)"
             let databaseEntries = physicalLedger.values.filter { entry in
                 entry.claims.contains {
                     $0.sourceID == sourceID && $0.globalCategory == .sharedDatabase
@@ -2587,9 +2750,8 @@ private struct AgentStorageScanEngine {
             let physicalBytes = databaseEntries.reduce(UInt64(0)) {
                 $0.addingClamped($1.allocatedBytes)
             }
-            let targets = openCodeTargets[sourceID] ?? [:]
-            let source = scopes.first { $0.id == sourceID }
-            guard physicalBytes > 0, let source, let aggregate = globalAggregates[key] else {
+            let targets = sessionTargets[sourceID] ?? [:]
+            guard physicalBytes > 0, let aggregate = globalAggregates[key] else {
                 continue
             }
 
@@ -2634,8 +2796,8 @@ private struct AgentStorageScanEngine {
             families = candidateFamilies
             globalAggregates[key] = updatedAggregate
             databaseAttributions.append(AgentStorageDatabaseAttributionSummary(
-                id: "openCode|\(sourceID)|database",
-                provider: .openCode,
+                id: "\(source.provider.rawValue)|\(sourceID)|database",
+                provider: source.provider,
                 sourceID: sourceID,
                 path: estimate.path,
                 physicalBundleBytes: physicalBytes,
@@ -2648,9 +2810,8 @@ private struct AgentStorageScanEngine {
                 totalRowCount: estimate.totalRowCount,
                 status: .completed
             ))
-            _ = source
         }
-        openCodeDatabaseEstimates.removeAll(keepingCapacity: false)
+        sessionDatabaseEstimates.removeAll(keepingCapacity: false)
     }
 
     private func databaseBundleIsExclusive(_ bundle: CodexLogDatabaseBundle) -> Bool {
@@ -2698,7 +2859,8 @@ private struct AgentStorageScanEngine {
             )
             return
         }
-        let artifact = cleanupArtifact(for: entry, path: path, category: category)
+        let artifact = families[familyID]?.provider.supportsConversationCleanup == true
+            ? cleanupArtifact(for: entry, path: path, category: category) : nil
         // Borrow each dictionary value once. Copying it out before appending
         // would copy the growing artifact array on every physical entry.
         func accumulateNode(_ node: inout MutableNode) {
@@ -2732,7 +2894,8 @@ private struct AgentStorageScanEngine {
             )
             return
         }
-        let artifact = cleanupArtifact(for: entry, path: path, category: category)
+        let artifact = families[familyID]?.provider.supportsConversationCleanup == true
+            ? cleanupArtifact(for: entry, path: path, category: category) : nil
         func accumulate(_ family: inout MutableFamily) {
             family.familyOtherAllocatedBytes = family.familyOtherAllocatedBytes
                 .addingClamped(entry.allocatedBytes)
@@ -2809,7 +2972,7 @@ private struct AgentStorageScanEngine {
 
     private func makeSnapshot() throws -> AgentStorageSnapshot {
         let finalFamilies = try families.values.map { family in
-            try Task.checkCancellation()
+            try AgentScanContext.checkpoint()
             let main = family.nodes[family.mainNodeID]
             let subagents = family.nodes.values
                 .filter { $0.id != family.mainNodeID }
@@ -2820,7 +2983,7 @@ private struct AgentStorageScanEngine {
                 .map(AgentStorageThreadNode.init)
             let nodeCleanupArtifacts = (main?.cleanupArtifacts ?? [])
                 + subagents.flatMap(\.cleanupArtifacts)
-            let cleanupArtifacts = uniqueCleanupArtifacts(
+            let cleanupArtifacts = !family.provider.supportsConversationCleanup ? [] : uniqueCleanupArtifacts(
                 nodeCleanupArtifacts + family.cleanupArtifacts
             )
             return AgentStorageThreadFamily(
@@ -2856,7 +3019,7 @@ private struct AgentStorageScanEngine {
         }
 
         let finalGlobals = try globalAggregates.values.map {
-            try Task.checkCancellation()
+            try AgentScanContext.checkpoint()
             return AgentStorageGlobalItem($0)
         }.sorted {
             if $0.allocatedBytes == $1.allocatedBytes { return $0.id < $1.id }
@@ -2864,7 +3027,7 @@ private struct AgentStorageScanEngine {
         }
         let finalUnattributed = try unattributedAggregates.values
             .map {
-                try Task.checkCancellation()
+                try AgentScanContext.checkpoint()
                 return AgentStorageUnattributedItem($0)
             }
             .sorted {
@@ -3230,6 +3393,7 @@ private enum ScanScopeKind: Sendable {
     case claudeDesktop
     case claudeDesktopAgent
     case openCode
+    case localChats, modelLibrary
     case rebuildableCache
 
     init(_ kind: AgentStorageSourceKind) {
@@ -3239,6 +3403,8 @@ private enum ScanScopeKind: Sendable {
         case .claudeCode: self = .claudeCode
         case .claudeDesktop: self = .claudeDesktop
         case .claudeDesktopAgent: self = .claudeDesktopAgent
+        case .localChats: self = .localChats
+        case .modelLibrary: self = .modelLibrary
         case .openCode: self = .openCode
         case .rebuildableCache: self = .rebuildableCache
         }
@@ -3251,6 +3417,8 @@ private enum ScanScopeKind: Sendable {
         case .claudeCode: .claudeCode
         case .claudeDesktop: .claudeDesktop
         case .claudeDesktopAgent: .claudeDesktopAgent
+        case .localChats: .localChats
+        case .modelLibrary: .modelLibrary
         case .openCode: .openCode
         case .rebuildableCache: .rebuildableCache
         }
@@ -3887,7 +4055,7 @@ private struct OpenCodeDatabaseSnapshot: Sendable {
     let totalRowCount: Int
 }
 
-private struct OpenCodeDatabaseEstimate: Sendable {
+private struct SessionDatabaseEstimate: Sendable {
     let path: String
     let bySessionID: [String: UInt64]
     let totalEstimatedBytes: UInt64
@@ -4008,6 +4176,39 @@ private final class ReadOnlyAgentSQLite {
         return CodexLogScanBounds(minimumID: minimumID, maximumID: maximumID)
     }
 
+    func ollamaChats(_ url: URL) throws -> [(LocalChatReader.Chat, UInt64)] {
+        guard let handle else { throw AgentSQLiteError.queryFailed }
+        let chats = try columnNames(table: "chats"), messages = try columnNames(table: "messages")
+        guard chats.isSuperset(of: ["id", "title", "created_at"]),
+              messages.isSuperset(of: ["chat_id", "content", "role", "updated_at"]) else {
+            throw AgentSQLiteError.unsupportedSchema("chats/messages")
+        }
+        // Return titles and aggregate payload lengths only. Page overhead remains global.
+        let thinking = messages.contains("thinking") ? "+ coalesce(length(cast(m.thinking AS BLOB)),0)" : ""
+        let sql = """
+        SELECT c.id, substr(c.title,1,180), strftime('%s',coalesce(max(m.updated_at),c.created_at)),
+               sum(coalesce(length(cast(m.content AS BLOB)),0) \(thinking))
+        FROM chats c JOIN messages m ON m.chat_id = c.id
+        WHERE length(c.id) BETWEEN 1 AND 256 GROUP BY c.id
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw sqliteError() }
+        defer { sqlite3_finalize(statement) }
+        var rows: [(LocalChatReader.Chat, UInt64)] = []
+        while true {
+            try AgentScanContext.checkpoint()
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { break }
+            guard step == SQLITE_ROW else { throw sqliteError(code: step) }
+            let id = sqliteText(statement, 0)
+            guard !id.isEmpty else { continue }
+            let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
+            rows.append((.init(id: id, title: sqliteText(statement, 1), project: "Ollama", updated: date, url: url),
+                         UInt64(clamping: sqlite3_column_int64(statement, 3))))
+        }
+        return rows
+    }
+
     func openCodeSnapshot(progress: (Int) -> Void = { _ in }) throws -> OpenCodeDatabaseSnapshot {
         guard let handle else { throw AgentSQLiteError.queryFailed }
         let sessionColumns = try columnNames(table: "session")
@@ -4067,7 +4268,7 @@ private final class ReadOnlyAgentSQLite {
             guard step == SQLITE_ROW else { throw sqliteError(code: step) }
             rowCount += 1
             if rowCount.isMultiple(of: 128) {
-                try Task.checkCancellation()
+                try AgentScanContext.checkpoint()
                 progress(rowCount)
             }
             let id = sqliteText(statement, 0).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4201,7 +4402,7 @@ private final class ReadOnlyAgentSQLite {
             }
             processed += 1
             if processed.isMultiple(of: 256) {
-                try Task.checkCancellation()
+                try AgentScanContext.checkpoint()
                 progress(processed, accumulatedEstimatedBytes, processed == 256)
             }
         }
@@ -4269,7 +4470,7 @@ private final class ReadOnlyAgentSQLite {
             guard step == SQLITE_ROW else { throw AgentSQLiteError.queryFailed }
             rowCount += 1
             if rowCount.isMultiple(of: 128) {
-                try Task.checkCancellation()
+                try AgentScanContext.checkpoint()
                 progress(rowCount)
             }
             guard let id = normalizedUUID(sqliteText(statement, 0)) else {
@@ -4319,7 +4520,7 @@ private final class ReadOnlyAgentSQLite {
             guard step == SQLITE_ROW else { throw AgentSQLiteError.queryFailed }
             rowCount += 1
             if rowCount.isMultiple(of: 128) {
-                try Task.checkCancellation()
+                try AgentScanContext.checkpoint()
                 progress(rowCount)
             }
             guard let parent = normalizedUUID(sqliteText(statement, 0)),
@@ -4348,7 +4549,7 @@ private final class ReadOnlyAgentSQLite {
         var rowCount = 0
         while true {
             rowCount += 1
-            if rowCount.isMultiple(of: 128) { try Task.checkCancellation() }
+            if rowCount.isMultiple(of: 128) { try AgentScanContext.checkpoint() }
             let step = sqlite3_step(statement)
             if step == SQLITE_DONE { return result }
             guard step == SQLITE_ROW else { throw AgentSQLiteError.queryFailed }
@@ -4462,7 +4663,7 @@ private enum ClaudeMetadataReader {
         var droppingOversizedLine = false
 
         while true {
-            try Task.checkCancellation()
+            try AgentScanContext.checkpoint()
             let chunk = try handle.read(upToCount: chunkSize) ?? Data()
             if chunk.isEmpty { break }
             onRead?(chunk.count)

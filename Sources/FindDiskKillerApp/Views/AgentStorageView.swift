@@ -826,6 +826,8 @@ struct AgentStorageView: View {
     @Environment(\.isCachedPageActive) private var isPageActive
     let model: AgentStorageModel
     let initialProvider: AgentStorageProvider?
+    let measuredResult: StorageSourceResult?
+    @State private var showUsage = false
     let allowsAnalysisActions: Bool
     let nodeRuntime: ClaudeNodeRuntimeStatusModel
     let providerExitAction: (() -> Void)?
@@ -895,6 +897,7 @@ struct AgentStorageView: View {
     init(
         model: AgentStorageModel,
         initialProvider: AgentStorageProvider? = nil,
+        measuredResult: StorageSourceResult? = nil,
         allowsAnalysisActions: Bool = true,
         nodeRuntime: ClaudeNodeRuntimeStatusModel,
         providerExitAction: (() -> Void)? = nil,
@@ -902,6 +905,7 @@ struct AgentStorageView: View {
     ) {
         self.model = model
         self.initialProvider = initialProvider
+        self.measuredResult = measuredResult
         self.allowsAnalysisActions = allowsAnalysisActions
         self.nodeRuntime = nodeRuntime
         self.providerExitAction = providerExitAction
@@ -914,21 +918,35 @@ struct AgentStorageView: View {
         lifecycleContent
     }
 
+    private var analyzingSelection: Bool {
+        if let initialProvider { return model.isRunningDetail(initialProvider) }
+        return model.isScanning
+    }
+
+    private func startSelection() {
+        if let initialProvider { model.startAnalysis(provider: initialProvider) }
+        else { model.startAnalysis() }
+    }
+
     private var analysisAction: (() -> Void)? {
         guard allowsAnalysisActions else { return nil }
-        return { model.startAnalysis() }
+        return startSelection
     }
 
     private var refreshAction: (() -> Void)? {
         guard allowsAnalysisActions else { return nil }
-        return { model.isScanning ? model.stop() : model.startAnalysis() }
+        return {
+            if !analyzingSelection { startSelection() }
+            else if let initialProvider { model.stopDetail(initialProvider) }
+            else { model.stop() }
+        }
     }
 
     private var cleanupReanalysisAction: (() -> Void)? {
         guard allowsAnalysisActions else { return nil }
         return {
             cleanupCompletion = nil
-            model.startAnalysis()
+            startSelection()
         }
     }
 
@@ -1049,11 +1067,54 @@ struct AgentStorageView: View {
         }
     }
 
+    // A provider has no table, filters or actions until that provider has a dataset.
+    private var showsProviderEntry: Bool {
+        guard let provider = selectedProvider, allowsAnalysisActions, cleanupCompletion == nil,
+              !model.isAnalyzing(provider), model.refreshErrorsByProvider[provider] == nil else { return false }
+        return model.snapshot?.dataset(for: provider) == nil
+    }
+
+    private var hasConversationData: Bool {
+        guard let initialProvider else { return false }
+        return model.snapshot?.dataset(for: initialProvider) != nil
+    }
+
+    private var showsUsage: Bool {
+        initialProvider != nil && providerExitAction != nil && cleanupCompletion == nil && (showUsage || !hasConversationData)
+    }
+
+    @Environment(\.instrumentReduceMotion) private var reduceNavigationMotion
     private var navigationContent: some View {
+        VStack(spacing: 0) {
+            if let provider = initialProvider, let providerExitAction, allowsAnalysisActions {
+                AgentMapControls(provider: provider, model: model, hasConversations: hasConversationData,
+                                 showingUsage: showsUsage, back: providerExitAction,
+                                 toggle: { showUsage.toggle() }, start: {
+                                     showUsage = false
+                                     startSelection()
+                                 })
+                Divider()
+            }
+            providerContent
+                .animation(reduceNavigationMotion ? nil : .easeInOut(duration: 0.18), value: showsUsage)
+        }
+        .onChange(of: hasConversationData) { _, available in if available { showUsage = false } }
+    }
+
+    private var providerContent: some View {
         GeometryReader { geometry in
             Group {
-                if selectedProvider == nil {
+                if showsUsage, let provider = initialProvider {
+                    AgentMeasuredUsage(provider: provider, result: measuredResult)
+                } else if selectedProvider == nil {
                     providerOverview
+                } else if showsProviderEntry {
+                    switch model.state {
+                    case .stopped, .failed:
+                        emptyOrLoadingContent.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    default:
+                        AgentStorageAnalysisInvitation(provider: selectedProvider, start: startSelection)
+                    }
                 } else {
                     mainContent(width: geometry.size.width)
                 }
@@ -1069,7 +1130,7 @@ struct AgentStorageView: View {
             back: isPageActive ? exitAction : nil
         ))
         .modifier(AgentStorageConditionalSearch(
-            isEnabled: isPageActive && selectedProvider != nil,
+            isEnabled: isPageActive && selectedProvider != nil && !showsProviderEntry && !showsUsage,
             searchText: $searchText,
             prompt: searchPrompt
         ))
@@ -1078,7 +1139,7 @@ struct AgentStorageView: View {
 
     @ToolbarContentBuilder
     private var featureToolbar: some ToolbarContent {
-        if selectedProvider != nil {
+        if selectedProvider != nil && providerExitAction == nil {
             ToolbarItem(placement: .navigation) {
                 Button(action: dismissDetailOrLeaveProvider) {
                     Image(systemName: "chevron.left")
@@ -1090,11 +1151,11 @@ struct AgentStorageView: View {
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
-            if selectedProvider != nil {
+            if selectedProvider != nil && !showsProviderEntry && !showsUsage {
                 Button {
                     showSelectedDetail()
                 } label: {
-                    Image(systemName: "sidebar.right")
+                    InstrumentGlyph.panel.icon(17)
                 }
                 .disabled(selection == nil)
                 .help(L10n.text("显示详情"))
@@ -1102,14 +1163,14 @@ struct AgentStorageView: View {
                 .accessibilityIdentifier("agent-storage-detail")
             }
 
-            if allowsAnalysisActions && (model.snapshot != nil || model.isScanning) {
+            if allowsAnalysisActions && providerExitAction == nil && !showsProviderEntry && (model.snapshot != nil || model.isScanning) {
                 Button {
-                    model.isScanning ? model.stop() : model.startAnalysis()
+                    refreshAction?()
                 } label: {
-                    Image(systemName: model.isScanning ? "stop.fill" : "arrow.clockwise")
+                    (analyzingSelection ? InstrumentGlyph.stop : .refresh).icon(17, weight: 1.9)
                 }
-                .help(L10n.text(model.isScanning ? "停止本次扫描" : "重新分析"))
-                .accessibilityLabel(L10n.text(model.isScanning ? "停止本次扫描" : "重新分析"))
+                .help(L10n.text(analyzingSelection ? "停止本次扫描" : "重新分析"))
+                .accessibilityLabel(L10n.text(analyzingSelection ? "停止本次扫描" : "重新分析"))
                 .accessibilityIdentifier("agent-storage-refresh")
             }
         }
@@ -1227,12 +1288,12 @@ struct AgentStorageView: View {
             .background(Color(nsColor: .windowBackgroundColor))
         } else if model.snapshot != nil {
             ContentUnavailableView {
-                Label(L10n.text("未检测到 Codex、Claude 或 OpenCode 数据"), systemImage: "externaldrive.badge.questionmark")
+                Label(L10n.text("未发现聊天数据"), systemImage: "externaldrive.badge.questionmark")
             } description: {
-                Text(L10n.text("分析 Codex、Claude 和 OpenCode 的聊天、子代理与全局运行时"))
+                Text(L10n.text("按聊天分析仅在本机进行，可暂停或返回空间地图。"))
             } actions: {
                 if allowsAnalysisActions {
-                    Button(L10n.text("重新分析")) { model.startAnalysis() }
+                    Button(L10n.text("重新分析")) { startSelection() }
                         .buttonStyle(AppActionButtonStyle(kind: .primary))
                 }
             }
@@ -1345,7 +1406,7 @@ struct AgentStorageView: View {
                     showsTimeRangePopover.toggle()
                 } label: {
                     HStack(spacing: 7) {
-                        Image(systemName: timeRange == .all ? "clock" : "calendar.badge.clock")
+                        InstrumentGlyph.clock.icon(15)
                             .foregroundStyle(timeRange == .all ? Color.secondary : Color.accentColor)
                         Text(timeRange.inactiveTitle ?? L10n.text("全部时间"))
                             .foregroundStyle(.primary)
@@ -1386,10 +1447,8 @@ struct AgentStorageView: View {
                 showsFilterPopover.toggle()
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: scopeFilterCount > 0
-                        ? "line.3.horizontal.decrease.circle.fill"
-                        : "line.3.horizontal.decrease.circle")
-                        .foregroundStyle(scopeFilterCount > 0 ? Color.accentColor : Color.secondary)
+                    InstrumentGlyph.refine.icon(16, weight: 2)
+                        .foregroundStyle(scopeFilterCount > 0 ? InstrumentInk.accent : InstrumentInk.secondary)
                     Text(L10n.text("筛选"))
                         .foregroundStyle(.primary)
                     if scopeFilterCount > 0 {
@@ -1443,7 +1502,7 @@ struct AgentStorageView: View {
 
     @ViewBuilder
     private var scopeManagementControls: some View {
-        if scope == .chats {
+        if scope == .chats, selectedProvider?.supportsConversationCleanup != false {
             cleanupSelectionControls
         }
     }
@@ -1484,11 +1543,11 @@ struct AgentStorageView: View {
             .menuStyle(.borderlessButton)
 
             Button(action: presentCleanupReview) {
-                Label(L10n.text("检查并清理"), systemImage: "checkmark.shield")
+                InstrumentGlyph.shield.label(L10n.text("检查并清理"))
             }
             .buttonStyle(AppActionButtonStyle(kind: .primary, size: .compact))
             .disabled(
-                cleanupReview == nil
+                StorageReadScope.isReadOnly || cleanupReview == nil
                     || isCleanupReviewUpdating
             )
             .help(L10n.text("最终提交前会再次核验活动状态和官方清理能力。"))
@@ -1497,11 +1556,29 @@ struct AgentStorageView: View {
         .accessibilityIdentifier("agent-storage-inline-cleanup-controls")
     }
 
+    private var chatQualityNotice: StatusNotice {
+        guard let snapshot = model.snapshot, let summary = selectedProviderSummary else { return StatusNotice(messages: []) }
+        let diagnostics = snapshot.diagnostics(for: summary.provider)
+        guard !diagnostics.isEmpty else { return StatusNotice(messages: []) }
+        let presentation = AgentStorageQualityPresentation(coverage: snapshot.coverage, summary: summary, diagnostics: diagnostics)
+        return StatusNotice(messages: [presentation.summaryText], symbol: "exclamationmark.circle.fill",
+                            action: .init(title: L10n.text("查看详情")) { showQualityDetails(for: summary.provider) })
+    }
+
+    private var databaseNotice: StatusNotice {
+        let failures = selectedDatabaseFailures
+        let compatibility = failures.first { $0.status == .unsupportedFormat }
+        return StatusNotice(messages: failures.map(databaseFailureMessage), symbol: "cylinder.split.1x2",
+                            action: compatibility.map { failure in
+                                .init(title: L10n.text("反馈兼容问题")) { openDatabaseCompatibilityIssue(failure) }
+                            })
+    }
+
     @ViewBuilder
     private var scopeContextBar: some View {
         switch scope {
         case .chats:
-            VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
                 if selectedProviderSummary?.supportStatus == .unsupportedFormat {
                     Label(
                         L10n.text("聊天索引版本待适配；全局和未归属数据仍可查看。"),
@@ -1509,6 +1586,8 @@ struct AgentStorageView: View {
                     )
                     .font(.caption)
                     .foregroundStyle(.orange)
+                    .help(L10n.text("聊天索引版本待适配；全局和未归属数据仍可查看。"))
+                    Spacer(minLength: 0)
                 } else {
                     HStack(spacing: 10) {
                         Text(timeRange.inactiveTitle ?? L10n.text("全部聊天"))
@@ -1528,38 +1607,10 @@ struct AgentStorageView: View {
                             .accessibilityLabel(L10n.text("时间范围统计说明"))
                     }
                 }
-                if let snapshot = model.snapshot,
-                   let summary = selectedProviderSummary {
-                    let diagnostics = snapshot.diagnostics(for: summary.provider)
-                    if !diagnostics.isEmpty {
-                        AgentStorageQualityBar(
-                            presentation: AgentStorageQualityPresentation(
-                                coverage: snapshot.coverage,
-                                summary: summary,
-                                diagnostics: diagnostics
-                            ),
-                            showDetails: { showQualityDetails(for: summary.provider) }
-                        )
-                    }
-                }
-                if let failure = selectedDatabaseFailures.first {
-                    HStack(spacing: 8) {
-                        Label(databaseFailureMessage(failure), systemImage: "cylinder.split.1x2")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                        Spacer(minLength: 8)
-                        if failure.status == .unsupportedFormat {
-                            Button {
-                                openDatabaseCompatibilityIssue(failure)
-                            } label: {
-                                Label(L10n.text("反馈兼容问题"), systemImage: "arrow.up.right.square")
-                            }
-                            .buttonStyle(.link)
-                            .font(.caption)
-                        }
-                    }
-                }
+                chatQualityNotice
+                databaseNotice
             }
+            .lineLimit(1).frame(height: 24)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.28))
@@ -1667,11 +1718,11 @@ struct AgentStorageView: View {
             .frame(height: 40)
         } else {
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(model.isScanning ? L10n.text("正在分析 AI Agent 空间") : L10n.text("尚未分析"))
+                if analyzingSelection { ProgressView().controlSize(.small) }
+                Text(analyzingSelection ? L10n.text("正在分析 AI Agent 空间") : L10n.text("尚未分析"))
                 Spacer()
                 if allowsAnalysisActions, !model.isScanning {
-                    Button(L10n.text("开始分析")) { model.startAnalysis() }
+                    Button(L10n.text("开始分析")) { startSelection() }
                         .buttonStyle(AppActionButtonStyle(kind: .primary, size: .compact))
                 }
             }
@@ -1699,7 +1750,7 @@ struct AgentStorageView: View {
                     Button {
                         model.startAnalysis(provider: provider)
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        InstrumentGlyph.refresh.icon(16)
                     }
                     .buttonStyle(.plain)
                     .help(L10n.text("重试同步"))
@@ -1762,6 +1813,15 @@ struct AgentStorageView: View {
                     case .chats:
                         if selectedProviderSummary?.supportStatus == .unsupportedFormat {
                             unsupportedChatContent
+                        } else if selectedProviderSummary?.supportStatus == .noConversationSource {
+                            ContentUnavailableView {
+                                Label(L10n.text("未发现聊天数据"), systemImage: "bubble.left.and.bubble.right")
+                            } description: {
+                                Text(L10n.text("只统计已验证的本地对话文件。模型与共享缓存单独计量。"))
+                            } actions: {
+                                Button(L10n.text("查看全局数据")) { selectScope(.global) }
+                                    .buttonStyle(AppActionButtonStyle(kind: .secondary))
+                            }
                         } else {
                             chatTable
                         }
@@ -1806,7 +1866,57 @@ struct AgentStorageView: View {
         }
     }
 
-    private var chatTable: some View {
+    private var localConversationTable: some View {
+        Table(visibleChatRows, selection: $selection, sortOrder: $chatSortOrder) {
+            TableColumn(L10n.text("聊天"), value: \.title) { row in
+                AgentStorageChatIdentityCell(
+                    row: row,
+                    isExpanded: expandedFamilies.contains(row.familyID),
+                    isExpanding: expandingFamilies.contains(row.familyID),
+                    toggleExpanded: { toggleExpanded(row.familyID) },
+                    activate: { activateChatRow(row) }
+                )
+            }
+            .width(min: 270, ideal: 360)
+            TableColumn(L10n.text("最近活动"), value: \.updatedAt) { row in
+                Text(relativeDate(row.updatedAt))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(AgentStorageChatCellActivation {
+                        activateChatRow(row)
+                    })
+            }
+            .width(min: 86, ideal: 104)
+            TableColumn(L10n.text("占用"), value: \.allocatedBytes) { row in
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(AgentStorageSizeFormatter.string(row.allocatedBytes))
+                        .font(.body.monospacedDigit())
+                    if row.databaseAttributedBytes > 0 {
+                        Text(L10n.format(
+                            "其中数据库 %@",
+                            AgentStorageSizeFormatter.string(row.databaseAttributedBytes)
+                        ))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .modifier(AgentStorageChatCellActivation {
+                    activateChatRow(row)
+                })
+            }
+            .width(min: 112, ideal: 136)
+            TableColumn("") { row in
+                AgentStorageTableDetailButton(
+                    accessibilityIdentifier: "agent-storage-chat-detail-\(row.id)",
+                    action: { activateDetail(id: row.id) }
+                )
+            }
+            .width(min: 82, ideal: 88, max: 96)
+        }
+    }
+
+    private var agentConversationTable: some View {
         Table(visibleChatRows, selection: $selection, sortOrder: $chatSortOrder) {
             TableColumn("") { row in
                 AgentStorageChatSelectionCell(
@@ -1878,7 +1988,7 @@ struct AgentStorageView: View {
                 if row.isFamily {
                     Text(AgentStorageSizeFormatter.string(cleanupReclaimableBytes(for: row)))
                         .font(.body.weight(.medium).monospacedDigit())
-                        .foregroundStyle(cleanupReclaimableBytes(for: row) > 0 ? Color.teal : Color.secondary)
+                        .foregroundStyle(cleanupReclaimableBytes(for: row) > 0 ? InstrumentInk.positive : InstrumentInk.secondary)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .modifier(AgentStorageChatCellActivation {
                             activateChatRow(row)
@@ -1905,6 +2015,16 @@ struct AgentStorageView: View {
             )
             .padding(.leading, 16)
         }
+    }
+
+    private var chatTable: some View {
+        Group {
+            if selectedProvider?.supportsConversationCleanup == false {
+                localConversationTable
+            } else {
+                agentConversationTable
+            }
+        }
         .overlay { tableEmptyStateIfNeeded(itemsAreEmpty: visibleChatRows.isEmpty) }
         .focused($tableHasFocus)
         .accessibilityFocused($tableAccessibilityFocus)
@@ -1916,7 +2036,7 @@ struct AgentStorageView: View {
         .onKeyPress(.space) {
             guard let selection,
                   let row = visibleChatRows.first(where: { $0.id == selection }),
-                  row.isFamily else { return .ignored }
+                  row.isFamily, row.provider.supportsConversationCleanup else { return .ignored }
             toggleCleanupSelection(row.familyID)
             return .handled
         }
@@ -2193,7 +2313,7 @@ struct AgentStorageView: View {
                     : L10n.text("返回空间地图重新开始整体分析。"))
             } actions: {
                 if allowsAnalysisActions {
-                    Button(L10n.text("重新分析")) { model.startAnalysis() }
+                    Button(L10n.text("重新分析")) { startSelection() }
                         .buttonStyle(AppActionButtonStyle(kind: .primary))
                 }
             }
@@ -2204,13 +2324,13 @@ struct AgentStorageView: View {
                 Text(message)
             } actions: {
                 if allowsAnalysisActions {
-                    Button(L10n.text("重试")) { model.startAnalysis() }
+                    Button(L10n.text("重试")) { startSelection() }
                         .buttonStyle(AppActionButtonStyle(kind: .primary))
                 }
             }
         case .idle where model.requiresAnalysis:
             if allowsAnalysisActions {
-                AgentStorageAnalysisInvitation(start: model.startAnalysis)
+                AgentStorageAnalysisInvitation(provider: initialProvider, start: startSelection)
             } else {
                 ContentUnavailableView {
                     Label(L10n.text("等待空间地图整体分析"), systemImage: "chart.bar.xaxis")
@@ -2222,10 +2342,10 @@ struct AgentStorageView: View {
             ContentUnavailableView {
                 Label(L10n.text("尚未分析 AI Agent 空间"), systemImage: "sparkles")
             } description: {
-                Text(L10n.text("分析 Codex、Claude 和 OpenCode 的聊天、子代理与全局运行时"))
+                Text(L10n.text("按聊天分析仅在本机进行，可暂停或返回空间地图。"))
             } actions: {
                 if allowsAnalysisActions {
-                    Button(L10n.text("开始分析")) { model.startAnalysis() }
+                    Button(L10n.text("开始分析")) { startSelection() }
                         .buttonStyle(AppActionButtonStyle(kind: .primary))
                 }
             }
@@ -2544,6 +2664,11 @@ struct AgentStorageView: View {
             guard snapshot.providers.contains(where: { $0.provider == requestedProvider }),
                   let dataset = index.dataset else {
                 indexTask = nil
+                // A snapshot for another tool must never replace a map detail.
+                if initialProvider == requestedProvider, providerExitAction != nil {
+                    isProjecting = false
+                    return
+                }
                 leaveProvider()
                 return
             }
@@ -3153,7 +3278,7 @@ private struct ClaudeNodeRuntimeBar: View {
             Button {
                 model.refresh()
             } label: {
-                Image(systemName: "arrow.clockwise")
+                InstrumentGlyph.refresh.icon(16)
             }
             .buttonStyle(.plain)
             .help(L10n.text("重新检测"))
@@ -3621,6 +3746,7 @@ private struct AgentStorageProviderOverviewRow: View {
         case .codex: Color(red: 0.08, green: 0.55, blue: 0.43)
         case .claude: Color(red: 0.82, green: 0.39, blue: 0.18)
         case .openCode: Color(red: 0.30, green: 0.42, blue: 0.82)
+        case .gemini, .ollama, .lmStudio, .huggingFace: InstrumentInk.accent
         }
     }
 
@@ -3677,7 +3803,7 @@ private struct AgentStorageProviderOverviewRow: View {
     private var statusHelp: String {
         switch item.summary.supportStatus {
         case .notInstalled:
-            return L10n.text("未发现 Codex、Claude 或 OpenCode 的 CLI/Desktop 数据目录；其他已安装 Agent 仍可正常分析。")
+            return L10n.text("未安装或未发现数据")
         case .unsupportedFormat:
             return L10n.text("已统计此 Agent 的物理占用，但无法解析当前版本的聊天索引。全局和未归属数据仍可查看。")
         case .partial where item.summary.unsupportedSourceCount > 0:
@@ -3893,7 +4019,7 @@ private struct AgentStorageFilterPopover: View {
 
     private var projectSearchField: some View {
         HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass")
+            InstrumentGlyph.search.icon(15)
                 .foregroundStyle(.secondary)
             TextField(L10n.text("搜索项目"), text: $projectQuery)
                 .textFieldStyle(.plain)
@@ -3924,7 +4050,7 @@ private struct AgentStorageFilterPopover: View {
 
         if filteredRepositoryProjects.isEmpty, !projectQuery.isEmpty {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
+                InstrumentGlyph.search.icon(15)
                 Text(L10n.text("没有匹配的项目"))
             }
             .font(.caption)
@@ -4539,6 +4665,8 @@ private extension AgentStorageSourceKind {
         switch self {
         case .codexHome, .claudeCode, .openCode: "terminal"
         case .codexDesktop, .claudeDesktop: "macwindow"
+        case .localChats: "bubble.left.and.bubble.right"
+        case .modelLibrary: "externaldrive"
         case .claudeDesktopAgent: "point.3.connected.trianglepath.dotted"
         case .rebuildableCache: "arrow.trianglehead.2.clockwise.rotate.90"
         }
@@ -4570,7 +4698,7 @@ struct AgentStorageProviderIcon: View {
                         .resizable()
                         .renderingMode(.template)
                         .foregroundStyle(Color(red: 0.82, green: 0.39, blue: 0.18))
-                case .openCode:
+                case .openCode, .gemini, .ollama, .lmStudio, .huggingFace:
                     Image(nsImage: image)
                         .resizable()
                         .renderingMode(.original)
@@ -4591,15 +4719,12 @@ struct AgentStorageProviderIcon: View {
         case .codex: Self.codexImage
         case .claude: Self.claudeImage
         case .openCode: Self.openCodeImage
+        case .gemini, .ollama, .lmStudio, .huggingFace: nil
         }
     }
 
     private var fallbackSymbol: String {
-        switch provider {
-        case .codex: "terminal"
-        case .claude: "sparkles"
-        case .openCode: "curlybraces"
-        }
+        provider.chatSymbol
     }
 
     private static func loadImage(
@@ -4658,14 +4783,10 @@ private struct AgentStorageCleanupCompletedView: View {
                     .padding(.top, 24)
                 if let reanalyze {
                     Button(action: reanalyze) {
-                        Label(L10n.text("重新分析"), systemImage: "arrow.clockwise")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .frame(width: 220, height: 46)
-                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 8))
-                            .contentShape(Rectangle())
+                        InstrumentGlyph.refresh.label(L10n.text("重新分析"))
+                            .frame(minWidth: 140, minHeight: 38)
                     }
-                    .buttonStyle(AgentStoragePrimaryActionButtonStyle())
+                    .buttonStyle(AppActionButtonStyle(kind: .primary, size: .large))
                     .keyboardShortcut(.defaultAction)
                     .padding(.top, 24)
                     .accessibilityIdentifier("agent-storage-reanalyze-after-cleanup")
@@ -4771,255 +4892,204 @@ private struct AgentStorageCleanupCompletedView: View {
     }
 
     private var providerSymbol: String {
-        switch completion.provider {
-        case .codex: "terminal"
-        case .claude: "bubble.left.and.text.bubble.right"
-        case .openCode: "curlybraces"
-        }
+        completion.provider.chatSymbol
+    }
+}
+
+/// The map already measured disk allocation. Conversation attribution is optional
+/// and can keep running while the user returns to the source list.
+private struct AgentMapControls: View {
+    let provider: AgentStorageProvider
+    let model: AgentStorageModel
+    let hasConversations: Bool
+    let showingUsage: Bool
+    let back: () -> Void
+    let toggle: () -> Void
+    let start: () -> Void
+    private var running: Bool { model.isRunningDetail(provider) }
+    private var paused: Bool { model.pausedProviders.contains(provider) }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: back) {
+                Label(L10n.text("返回空间地图"), systemImage: "chevron.left")
+            }.buttonStyle(AppActionButtonStyle(kind: .secondary))
+                .accessibilityIdentifier("agent-map-back")
+                .keyboardShortcut("[", modifiers: .command)
+            Spacer(minLength: 0)
+            if running {
+                let progress = model.progressByProvider[provider]
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text(paused ? L10n.text("已暂停") : progress.map(StorageSourceActivityPresentation.agentPhaseTitle) ?? L10n.text("正在定位数据位置"))
+                        .font(.callout.weight(.medium))
+                    if let progress {
+                        Text(StorageSourceActivityPresentation.agentWorkDetail(progress))
+                            .font(.caption).foregroundStyle(InstrumentInk.secondary).monospacedDigit()
+                    }
+                }.lineLimit(1).truncationMode(.middle)
+                Button { model.setPaused(!paused, for: provider) } label: {
+                    (paused ? InstrumentGlyph.play : .pause).label(paused ? L10n.text("继续分析") : L10n.text("暂停分析"))
+                }.buttonStyle(AppActionButtonStyle(kind: .primary))
+                    .accessibilityIdentifier("agent-map-pause")
+                Button { model.stopDetail(provider) } label: { InstrumentGlyph.stop.label(L10n.text("停止分析")) }
+                    .buttonStyle(AppActionButtonStyle(kind: .secondary))
+                    .accessibilityIdentifier("agent-map-stop")
+            } else {
+                if let error = model.refreshErrorsByProvider[provider] ?? failure {
+                    StatusNotice(messages: [error], summary: L10n.text("无法完成 AI 空间分析"), showsCount: false,
+                                 symbol: "exclamationmark.triangle", tint: InstrumentInk.caution)
+                } else if model.stoppedProviders.contains(provider) {
+                    Text(L10n.text("扫描已停止")).font(.callout).foregroundStyle(InstrumentInk.secondary)
+                }
+                if hasConversations {
+                    Button(action: toggle) {
+                        Text(showingUsage ? L10n.text("聊天") : L10n.text("占用概览"))
+                    }.buttonStyle(AppActionButtonStyle(kind: .secondary))
+                }
+                Button(action: start) {
+                    InstrumentGlyph.conversations.label(hasConversations ? L10n.text("刷新聊天分析") : L10n.text("按聊天分析"))
+                }.buttonStyle(AppActionButtonStyle(kind: .primary))
+                    .disabled(model.isScanning)
+                    .accessibilityIdentifier("agent-storage-start-analysis")
+                    .help(L10n.text("开始读取并测量 AI Agent 数据"))
+            }
+        }.padding(.horizontal, 20).frame(height: 60).background(InstrumentInk.canvas)
+    }
+    private var failure: String? {
+        if case .failed(let message) = model.state, model.snapshot == nil { return message }
+        return nil
+    }
+}
+
+private struct AgentMeasuredUsage: View {
+    let provider: AgentStorageProvider
+    let result: StorageSourceResult?
+    @AppStorage(AgentStoragePreferences.hidePrivateDetailsKey) private var privacy = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 14) {
+                    AgentStorageProviderIcon(provider: provider, size: 40)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(provider.displayName).font(.title2.weight(.semibold))
+                        Text(L10n.text("占用概览")).foregroundStyle(InstrumentInk.secondary)
+                    }
+                    Spacer()
+                    if let result {
+                        Text(AgentStorageSizeFormatter.string(result.allocatedBytes))
+                            .font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit()
+                    }
+                }
+                if let result, !result.components.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(result.components) { component in
+                            row(component, total: result.allocatedBytes)
+                        }
+                    }.background(InstrumentInk.surface, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(InstrumentInk.separator) }
+                } else {
+                    Text(L10n.text("尚未生成可显示的结果")).foregroundStyle(InstrumentInk.secondary)
+                }
+                InstrumentGlyph.shield.label(L10n.text("按聊天分析仅在本机进行，可暂停或返回空间地图。"), size: 15)
+                    .font(.callout).foregroundStyle(InstrumentInk.secondary)
+            }.padding(24).frame(maxWidth: 1080)
+                .frame(maxWidth: .infinity)
+        }.background(InstrumentInk.canvas)
+    }
+
+    private func row(_ component: StorageComponent, total: UInt64) -> some View {
+        HStack(spacing: 14) {
+            (component.isProtected ? InstrumentGlyph.shield : .archive).icon(19).foregroundStyle(InstrumentInk.accent)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(privacy ? L10n.text(component.title) : component.rootDisplayName).fontWeight(.medium)
+                Text(privacy ? L10n.number(component.entryCount) + "  ·  " + L10n.text("文件系统条目") : component.rootPath ?? L10n.text(component.title))
+                    .font(.caption).foregroundStyle(InstrumentInk.secondary).truncationMode(.middle)
+            }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            GeometryReader { proxy in
+                Capsule().fill(InstrumentInk.track).overlay(alignment: .leading) {
+                    Capsule().fill(InstrumentInk.meter).frame(width: proxy.size.width * min(1, Double(component.allocatedBytes) / Double(max(1, total))))
+                }
+            }.frame(width: 104, height: 5).accessibilityHidden(true)
+            Text(AgentStorageSizeFormatter.string(component.allocatedBytes)).monospacedDigit().fontWeight(.semibold)
+                .frame(width: 94, alignment: .trailing)
+            if !privacy, let path = component.rootPath {
+                StorageFinderButton(path: path)
+            }
+        }.frame(height: 58).padding(.horizontal, 16)
+            .overlay(alignment: .bottom) { Divider().padding(.leading, 49).opacity(0.6) }
     }
 }
 
 private struct AgentStorageAnalysisInvitation: View {
+    let provider: AgentStorageProvider?
     let start: () -> Void
-    @State private var isStartHovered = false
-
-    private let contentMaxWidth: CGFloat = 760
-    private let wideStepsMinimumWidth: CGFloat = 690
-    private let wideStepWidth: CGFloat = 214
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                invitationHeader
-
-                analysisSteps
-                    .padding(.top, 32)
-
-                performanceNotice
-                    .padding(.top, 30)
-
-                Button(action: start) {
-                    HStack(spacing: 11) {
-                        ZStack {
-                            Circle()
-                                .fill(.white.opacity(0.17))
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 11, weight: .bold))
-                                .offset(x: 1)
-                        }
-                        .frame(width: 28, height: 28)
-
-                        Text(L10n.text("开始分析"))
-                            .font(.headline)
-
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 12, weight: .semibold))
-                            .opacity(0.78)
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 0) {
+                    if let provider {
+                        AgentStorageProviderIcon(provider: provider, size: 46)
+                    } else {
+                        InstrumentGlyph.projects.icon(46, weight: 1.4).foregroundStyle(InstrumentInk.accent)
                     }
-                    .foregroundStyle(.white)
-                    .frame(width: 240, height: 52)
-                    .background(
-                        Color.accentColor.opacity(isStartHovered ? 0.92 : 1),
-                        in: RoundedRectangle(cornerRadius: 8)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(.white.opacity(0.18), lineWidth: 1)
+                    Text(title).font(.system(size: 23, weight: .semibold))
+                        .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader).padding(.top, 16)
+                    VStack(spacing: 18) {
+                        step(.conversations, L10n.text("建立聊天关系"), L10n.text("关联主聊天、子代理与项目"))
+                        step(.meter, L10n.text("测量实际占用"), L10n.text("读取文件系统分配空间"))
+                        step(.layers, L10n.text("整理空间归属"), L10n.text("区分聊天、全局与未归属数据"))
+                    }.fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 258).padding(.vertical, 30)
+                    Button(action: start) {
+                        HStack(spacing: 8) {
+                            InstrumentGlyph.scope.icon(17, weight: 1.9)
+                            Text(L10n.text("开始分析")).font(.body.weight(.semibold))
+                        }.padding(.horizontal, 22).frame(minWidth: 158, minHeight: 38)
                     }
-                    .visualEffectShadow(
-                        color: Color.accentColor.opacity(isStartHovered ? 0.30 : 0.20),
-                        radius: isStartHovered ? 12 : 7,
-                        y: isStartHovered ? 5 : 3
-                    )
-                }
-                .buttonStyle(AgentStoragePrimaryActionButtonStyle())
-                .keyboardShortcut(.defaultAction)
-                .onHover { isStartHovered = $0 }
-                .padding(.top, 26)
-                .accessibilityHint(L10n.text("开始读取并测量 AI Agent 数据"))
-                .accessibilityIdentifier("agent-storage-start-analysis")
-
-                privacyNotice
-                    .padding(.top, 12)
+                    .buttonStyle(AnalysisStartStyle()).keyboardShortcut(.defaultAction)
+                    .accessibilityHint(L10n.text("开始读取并测量 AI Agent 数据"))
+                    .accessibilityIdentifier("agent-storage-start-analysis")
+                    VStack(spacing: 8) {
+                        Text(L10n.text("分析会增加 CPU 与磁盘读取，可随时停止。"))
+                        InstrumentGlyph.shield.label(L10n.text("分析完全在本机进行；不会上传标题、路径或占用数据。"), size: 14)
+                    }.font(.callout).foregroundStyle(InstrumentInk.secondary)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.top, 20)
+                }.padding(26).frame(maxWidth: .infinity, minHeight: geometry.size.height)
             }
-            .frame(maxWidth: contentMaxWidth)
-            .frame(maxWidth: .infinity, alignment: .top)
-            .padding(.horizontal, 32)
-            .padding(.vertical, 52)
-        }
-        .background(Color(nsColor: .windowBackgroundColor))
+        }.foregroundStyle(InstrumentInk.strong).background(InstrumentInk.canvas)
     }
 
-    private var invitationHeader: some View {
-        VStack(spacing: 14) {
-            analysisSymbol
-                .accessibilityHidden(true)
-
-            VStack(spacing: 6) {
-                Text(L10n.text("尚未分析 AI Agent 空间"))
-                    .font(.title2.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                Text(L10n.text("分析 Codex、Claude 和 OpenCode 的聊天、子代理与全局运行时"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .top)
+    private var title: String {
+        if let provider { return L10n.format("分析 %@ 的存储空间", provider.displayName) }
+        return L10n.text("尚未分析 AI Agent 空间")
     }
 
-    private var performanceNotice: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "speedometer")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.orange)
-                .frame(width: 20, height: 20)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(L10n.text("性能提示"))
-                    .font(.callout.weight(.semibold))
-                Text(L10n.text("分析会增加 CPU 与磁盘读取，可随时停止。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+    private func step(_ glyph: InstrumentGlyph, _ title: String, _ detail: String) -> some View {
+        HStack(spacing: 15) {
+            glyph.icon(24, weight: 1.6).foregroundStyle(InstrumentInk.accent)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body.weight(.medium))
+                Text(detail).font(.callout).foregroundStyle(InstrumentInk.secondary)
             }
-        }
-        .padding(15)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.orange.opacity(0.18), lineWidth: 1)
-        }
-    }
-
-    private var privacyNotice: some View {
-        Label(
-            L10n.text("分析完全在本机进行；不会上传标题、路径或占用数据。"),
-            systemImage: "lock.shield"
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .center)
-    }
-
-    private var analysisSymbol: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color.accentColor.opacity(0.12))
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.accentColor.opacity(0.20), lineWidth: 1)
-            Image(systemName: "externaldrive.fill")
-                .font(.system(size: 29, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-            ZStack {
-                Circle().fill(Color.accentColor)
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 25, height: 25)
-            .overlay {
-                Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 3)
-            }
-            .offset(x: 25, y: 24)
-        }
-        .frame(width: 72, height: 72)
-    }
-
-    private var analysisSteps: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 24) {
-                wideAnalysisStep(
-                    symbol: "point.3.connected.trianglepath.dotted",
-                    title: "建立聊天关系",
-                    detail: "关联主聊天、子代理与项目"
-                )
-                wideAnalysisStep(
-                    symbol: "internaldrive",
-                    title: "测量实际占用",
-                    detail: "读取文件系统分配空间"
-                )
-                wideAnalysisStep(
-                    symbol: "square.3.layers.3d",
-                    title: "整理空间归属",
-                    detail: "区分聊天、全局与未归属数据"
-                )
-            }
-            .frame(minWidth: wideStepsMinimumWidth, maxWidth: .infinity, alignment: .topLeading)
-
-            VStack(alignment: .leading, spacing: 16) {
-                compactAnalysisStep(
-                    symbol: "point.3.connected.trianglepath.dotted",
-                    title: "建立聊天关系",
-                    detail: "关联主聊天、子代理与项目"
-                )
-                compactAnalysisStep(
-                    symbol: "internaldrive",
-                    title: "测量实际占用",
-                    detail: "读取文件系统分配空间"
-                )
-                compactAnalysisStep(
-                    symbol: "square.3.layers.3d",
-                    title: "整理空间归属",
-                    detail: "区分聊天、全局与未归属数据"
-                )
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(maxWidth: .infinity, alignment: .center)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func wideAnalysisStep(
-        symbol: String,
-        title: String,
-        detail: String
-    ) -> some View {
-        analysisStepContent(symbol: symbol, title: title, detail: detail)
-            .frame(width: wideStepWidth, alignment: .topLeading)
-            .frame(minHeight: 58, alignment: .topLeading)
-    }
-
-    private func compactAnalysisStep(
-        symbol: String,
-        title: String,
-        detail: String
-    ) -> some View {
-        analysisStepContent(symbol: symbol, title: title, detail: detail)
-            .frame(minHeight: 58, alignment: .topLeading)
-    }
-
-    private func analysisStepContent(
-        symbol: String,
-        title: String,
-        detail: String
-    ) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 24, height: 24)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(L10n.text(title))
-                    .font(.callout.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(L10n.text(detail))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
+        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
     }
 }
 
-private struct AgentStoragePrimaryActionButtonStyle: ButtonStyle {
+private struct AnalysisStartStyle: ButtonStyle {
+    @State private var hovering = false
+    @Environment(\.instrumentReduceMotion) private var reduced
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .brightness(configuration.isPressed ? -0.06 : 0)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .foregroundStyle(InstrumentInk.onPrimary)
+            .background(hovering ? InstrumentInk.accent : InstrumentInk.primaryButton,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle()).onHover { hovering = $0 }
+            .opacity(configuration.isPressed ? 0.84 : 1)
+            .scaleEffect(configuration.isPressed && !reduced ? 0.98 : 1)
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: hovering)
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: configuration.isPressed)
     }
 }
 
@@ -5479,9 +5549,7 @@ private struct AgentStorageLiveProgressView: View {
     }
 
     private func providerProgressTint(_ provider: AgentStorageProvider) -> Color {
-        let palette: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .indigo, .yellow]
-        let index = AgentStorageProvider.allCases.firstIndex(of: provider) ?? 0
-        return palette[index % palette.count]
+        InstrumentInk.rank(AgentStorageProvider.allCases.firstIndex(of: provider) ?? 0)
     }
 
     @ViewBuilder
@@ -5690,7 +5758,7 @@ private struct AgentStorageLiveProgressView: View {
     private var phaseContext: String {
         switch progress.phase {
         case .discoveringSources:
-            L10n.text("正在检查 Codex、Claude、OpenCode 与自定义数据位置")
+            L10n.text("正在定位数据位置")
         case .readingMetadata:
             L10n.text("正在建立主聊天、子代理与项目关系")
         case .measuringEntries:
@@ -5865,7 +5933,7 @@ private struct AgentStorageTransientDetail: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
-                Image(systemName: "sidebar.right")
+                InstrumentGlyph.panel.icon(17)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Text(L10n.text("详情"))
@@ -5988,7 +6056,9 @@ private struct AgentStorageDetailView: View {
         switch provider {
         case .codex:
             return L10n.text("包含主聊天及递归子代理的独占文件，以及按 Codex 日志记录归入此聊天的数据库估算。")
-        case .claude, .openCode:
+        case .gemini, .lmStudio, .huggingFace:
+            return L10n.text("只统计已验证的本地对话文件。模型与共享缓存单独计量。")
+        case .claude, .openCode, .ollama:
             return L10n.text("包含主聊天及递归子代理的独占文件，以及按 Agent 会话记录归入此聊天的数据库估算。")
         }
     }
@@ -6369,10 +6439,7 @@ private struct AgentStorageDetailView: View {
             }
             Spacer(minLength: 6)
             if let path {
-                Button { reveal(path) } label: { Image(systemName: "folder") }
-                    .buttonStyle(AppIconButtonStyle(size: 30, isFramed: false))
-                    .help(L10n.text("在 Finder 中显示"))
-                    .accessibilityLabel(L10n.text("在 Finder 中显示"))
+                StorageFinderButton(path: path)
             }
         }
     }
@@ -6481,10 +6548,6 @@ private struct AgentStorageDetailView: View {
         return hidesPrivateDetails ? "\(provider.displayName) \(fallback)" : title
     }
 
-    private func reveal(_ path: String) {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-    }
-
     private func shortIdentifier(_ value: String) -> String {
         value.count > 20 ? "\(value.prefix(10))…\(value.suffix(6))" : value
     }
@@ -6507,11 +6570,17 @@ enum AgentStorageSizeFormatter {
 }
 
 extension AgentStorageProvider {
-    var displayName: String {
+    var displayName: String { productName }
+
+    var chatSymbol: String {
         switch self {
-        case .codex: "Codex"
-        case .claude: "Claude"
-        case .openCode: "OpenCode"
+        case .gemini: "sparkle"
+        case .ollama: "cpu"
+        case .lmStudio: "waveform.path.ecg.rectangle"
+        case .huggingFace: "face.smiling"
+        case .codex: "terminal"
+        case .claude: "bubble.left.and.text.bubble.right"
+        case .openCode: "curlybraces"
         }
     }
 }

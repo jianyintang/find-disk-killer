@@ -4,6 +4,23 @@ public enum AgentStorageProvider: String, CaseIterable, Codable, Hashable, Ident
     case codex
     case claude
     case openCode
+    case gemini, ollama, lmStudio, huggingFace
+
+    public var productName: String {
+        switch self {
+        case .codex: "Codex"
+        case .claude: "Claude"
+        case .openCode: "OpenCode"
+        case .gemini: "Gemini CLI"
+        case .ollama: "Ollama"
+        case .lmStudio: "LM Studio"
+        case .huggingFace: "Hugging Face"
+        }
+    }
+
+    public var supportsConversationCleanup: Bool {
+        self == .codex || self == .claude || self == .openCode
+    }
 
     public var id: String { rawValue }
 }
@@ -15,6 +32,7 @@ public enum AgentStorageSourceKind: String, Codable, Hashable, Sendable {
     case claudeDesktop
     case claudeDesktopAgent
     case openCode
+    case localChats, modelLibrary
     case rebuildableCache
 }
 

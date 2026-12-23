@@ -2067,3 +2067,109 @@ private func cleanupIdentity(_ url: URL) -> [UInt64] {
 private enum FixtureDatabaseError: Error {
     case sqliteFailure
 }
+
+@Test func localConversationAdaptersPreserveIdentityAndBalance() async throws {
+    let home = makeTemporaryRoot()
+    defer { try? FileManager.default.removeItem(at: home) }
+    func write(_ path: String, _ value: String) throws {
+        let file = home.appending(path: path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(value.utf8).write(to: file)
+    }
+    let chats = ".gemini/tmp/demo/chats/"
+    try write(chats + "session-1.json", #"{"sessionId":"one","projectHash":"abc","messages":[{"type":"user","content":"First"}]}"#)
+    try write(chats + "session-1.jsonl", #"""
+        {"sessionId":"one","projectHash":"abc","directories":["/demo"]}
+        {"type":"user","content":[{"text":"First"}]}
+        """#)
+    try write(chats + "session-2.jsonl", #"""
+        {"sessionId":"two","projectHash":"abc"}
+        {"type":"user","content":"Second"}
+        """#)
+    try write(chats + "one/child.jsonl", #"""
+        {"sessionId":"child","projectHash":"abc","kind":"subagent"}
+        {"type":"user","content":"Helper"}
+        """#)
+    try write(chats + "one/wrong.jsonl", #"""
+        {"sessionId":"wrong","projectHash":"other","kind":"subagent"}
+        {"type":"user","content":"Unverified"}
+        """#)
+    try write(chats + "bad.json", "{")
+    try write(".gemini/tmp/demo/elsewhere.json", #"{"sessionId":"other","projectHash":"abc","messages":[{"type":"user","content":"No"}]}"#)
+    try FileManager.default.createSymbolicLink(at: home.appending(path: chats + "alias.json"),
+        withDestinationURL: home.appending(path: ".gemini/tmp/demo/elsewhere.json"))
+    try write(".lmstudio/conversations/group/one.json", #"{"name":"Local chat","createdAt":1,"tokenCount":3,"messages":[{"versions":[{"role":"user"}]}]}"#)
+    try write(".lmstudio/conversations/untitled.json", #"{"name":null,"createdAt":1,"tokenCount":2,"messages":[{"role":"user","content":"Untitled question"}]}"#)
+    try write(".lmstudio/models/large.model", String(repeating: "a", count: 80000))
+    try write("chat_history/org/model/chat_2026.json", #"{"settings":{"model_id":"org/model"},"chat_history":[{"role":"user","content":"Question"}]}"#)
+    try write(".cache/huggingface/hub/config.json", #"{"settings":{},"chat_history":[{"role":"user","content":"No"}]}"#)
+    let snapshot = try await AgentStorageScanner(configuration: .init(homeDirectory: home)).scan()
+    #expect(snapshot.families.filter { $0.provider == .gemini }.map(\.nativeThreadID).sorted() == ["one", "two"])
+    #expect(snapshot.families.first { $0.nativeThreadID == "one" }?.artifactCount == 3)
+    #expect(snapshot.families.first { $0.nativeThreadID == "one" }?.subagents.map(\.nativeID) == ["child"])
+    #expect(snapshot.families.filter { $0.provider == .lmStudio }.map(\.title).sorted() == ["Local chat", "Untitled question"])
+    #expect(snapshot.families.first { $0.provider == .huggingFace }?.title == "Question")
+    #expect(snapshot.families.count == 5)
+    #expect(snapshot.families.allSatisfy { $0.cleanupArtifacts.isEmpty && $0.attributedBytes > 0 && $0.attributedBytes < 80000 })
+    #expect(snapshot.coverage.reconciliationDelta == 0)
+    #expect(snapshot.providers.first { $0.provider == .gemini }?.supportStatus == .partial)
+}
+
+@Test func ollamaChatDatabaseIsReadOnlyAndSharedStorageIsNotDoubleCounted() async throws {
+    let home = makeTemporaryRoot()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let app = home.appending(path: "Library/Application Support/Ollama")
+    try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+    let db = app.appending(path: "db.sqlite")
+    do {
+        var database: OpaquePointer?
+        #expect(sqlite3_open(db.path, &database) == SQLITE_OK)
+        let handle = try #require(database)
+        defer { sqlite3_close_v2(handle) }
+        try executeSQL(handle, """
+            CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT, created_at TIMESTAMP);
+            CREATE TABLE messages (chat_id TEXT, role TEXT, content TEXT, thinking TEXT, updated_at TIMESTAMP);
+            INSERT INTO chats VALUES ('A','First','2026-04-12'), ('B','Second','2026-04-14');
+            INSERT INTO messages VALUES ('A','user','hello',NULL,'2026-04-13'), ('B','assistant','hi','think','2026-04-15');
+            """)
+    }
+    let bytes = try Data(contentsOf: db)
+    let snapshot = try await AgentStorageScanner(configuration: .init(homeDirectory: home, includesDesktopData: true)).scan()
+    #expect(snapshot.families.map(\.databaseAttributedBytes).sorted() == [5,7])
+    #expect(snapshot.families.allSatisfy { $0.provider == .ollama && $0.cleanupArtifacts.isEmpty })
+    #expect(snapshot.coverage.reconciliationDelta == 0)
+    #expect(try Data(contentsOf: db) == bytes)
+}
+
+@Test func modelLibraryAloneNeverCreatesConversation() async throws {
+    let home = makeTemporaryRoot()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let hub = home.appending(path: ".cache/huggingface/hub")
+    try FileManager.default.createDirectory(at: hub, withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: hub.appending(path: "chat.json"))
+    let snapshot = try await AgentStorageScanner(configuration: .init(homeDirectory: home)).scan()
+    #expect(snapshot.families.isEmpty)
+    #expect(snapshot.providers.first { $0.provider == .huggingFace }?.supportStatus == .noConversationSource)
+}
+
+@Test func emptyDraftsAndNotificationOnlyGeminiFilesAreNotFormatErrors() async throws {
+    let home = makeTemporaryRoot()
+    defer { try? FileManager.default.removeItem(at: home) }
+    for (path, body) in [
+        (".lmstudio/conversations/draft.json", #"{"createdAt":1,"name":null,"messages":[],"tokenCount":0}"#),
+        (".gemini/tmp/demo/chats/session.json", #"{"sessionId":"notice","projectHash":"abc","messages":[{"type":"info"},{"type":"error"}]}"#)
+    ] {
+        let file = home.appending(path: path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(body.utf8).write(to: file)
+    }
+    let result = try await AgentStorageScanner(configuration: .init(homeDirectory: home)).scan()
+    for provider in [AgentStorageProvider.gemini, .lmStudio] {
+        let summary = try #require(result.providers.first { $0.provider == provider })
+        #expect(summary.supportStatus == .noConversationSource)
+        #expect(summary.issueCount == 0)
+        #expect(summary.threadCount == 0)
+        #expect(summary.exclusiveBytes > 0)
+    }
+    #expect(result.coverage.reconciliationDelta == 0)
+}

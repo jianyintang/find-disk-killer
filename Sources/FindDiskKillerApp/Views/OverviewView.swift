@@ -83,20 +83,20 @@ private enum OverviewMetric: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
     var title: String { L10n.text(rawValue) }
-    var symbol: String {
+    var glyph: InstrumentGlyph {
         switch self {
-        case .cpu: "cpu"
-        case .network: "arrow.up.arrow.down"
-        case .memory: "memorychip"
-        case .disk: "internaldrive"
+        case .cpu: .chip
+        case .network: .transfer
+        case .memory: .memory
+        case .disk: .drive
         }
     }
     var tint: Color {
         switch self {
-        case .cpu: .blue
+        case .cpu: InstrumentInk.accent
         case .network: InstrumentDesign.ColorRole.diskWrite
         case .memory: InstrumentDesign.ColorRole.memory
-        case .disk: .indigo
+        case .disk: InstrumentInk.secondary
         }
     }
 }
@@ -392,7 +392,7 @@ struct DashboardLayout: View {
                     if let snapshot {
                         if paused, let time = snapshot.time {
                             Label { Text(L10n.date(time, date: .omitted, time: .standard)) } icon: { Image(systemName: "pause.circle.fill") }
-                                .foregroundStyle(.orange).help(L10n.date(time, date: .abbreviated, time: .standard))
+                                .foregroundStyle(InstrumentInk.caution).help(L10n.date(time, date: .abbreviated, time: .standard))
                         } else {
                             status(snapshot.health).padding(.horizontal, 9).frame(height: 24)
                                 .background(statusTint(snapshot.health).opacity(0.09), in: Capsule())
@@ -405,12 +405,12 @@ struct DashboardLayout: View {
                     .frame(width: compact ? 212 : 242).disabled(paused)
                 let label = L10n.text(paused ? "返回实时" : "暂停实时跟随")
                 Button(action: toggle) {
-                    Label(label, systemImage: paused ? "play.fill" : "pause.fill")
+                    (paused ? InstrumentGlyph.play : .pause).label(label, size: 14)
                         .labelStyle(DashboardLabelStyle(iconOnly: compact))
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(paused ? Color.white : Color.primary)
+                        .foregroundStyle(paused ? InstrumentInk.onPrimary : InstrumentInk.strong)
                         .padding(.horizontal, 12).frame(height: 32)
-                        .background(paused ? Color.blue : InstrumentDesign.Palette.canvasRaised, in: RoundedRectangle(cornerRadius: 10))
+                        .background(paused ? InstrumentInk.primaryButton : InstrumentDesign.Palette.canvasRaised, in: RoundedRectangle(cornerRadius: 10))
                 }.buttonStyle(SidebarItemStyle()).disabled(snapshot?.time == nil || snapshot?.health == .stopped)
                     .help(label).accessibilityLabel(label).accessibilityIdentifier("dashboard.follow")
                     .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: paused)
@@ -422,17 +422,17 @@ struct DashboardLayout: View {
         switch health {
         case .normal: InstrumentDesign.ColorRole.diskWrite
         case .unavailable: .red
-        case .elevated: .orange
+        case .elevated: InstrumentInk.caution
         default: .secondary
         }
     }
 
     @ViewBuilder private func status(_ health: MonitorHealth) -> some View {
         switch health {
-        case .normal: Label(L10n.text("实时监测"), systemImage: "waveform").foregroundStyle(InstrumentDesign.ColorRole.diskWrite)
+        case .normal: InstrumentGlyph.activity.label(L10n.text("实时监测")).foregroundStyle(InstrumentDesign.ColorRole.diskWrite)
         case .starting: Text(L10n.text("正在建立采样")).foregroundStyle(.secondary)
         case .stopped: Text(L10n.text("采集已停止")).foregroundStyle(.secondary)
-        case .elevated: Label(L10n.text("发现持续磁盘活动"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        case .elevated: Label(L10n.text("发现持续磁盘活动"), systemImage: "exclamationmark.triangle").foregroundStyle(InstrumentInk.caution)
         case .unavailable: Label(L10n.text("采集需要处理"), systemImage: "exclamationmark.circle").foregroundStyle(.red)
         }
     }
@@ -441,7 +441,7 @@ struct DashboardLayout: View {
         let layout = compact ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 15))
         return layout {
             VStack(alignment: .leading, spacing: 5) {
-                Label(L10n.text("磁盘写入 · 最近 5 秒"), systemImage: "arrow.down.to.line.compact")
+                InstrumentGlyph.write.label(L10n.text("磁盘写入 · 最近 5 秒"))
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(InstrumentDesign.ColorRole.diskWrite)
                     .lineLimit(1).minimumScaleFactor(0.77)
                 if let snapshot {
@@ -451,16 +451,16 @@ struct DashboardLayout: View {
                 else { DashboardShape(width: 134, height: width >= 900 ? 56 : 43) }
             }.frame(maxWidth: .infinity, alignment: .leading)
             VStack(spacing: compact ? 6 : 9) {
-                pair("读取 · 5 秒", "arrow.up.right", snapshot?.read.map(ByteRateFormatter.rate))
-                pair("区间写入峰值", "chart.line.uptrend.xyaxis", window?.peak.map(ByteRateFormatter.rate))
-                pair("物理设备", "internaldrive", snapshot.map { L10n.number($0.physicalCount) })
+                pair("读取 · 5 秒", .read, snapshot?.read.map(ByteRateFormatter.rate))
+                pair("区间写入峰值", .history, window?.peak.map(ByteRateFormatter.rate))
+                pair("物理设备", .drive, snapshot.map { L10n.number($0.physicalCount) })
             }.frame(maxWidth: .infinity)
         }.frame(width: compact ? nil : width >= 900 ? min(width * 0.21, 278) : 184)
     }
 
-    private func pair(_ key: String, _ symbol: String, _ value: String?) -> some View {
+    private func pair(_ key: String, _ glyph: InstrumentGlyph, _ value: String?) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: symbol).frame(width: 14).foregroundStyle(.secondary).accessibilityHidden(true)
+            glyph.icon(14).foregroundStyle(.secondary).accessibilityHidden(true)
             Text(L10n.text(key)).foregroundStyle(.secondary)
             Spacer(minLength: 0)
             if snapshot == nil { DashboardShape(width: 50) }
@@ -498,7 +498,7 @@ struct DashboardLayout: View {
                     HStack(spacing: 6) {
                         if !compact { Text(L10n.text("查看应用详情")) }
                         Image(systemName: "arrow.up.right")
-                    }.font(.subheadline.weight(.medium)).foregroundStyle(.blue)
+                    }.font(.subheadline.weight(.medium)).foregroundStyle(InstrumentInk.accent)
                 }.lineLimit(1).padding(.horizontal, 18).frame(height: 48).contentShape(Rectangle())
             }.buttonStyle(SidebarItemStyle()).accessibilityIdentifier("dashboard.writer")
         } else {
@@ -538,7 +538,7 @@ struct DashboardLayout: View {
             HStack(spacing: 6) {
                 layout {
                     HStack(spacing: 5) {
-                        Image(systemName: kind.symbol).foregroundStyle(kind.tint).accessibilityHidden(true)
+                        kind.glyph.icon(15).foregroundStyle(kind.tint).accessibilityHidden(true)
                         Text(L10n.text(title)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
                     }.font(.system(size: 12, weight: .medium))
                     if inline { Spacer(minLength: 0) }
@@ -691,7 +691,7 @@ private struct CompactApplications: View {
                         }.foregroundStyle(.secondary).font(.caption).monospacedDigit()
                             .padding(.horizontal, 8).frame(height: 21).background(.secondary.opacity(0.07), in: Capsule())
                     }
-                    if hovering && !paused && revision != snapshot.processRevision { Text(L10n.text("有更新")).foregroundStyle(.blue) }
+                    if hovering && !paused && revision != snapshot.processRevision { Text(L10n.text("有更新")).foregroundStyle(InstrumentInk.accent) }
                 }
                 Spacer(minLength: 0)
                 if !wide {
@@ -705,7 +705,7 @@ private struct CompactApplications: View {
                         .menuStyle(.borderlessButton).labelStyle(.iconOnly).fixedSize().help(L10n.text("排序方式"))
                 }
                 Button(action: showAll) { HStack { Text(L10n.text("全部应用")); Image(systemName: "chevron.right") } }
-                    .buttonStyle(.link)
+                    .buttonStyle(.plain).foregroundStyle(InstrumentInk.accent)
             }.font(.subheadline).lineLimit(1).padding(.horizontal, 18).frame(height: 46)
             HStack(spacing: 12) {
                 heading("应用", .name).frame(maxWidth: .infinity, alignment: .leading)
@@ -762,7 +762,7 @@ private struct CompactApplications: View {
             HStack(spacing: 12) {
                 if let item {
                     if case let .process(process) = item { ProcessIcon(process: process, size: 23) }
-                    else { Image(systemName: "internaldrive").frame(width: 23) }
+                    else { InstrumentGlyph.drive.icon(18).frame(width: 23) }
                     Text(item.displayName).fontWeight(.medium).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
                     if width >= 930 {
                         GeometryReader { proxy in
@@ -1296,7 +1296,7 @@ struct ProcessTable: View {
         .frame(height: 42)
         .background(InstrumentDesign.ColorRole.diskRead.opacity(0.028))
         .overlay(alignment: .leading) {
-            Label(L10n.text("全盘 I/O 合计"), systemImage: "internaldrive")
+            InstrumentGlyph.drive.label(L10n.text("全盘 I/O 合计"))
                 .font(.caption).foregroundStyle(.secondary).padding(.leading, 16)
         }
         .overlay(alignment: .top) { Divider().opacity(0.65) }
@@ -1461,11 +1461,9 @@ struct ProcessTable: View {
     ) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 9) {
-                Image(systemName: "internaldrive")
-                    .font(.system(size: 13, weight: .semibold))
+                InstrumentGlyph.drive.icon(19)
                     .foregroundStyle(.secondary)
                     .frame(width: 26, height: 26)
-                    .background(.quaternary.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(presentation.displayName)
                         .foregroundStyle(.primary)
@@ -1954,7 +1952,7 @@ enum ActiveAppRow: Identifiable, Sendable {
 private struct SystemLayerExplanationView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(L10n.text("macOS 与存储层"), systemImage: "internaldrive")
+            InstrumentGlyph.drive.label(L10n.text("macOS 与存储层"))
                 .font(.headline)
             Text(L10n.text("汇总整机与可见应用之间的采样差值，包括受保护的系统服务、文件系统写回及存储层活动。"))
                 .font(.callout)
@@ -2533,7 +2531,7 @@ private struct ProcessFileActivityView: View {
                         .fixedSize()
                 }
                 Button { isObservationPaused.toggle() } label: {
-                    Image(systemName: isObservationPaused ? "play.fill" : "pause.fill")
+                    (isObservationPaused ? InstrumentGlyph.play : .pause).icon(16)
                 }
                 .buttonStyle(AppIconButtonStyle(size: 30))
                 .help(L10n.text(isObservationPaused ? "返回实时" : "暂停实时跟随"))
@@ -2702,7 +2700,7 @@ private struct ProcessFileActivityView: View {
             case .partial:
                 Label(partialStatus(snapshot), systemImage: "exclamationmark.circle")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(InstrumentInk.caution)
             case .processEnded:
                 EvidenceLabel(text: "应用已经结束，保留最后一次结果", symbol: "clock.badge.xmark")
             case .unavailable:
@@ -2754,7 +2752,7 @@ private struct ProcessFileActivityView: View {
         VStack(spacing: 0) {
             VStack(spacing: 10) {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
+                    InstrumentGlyph.search.icon(15)
                         .foregroundStyle(.secondary)
                     TextField(L10n.text("筛选位置"), text: $searchText)
                         .textFieldStyle(.plain)
@@ -2870,6 +2868,7 @@ private struct ProcessFileActivityView: View {
                                 ? "查看此目录内具体的请求读写、活跃文件和访问应用"
                                 : "请先停止当前目录的追踪"
                         ))
+                        StatusNotice(messages: [tracePreparationError].compactMap { $0 }, tint: .red)
                         Button {
                             copyPath(selectedRow.path)
                         } label: {
@@ -2884,13 +2883,6 @@ private struct ProcessFileActivityView: View {
                         }
                         .buttonStyle(AppIconButtonStyle(size: 30))
                         .help(L10n.text("在 Finder 中显示"))
-                    }
-
-                    if let tracePreparationError {
-                        Label(tracePreparationError, systemImage: "exclamationmark.circle")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .accessibilityLabel(tracePreparationError)
                     }
 
                     Divider()

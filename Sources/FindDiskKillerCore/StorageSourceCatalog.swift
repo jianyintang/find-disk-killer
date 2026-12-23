@@ -4,11 +4,11 @@ import Foundation
 public enum StorageSourceCatalog {
     public static let descriptors: [StorageSourceDescriptor] = [
         .init(id: .chrome, title: "Chrome", family: .applications, symbol: "globe", cleanupCapability: .openOfficialManager),
-        .init(id: .go, title: "Go", family: .developerTools, symbol: "shippingbox", cleanupCapability: .analysisOnly),
-        .init(id: .npm, title: "npm", family: .developerTools, symbol: "shippingbox.fill", cleanupCapability: .analysisOnly),
+        .init(id: .go, title: "Go", family: .developerTools, symbol: "shippingbox", cleanupCapability: .verifiedFiles),
+        .init(id: .npm, title: "npm", family: .developerTools, symbol: "shippingbox.fill", cleanupCapability: .verifiedFiles),
         .init(id: .pnpm, title: "pnpm", family: .developerTools, symbol: "square.grid.3x3", cleanupCapability: .analysisOnly),
-        .init(id: .bun, title: "Bun", family: .developerTools, symbol: "bolt", cleanupCapability: .analysisOnly),
-        .init(id: .pip, title: "Python / pip", family: .developerTools, symbol: "chevron.left.forwardslash.chevron.right", cleanupCapability: .analysisOnly),
+        .init(id: .bun, title: "Bun", family: .developerTools, symbol: "bolt", cleanupCapability: .verifiedFiles),
+        .init(id: .pip, title: "Python / pip", family: .developerTools, symbol: "chevron.left.forwardslash.chevron.right", cleanupCapability: .verifiedFiles),
         .init(id: .gradle, title: "Gradle", family: .developerTools, symbol: "building.columns", cleanupCapability: .analysisOnly),
         .init(id: .androidSDK, title: "Android SDK", family: .developerTools, symbol: "apps.iphone", cleanupCapability: .analysisOnly),
         .init(id: .flutter, title: "Flutter / Dart", family: .developerTools, symbol: "square.stack.3d.up", cleanupCapability: .analysisOnly),
@@ -20,11 +20,28 @@ public enum StorageSourceCatalog {
         .init(id: .vscode, title: "VS Code", family: .developerTools, symbol: "chevron.left.forwardslash.chevron.right", cleanupCapability: .verifiedFiles),
         .init(id: .cursor, title: "Cursor", family: .developerTools, symbol: "cursorarrow.rays", cleanupCapability: .verifiedFiles),
         .init(id: .simulators, title: "Simulators", family: .developerTools, symbol: "iphone.gen3", cleanupCapability: .openOfficialManager),
-        .init(id: .docker, title: "Docker Desktop", family: .containers, symbol: "shippingbox.and.arrow.backward", cleanupCapability: .analysisOnly),
-        .init(id: .podman, title: "Podman", family: .containers, symbol: "cube.transparent", cleanupCapability: .analysisOnly),
+        .init(id: .docker, title: "Docker Desktop", family: .containers, symbol: "shippingbox.and.arrow.backward", cleanupCapability: .officialTool),
+        .init(id: .podman, title: "Podman", family: .containers, symbol: "cube.transparent", cleanupCapability: .officialTool),
         .init(id: .codex, title: "Codex", family: .aiTools, symbol: "terminal", cleanupCapability: .verifiedFiles),
         .init(id: .claude, title: "Claude", family: .aiTools, symbol: "sparkles", cleanupCapability: .verifiedFiles),
         .init(id: .openCode, title: "OpenCode", family: .aiTools, symbol: "curlybraces", cleanupCapability: .analysisOnly),
+        .init(id: .swiftPM, title: "SwiftPM", family: .developerTools, symbol: "shippingbox", cleanupCapability: .analysisOnly),
+        .init(id: .yarn, title: "Yarn", family: .developerTools, symbol: "shippingbox", cleanupCapability: .analysisOnly),
+        .init(id: .maven, title: "Maven", family: .developerTools, symbol: "shippingbox", cleanupCapability: .analysisOnly),
+        .init(id: .pythonEnvs, title: "Conda / Poetry", family: .developerTools, symbol: "shippingbox", cleanupCapability: .analysisOnly),
+        .init(id: .jetBrains, title: "JetBrains", family: .developerTools, symbol: "hammer", cleanupCapability: .analysisOnly),
+        .init(id: .ollama, title: "Ollama", family: .aiTools, symbol: "cpu", cleanupCapability: .analysisOnly),
+        .init(id: .lmStudio, title: "LM Studio", family: .aiTools, symbol: "cpu", cleanupCapability: .analysisOnly),
+        .init(id: .huggingFace, title: "Hugging Face", family: .aiTools, symbol: "cpu", cleanupCapability: .analysisOnly),
+        .init(id: .gemini, title: "Gemini CLI", family: .aiTools, symbol: "sparkles", cleanupCapability: .analysisOnly),
+        .init(id: .orbStack, title: "OrbStack", family: .containers, symbol: "cube", cleanupCapability: .analysisOnly),
+        .init(id: .colima, title: "Colima / Lima", family: .containers, symbol: "cube", cleanupCapability: .analysisOnly),
+        .init(id: .safari, title: "Safari", family: .applications, symbol: "safari", cleanupCapability: .analysisOnly),
+        .init(id: .edge, title: "Microsoft Edge", family: .applications, symbol: "globe", cleanupCapability: .analysisOnly),
+        .init(id: .firefox, title: "Firefox", family: .applications, symbol: "globe", cleanupCapability: .analysisOnly),
+        .init(id: .brave, title: "Brave", family: .applications, symbol: "globe", cleanupCapability: .analysisOnly),
+        .init(id: .mobileBackup, title: "iOS / iPadOS", family: .applications, symbol: "iphone", cleanupCapability: .analysisOnly),
+        .init(id: .folders, title: "自选目录", family: .workspaces, symbol: "folder", cleanupCapability: .analysisOnly),
         .init(id: .workspace, title: "Git Workspaces", family: .workspaces, symbol: "arrow.triangle.branch", cleanupCapability: .analysisOnly)
     ]
 
@@ -45,6 +62,7 @@ public enum StorageSourceCatalog {
             environment: configuration.environment,
             fileManager: fileManager
         )
+        addReadOnlyLocations(to: &definitions, home: home, configuration: configuration)
         let agentLocations = configuration.agentDataLocations ?? AgentDataLocationDiscovery(
             configuration: .init(
                 homeDirectory: home,
@@ -58,12 +76,8 @@ public enum StorageSourceCatalog {
             definitions[sourceID] = []
         }
         for location in agentLocations {
-            let sourceID: StorageSourceID
-            switch location.provider {
-            case .codex: sourceID = .codex
-            case .claude: sourceID = .claude
-            case .openCode: sourceID = .openCode
-            }
+            let sourceID = StorageSourceID(rawValue: location.provider.rawValue)
+            if definitions[sourceID]?.contains(where: { $0.path == location.resolvedPath || $0.path == location.configuredPath }) == true { continue }
             definitions[sourceID, default: []].append(StorageSourceRoot(
                 id: location.id,
                 sourceID: sourceID,
@@ -125,6 +139,99 @@ public enum StorageSourceCatalog {
         return candidates
     }
 
+    // Extra roots are measurements only. Deletion rights never follow a configured path.
+    private static func addReadOnlyLocations(
+        to definitions: inout [StorageSourceID: [StorageSourceRoot]],
+        home: URL, configuration: StorageScanConfiguration
+    ) {
+        let env = configuration.environment
+        func add(_ id: StorageSourceID, _ url: URL) {
+            let url = url.standardizedFileURL
+            guard url.path != "/", url.path != home.path,
+                  !definitions[id, default: []].contains(where: { $0.path == url.path }) else { return }
+            definitions[id, default: []].append(StorageSourceRoot(
+                id: id.rawValue + ".observed." + stablePathHash(url.path), sourceID: id,
+                displayName: url.lastPathComponent, path: url.path, defaultCategory: url.lastPathComponent,
+                defaultRisk: .protectedUserData, isProtected: true
+            ))
+        }
+        let defaults: [(StorageSourceID, String)] = [
+            (.swiftPM, "Library/Caches/org.swift.swiftpm"),
+            (.swiftPM, "Library/org.swift.swiftpm"),
+            (.swiftPM, ".swiftpm"),
+            (.yarn, "Library/Caches/Yarn"),
+            (.yarn, ".yarn/cache"),
+            (.yarn, ".yarn/berry/cache"),
+            (.maven, ".m2/repository"),
+            (.pythonEnvs, "miniconda3"),
+            (.pythonEnvs, "anaconda3"),
+            (.pythonEnvs, ".conda/envs"),
+            (.pythonEnvs, "Library/Caches/pypoetry"),
+            (.pythonEnvs, ".cache/pypoetry"),
+            (.pythonEnvs, ".local/share/virtualenvs"),
+            (.jetBrains, "Library/Caches/JetBrains"),
+            (.jetBrains, "Library/Logs/JetBrains"),
+            (.jetBrains, "Library/Application Support/JetBrains"),
+            (.ollama, ".ollama/models"),
+            (.lmStudio, ".lmstudio/models"),
+            (.lmStudio, ".cache/lm-studio/models"),
+            (.huggingFace, ".cache/huggingface"),
+            (.gemini, ".gemini/tmp"),
+            (.gemini, ".gemini/history"),
+            (.orbStack, ".orbstack"),
+            (.orbStack, "Library/Group Containers/HUAQ24HBR6.dev.orbstack"),
+            (.colima, ".colima"),
+            (.colima, ".lima"),
+            (.safari, "Library/Caches/com.apple.Safari"),
+            (.safari, "Library/Safari"),
+            (.edge, "Library/Application Support/Microsoft Edge"),
+            (.edge, "Library/Caches/Microsoft Edge"),
+            (.firefox, "Library/Application Support/Firefox"),
+            (.firefox, "Library/Caches/Firefox"),
+            (.brave, "Library/Application Support/BraveSoftware"),
+            (.brave, "Library/Caches/BraveSoftware"),
+            (.mobileBackup, "Library/Application Support/MobileSync/Backup"),
+        ]
+        for (id, suffix) in defaults { add(id, home.appending(path: suffix)) }
+        for url in configuration.additionalFolders { add(.folders, url) }
+        func configured(_ id: StorageSourceID, _ value: String?, _ suffix: String = "") {
+            guard let path = value, path.hasPrefix("/") || path.hasPrefix("~/") else { return }
+            let root = path.hasPrefix("~/") ? home.appending(path: String(path.dropFirst(2))) : URL(fileURLWithPath: path)
+            add(id, suffix.isEmpty ? root : root.appending(path: suffix))
+        }
+        configured(.go, env["GOCACHE"])
+        configured(.go, env["GOMODCACHE"])
+        for path in (env["GOPATH"] ?? "").split(separator: ":") { configured(.go, String(path), "pkg/mod") }
+        configured(.npm, env["npm_config_cache"] ?? env["NPM_CONFIG_CACHE"])
+        configured(.pnpm, env["npm_config_store_dir"] ?? env["PNPM_STORE_DIR"])
+        configured(.pnpm, env["PNPM_HOME"], "store")
+        configured(.pip, env["PIP_CACHE_DIR"])
+        configured(.yarn, env["YARN_CACHE_FOLDER"])
+        configured(.pythonEnvs, env["POETRY_CACHE_DIR"])
+        configured(.pythonEnvs, env["CONDA_PREFIX"])
+        configured(.ollama, env["OLLAMA_MODELS"])
+        configured(.huggingFace, env["HF_HOME"])
+        configured(.huggingFace, env["HF_HUB_CACHE"])
+        configured(.xcode, env["DERIVED_DATA_DIR"])
+        if home.path == StorageReadScope.home.path {
+            configured(.xcode, UserDefaults.standard.persistentDomain(forName: "com.apple.dt.Xcode")?["IDECustomDerivedDataLocation"] as? String)
+        }
+        let config = home.appending(path: ".npmrc")
+        var info = stat()
+        if lstat(config.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+           info.st_size < 65_536, let text = try? String(contentsOf: config, encoding: .utf8) {
+            for line in text.split(whereSeparator: \.isNewline) {
+                let pair = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                guard pair.count == 2, ["cache", "store-dir"].contains(pair[0]) else { continue }
+                configured(pair[0] == "cache" ? .npm : .pnpm, pair[1])
+            }
+        }
+        let google = home.appending(path: "Library/Caches/Google")
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: google.path)) ?? [] where name.hasPrefix("AndroidStudio") {
+            add(.jetBrains, google.appending(path: name))
+        }
+    }
+
     private static func candidate(
         descriptor: StorageSourceDescriptor,
         definitions: [StorageSourceID: [StorageSourceRoot]],
@@ -133,7 +240,9 @@ public enum StorageSourceCatalog {
         let existingRoots = (definitions[descriptor.id] ?? []).filter { root in
             var isDirectory: ObjCBool = false
             guard fileManager.fileExists(atPath: root.path, isDirectory: &isDirectory) else {
-                return false
+                // Keep denied roots in scope so the analyzer can surface partial coverage.
+                var info = stat()
+                return lstat(root.path, &info) != 0 && (errno == EACCES || errno == EPERM)
             }
             if root.kind == .file {
                 return !isDirectory.boolValue
@@ -270,7 +379,7 @@ public enum StorageSourceCatalog {
                 protected: true
             )
         ]
-        let currentHome = FileManager.default.homeDirectoryForCurrentUser
+        let currentHome = StorageReadScope.home
             .standardizedFileURL.path
         if home.path == currentHome {
             simulatorRoots.append(contentsOf: [
@@ -422,7 +531,11 @@ public enum StorageSourceCatalog {
                 root(.go, "module-cache", "Module cache", "go/pkg/mod", "已解压模块", .sharedOrExpensive),
                 root(.go, "installed-tools", "Installed Go tools", "go/bin", "已安装工具", .environmentOrRuntime)
             ],
-            .npm: [root(.npm, "cache", "npm cache", ".npm", "包缓存", .rebuildableCache)],
+            .npm: [
+                root(.npm, "cache", "npm cache", ".npm", "包缓存", .protectedUserData, protected: true),
+                root(.npm, "content", "_cacache", ".npm/_cacache", "内容寻址缓存", .rebuildableCache),
+                root(.npm, "logs", "_logs", ".npm/_logs", "调试日志", .rebuildableCache)
+            ],
             .pnpm: [
                 root(.pnpm, "store", "pnpm store", "Library/pnpm/store", "共享包内容", .sharedOrExpensive),
                 root(.pnpm, "local-store", "pnpm store", ".local/share/pnpm/store", "共享包内容", .sharedOrExpensive)
@@ -765,7 +878,7 @@ public enum StorageSourceCatalog {
         environment: [String: String],
         fileManager: FileManager
     ) -> [StorageSourceRoot] {
-        let currentHome = FileManager.default.homeDirectoryForCurrentUser
+        let currentHome = StorageReadScope.home
             .resolvingSymlinksInPath().standardizedFileURL.path
         let scansCurrentHome = home.resolvingSymlinksInPath().standardizedFileURL.path == currentHome
         var cellarURLs: [URL] = []

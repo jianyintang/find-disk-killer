@@ -110,6 +110,21 @@ DMFSEventWatcher *dm_fsevent_watcher_create_paths(
     int path_count
 );
 int dm_fsevent_watcher_start(DMFSEventWatcher *watcher);
+#include <sys/stat.h>
+typedef struct DMStorageReader DMStorageReader;
+DMStorageReader *dm_storage_open(const char *path, uint64_t expected_device, uint64_t expected_inode);
+DMStorageReader *dm_storage_prefetch(const char *path, uint64_t expected_device, uint64_t expected_inode);
+// Read private allocation in the same batch for supplemental roots. -1 if unavailable.
+DMStorageReader *dm_storage_prefetch_private(const char *path, uint64_t expected_device, uint64_t expected_inode);
+int64_t dm_storage_private_bytes(const DMStorageReader *reader);
+// Names are valid until the next call. A negative result indicates an incomplete traversal.
+int dm_storage_next(DMStorageReader *reader, struct stat *info, const char **name);
+void dm_storage_close(DMStorageReader *reader);
+uint64_t dm_storage_event_cursor(void);
+int dm_storage_history_clean(const char *path, uint64_t cursor);
+uint64_t dm_storage_stamp(uint64_t inode, int64_t seconds, int64_t nanos);
+int dm_storage_directory_stamp(const char *path, uint64_t *stamp, uint64_t *count);
+void dm_fsevent_watcher_flush(DMFSEventWatcher *watcher);
 int dm_fsevent_watcher_drain(
     DMFSEventWatcher *watcher,
     DMFileChangeEvent *buffer,

@@ -14,7 +14,7 @@ final class AgentDataLocationRepository: @unchecked Sendable {
 
     init(
         defaults: UserDefaults = .standard,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        homeDirectory: URL = StorageReadScope.home,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         self.defaults = defaults

@@ -104,13 +104,13 @@ struct RootView: View {
                                         .padding(.leading, 10).padding(.top, 14).padding(.bottom, 3)
                                         .accessibilityAddTraits(.isHeader)
                                 }
-                                sidebarRow(title: section.title, symbol: section.symbol, destination: .monitoring(section))
+                                sidebarRow(title: section.title, glyph: section.navigationIcon, destination: .monitoring(section))
                             }
                         }.padding(.horizontal, 12)
                     }
                     VStack(spacing: 2) {
-                        sidebarRow(title: L10n.text("设置"), symbol: "gearshape", destination: .settings)
-                        sidebarRow(title: L10n.text("关于"), symbol: "info.circle", destination: .about)
+                        sidebarRow(title: L10n.text("设置"), glyph: .preferences, destination: .settings)
+                        sidebarRow(title: L10n.text("关于"), glyph: .information, destination: .about)
                     }.padding(12)
                     if !store.isCollecting || store.lastError != nil {
                         Label(L10n.text(store.isCollecting ? "采集需要处理" : "采集已停止"),
@@ -188,19 +188,23 @@ struct RootView: View {
 
     private func sidebarRow(
         title: String,
-        symbol: String,
+        glyph: InstrumentGlyph,
         destination: SidebarDestination
     ) -> some View {
         let selected = navigation.destination == destination
         return Button {
             navigation.select(destination)
         } label: {
-            Label(title, systemImage: symbol).symbolRenderingMode(.hierarchical)
-                .font(.system(size: 14, weight: selected ? .medium : .regular))
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                .padding(.horizontal, 12).contentShape(Rectangle())
+            HStack(spacing: 11) {
+                glyph.icon(19, weight: selected ? 2 : 1.8)
+                    .frame(width: 20, height: 20)
+                    .foregroundStyle(selected ? InstrumentInk.accent : InstrumentInk.secondary)
+                Text(title).lineLimit(1).font(.system(size: 14, weight: selected ? .semibold : .regular))
+            }
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .padding(.horizontal, 12).contentShape(Rectangle())
         }
-        .buttonStyle(SidebarItemStyle(selected: selected))
+        .buttonStyle(SidebarItemStyle(selected: selected, indicator: false))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(destination.id)
     }
@@ -701,11 +705,11 @@ private struct SectionNavigationPlaceholder: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     HStack(spacing: 16) {
-                        diskMetricPlaceholder("读取 · 最近 5 秒", symbol: "eye")
+                        diskMetricPlaceholder("读取 · 最近 5 秒", glyph: .read)
                         Divider().frame(height: 38)
-                        diskMetricPlaceholder("写入 · 最近 5 秒", symbol: "pencil.line")
+                        diskMetricPlaceholder("写入 · 最近 5 秒", glyph: .write)
                         Divider().frame(height: 38)
-                        diskMetricPlaceholder("已挂载卷", symbol: "externaldrive.connected.to.line.below")
+                        diskMetricPlaceholder("已挂载卷", glyph: .portable)
                     }
                     .glassSurface(padding: 16)
 
@@ -761,12 +765,9 @@ private struct SectionNavigationPlaceholder: View {
         .accessibilityLabel(sectionLoadingAccessibilityLabel)
     }
 
-    private func diskMetricPlaceholder(_ title: String, symbol: String) -> some View {
+    private func diskMetricPlaceholder(_ title: String, glyph: InstrumentGlyph) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 22, height: 22)
+            glyph.icon(18).foregroundStyle(.secondary).frame(width: 22, height: 22)
             VStack(alignment: .leading, spacing: 6) {
                 Text(L10n.text(title))
                     .font(.caption)
@@ -803,7 +804,7 @@ struct StatusToolbar: ToolbarContent {
             Button {
                 store.isCollecting ? store.stop() : store.start()
             } label: {
-                Image(systemName: store.isCollecting ? "stop.fill" : "play.fill")
+                (store.isCollecting ? InstrumentGlyph.stop : .play).icon(17, weight: 2.2)
             }
             .help(L10n.text(store.isCollecting ? "停止采集" : "开始采集"))
             .accessibilityLabel(L10n.text(store.isCollecting ? "停止采集" : "开始采集"))

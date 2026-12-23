@@ -170,7 +170,7 @@ struct AgentDataLocationDiscoveryTests {
             mountedVolumes: [fixture.systemVolume]
         )).discover()
 
-        #expect(Set(locations.map(\.provider)) == Set(AgentStorageProvider.allCases))
+        #expect(Set(locations.map(\.provider)) == [.codex, .claude, .openCode])
         #expect(locations.allSatisfy { location in
             location.origins.contains { $0.kind == .userAdded }
         })

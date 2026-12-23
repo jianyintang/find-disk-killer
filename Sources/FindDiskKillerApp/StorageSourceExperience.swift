@@ -12,22 +12,13 @@ enum StorageSourceDestination: Equatable {
 
 extension StorageSourceID {
     var agentStorageProvider: AgentStorageProvider? {
-        switch self {
-        case .codex: .codex
-        case .claude: .claude
-        case .openCode: .openCode
-        default: nil
-        }
+        AgentStorageProvider(rawValue: rawValue)
     }
 }
 
 extension AgentStorageProvider {
     var storageSourceID: StorageSourceID {
-        switch self {
-        case .codex: .codex
-        case .claude: .claude
-        case .openCode: .openCode
-        }
+        StorageSourceID(rawValue: rawValue)
     }
 }
 

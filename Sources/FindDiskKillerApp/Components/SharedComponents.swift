@@ -93,18 +93,16 @@ enum InstrumentDesign {
     }
 
     enum ColorRole {
-        static let cpu = Color(red: 0.30, green: 0.46, blue: 0.62)
+        static let cpu = InstrumentInk.accent
         static let read = Color(red: 0.28, green: 0.60, blue: 0.65)
         static let write = Color(red: 0.75, green: 0.47, blue: 0.18)
-        static let diskRead = Palette.adaptiveColor(light: .init(srgbRed: 0.22, green: 0.40, blue: 0.76, alpha: 1),
-                                                     dark: .init(srgbRed: 0.60, green: 0.73, blue: 0.89, alpha: 1))
-        static let diskWrite = Palette.adaptiveColor(light: .init(srgbRed: 0.0, green: 0.45, blue: 0.38, alpha: 1),
-                                                      dark: .init(srgbRed: 0.32, green: 0.83, blue: 0.64, alpha: 1))
-        static let healthy = Color(red: 0.31, green: 0.61, blue: 0.35)
+        static let diskRead = InstrumentInk.accent
+        static let diskWrite = InstrumentInk.positive
+        static let healthy = InstrumentInk.positive
         static let memory = Color(red: 0.53, green: 0.38, blue: 0.64)
         static let upload = Color(red: 0.45, green: 0.38, blue: 0.65)
         static let warning = Color(red: 0.75, green: 0.24, blue: 0.22)
-        static let cleanup = Color(red: 0.28, green: 0.59, blue: 0.53)
+        static let cleanup = InstrumentInk.positive
     }
 
     enum Palette {
@@ -1445,6 +1443,7 @@ private struct AppActionButtonBody<Label: View>: View {
     let isPressed: Bool
 
     @State private var isHovering = false
+    @Environment(\.instrumentReduceMotion) private var reduced
 
     var body: some View {
         label
@@ -1458,27 +1457,18 @@ private struct AppActionButtonBody<Label: View>: View {
                 RoundedRectangle(cornerRadius: size.cornerRadius)
                     .stroke(borderColor, lineWidth: kind == .secondary ? 0.75 : 0.5)
             }
-            .overlay(alignment: .top) {
-                RoundedRectangle(cornerRadius: size.cornerRadius)
-                    .stroke(Color.white.opacity(kind == .secondary ? 0.07 : 0.16), lineWidth: 0.5)
-                    .mask(Rectangle().frame(height: 10).frame(maxHeight: .infinity, alignment: .top))
-            }
-            .visualEffectShadow(
-                color: shadowColor,
-                radius: kind == .secondary ? 0 : 2,
-                y: kind == .secondary ? 0 : 1
-            )
             .contentShape(RoundedRectangle(cornerRadius: size.cornerRadius))
             .opacity(isEnabled ? 1 : 0.46)
-            .scaleEffect(isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.1), value: isPressed)
-            .animation(.easeOut(duration: 0.12), value: isHovering)
+            .scaleEffect(isPressed && !reduced ? 0.985 : 1)
+            .animation(reduced ? nil : .easeOut(duration: 0.1), value: isPressed)
+            .animation(reduced ? nil : .easeOut(duration: 0.12), value: isHovering)
             .onHover { isHovering = $0 }
     }
 
     private var foregroundColor: Color {
         switch kind {
-        case .primary, .destructive: .white
+        case .primary: InstrumentInk.onPrimary
+        case .destructive: .white
         case .secondary: .primary
         }
     }
@@ -1486,7 +1476,7 @@ private struct AppActionButtonBody<Label: View>: View {
     private var backgroundColor: Color {
         switch kind {
         case .primary:
-            return Color.accentColor.opacity(isPressed ? 0.78 : isHovering ? 0.92 : 0.86)
+            return (isHovering ? InstrumentInk.accent : InstrumentInk.primaryButton).opacity(isPressed ? 0.84 : 1)
         case .secondary:
             if isPressed { return Color.primary.opacity(0.13) }
             if isHovering { return Color.primary.opacity(0.09) }
@@ -1498,17 +1488,9 @@ private struct AppActionButtonBody<Label: View>: View {
 
     private var borderColor: Color {
         switch kind {
-        case .primary: .white.opacity(0.18)
+        case .primary: .clear
         case .secondary: Color(nsColor: .separatorColor).opacity(0.9)
         case .destructive: .white.opacity(0.2)
-        }
-    }
-
-    private var shadowColor: Color {
-        switch kind {
-        case .primary: Color.accentColor.opacity(0.2)
-        case .secondary: .clear
-        case .destructive: Color.red.opacity(0.2)
         }
     }
 }
@@ -1797,16 +1779,12 @@ extension SectionHeading where Trailing == EmptyView {
 struct MetricValue: View {
     let title: String
     let value: String
-    let symbol: String
+    let glyph: InstrumentGlyph
     let color: Color
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(color)
-                .frame(width: 22, height: 22)
-                .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+            glyph.icon(18).foregroundStyle(color).frame(width: 22, height: 22)
             VStack(alignment: .leading, spacing: 2) {
                 Text(L10n.text(title))
                     .font(.caption)
@@ -2035,14 +2013,108 @@ struct SidebarItemStyle: ButtonStyle {
     @Environment(\.instrumentReduceMotion) private var reduced
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(selected ? Color.blue : Color.primary)
-            .background(RoundedRectangle(cornerRadius: 7).fill((selected ? Color.blue : Color.primary)
-                .opacity(configuration.isPressed ? 0.18 : selected ? 0.12 : hover ? 0.055 : 0)))
+            .foregroundStyle(selected ? InstrumentInk.strong : Color.primary)
+            .background {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? InstrumentInk.selection : Color.primary.opacity(hover ? 0.05 : 0))
+                    .overlay { if configuration.isPressed { RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.06)) } }
+            }
             .overlay(alignment: .leading) {
-                if selected && indicator { Capsule().fill(.blue).frame(width: 3, height: 18) }
+                if selected && indicator { Capsule().fill(InstrumentInk.accent).frame(width: 3, height: 18) }
             }
             .onHover { hover = $0 }
             .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: hover)
             .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: selected)
+    }
+}
+
+/// The host allocates a single line or one icon. Message length and count never participate in layout.
+struct StatusNotice: View {
+    struct Action {
+        let title: String
+        let perform: () -> Void
+    }
+
+    let messages: [String]
+    var summary: String? = nil
+    var showsCount = false
+    var symbol = "exclamationmark.triangle.fill"
+    var tint: Color = .orange
+    var action: Action? = nil
+    @State private var presented = false
+
+    var body: some View {
+        Color.clear
+            .frame(width: summary == nil ? 24 : nil, height: 24)
+            .accessibilityHidden(true)
+            .overlay(alignment: .leading) {
+                if !messages.isEmpty {
+                    Button { presented.toggle() } label: {
+                        ViewThatFits(in: .horizontal) {
+                            if let summary {
+                                HStack(spacing: 5) {
+                                    icon
+                                    Text(summary).font(.caption.weight(.medium))
+                                    if showsCount, messages.count > 1 {
+                                        Text(L10n.number(messages.count)).font(.caption2.bold().monospacedDigit())
+                                            .padding(.horizontal, 4).background(tint.opacity(0.18), in: Capsule())
+                                    }
+                                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }.lineLimit(1).fixedSize().padding(.horizontal, 7)
+                            }
+                            icon.frame(width: 24)
+                        }
+                        .frame(minHeight: 22)
+                        .background(tint.opacity(0.10), in: Capsule())
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(summary ?? L10n.text("状态"))
+                    .accessibilityValue(messages.joined(separator: "\n"))
+                    .help(messages.joined(separator: "\n"))
+                    .popover(isPresented: $presented) { details }
+                }
+            }
+            .onChange(of: messages.isEmpty) { _, empty in if empty { presented = false } }
+    }
+
+    private var icon: some View {
+        Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(tint)
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: symbol).foregroundStyle(tint)
+                Text(L10n.text("状态")).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { presented = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(AppIconButtonStyle(size: 22, isFramed: false))
+                    .accessibilityLabel(L10n.text("关闭"))
+            }
+            ViewThatFits(in: .vertical) {
+                lines.fixedSize(horizontal: false, vertical: true)
+                ScrollView { lines }.frame(height: 252)
+            }.frame(maxHeight: 252, alignment: .top)
+            if let action {
+                Button(action.title) {
+                    presented = false
+                    action.perform()
+                }
+            }
+        }
+        .lineLimit(nil).foregroundStyle(.primary)
+        .padding(16).frame(width: 336).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var lines: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(Array(messages.enumerated()), id: \.offset) { index, message in
+                if index > 0 { Divider() }
+                Text(message).font(.callout).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

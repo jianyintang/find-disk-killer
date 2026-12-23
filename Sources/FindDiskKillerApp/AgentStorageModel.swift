@@ -23,6 +23,34 @@ final class AgentStorageModel {
     private(set) var reanalyzingProviders: Set<AgentStorageProvider> = []
     private(set) var refreshErrorsByProvider: [AgentStorageProvider: String] = [:]
     private(set) var generation = 0
+    private(set) var stoppedProviders = Set<AgentStorageProvider>()
+    private(set) var pausedProviders = Set<AgentStorageProvider>()
+    private var activeProviders = Set<AgentStorageProvider>()
+    @ObservationIgnored private var scanControls = [AgentStorageProvider: AgentScanControl]()
+
+    func isRunningDetail(_ provider: AgentStorageProvider) -> Bool {
+        (isScanning && activeProviders.contains(provider)) || reanalyzingProviders.contains(provider)
+    }
+
+    func setPaused(_ paused: Bool, for provider: AgentStorageProvider) {
+        guard isRunningDetail(provider), let control = scanControls[provider] else { return }
+        let affected = isScanning ? activeProviders : [provider]
+        if paused { pausedProviders.formUnion(affected) } else { pausedProviders.subtract(affected) }
+        control.setPaused(paused)
+    }
+
+    func stopDetail(_ provider: AgentStorageProvider) {
+        if isScanning && activeProviders.contains(provider) { stoppedProviders.formUnion(activeProviders); stop(); return }
+        guard reanalyzingProviders.contains(provider) else { return }
+        stoppedProviders.insert(provider)
+        providerGenerations[provider, default: 0] += 1
+        providerScanTasks.removeValue(forKey: provider)?.cancel()
+        scanControls.removeValue(forKey: provider)?.cancel()
+        pausedProviders.remove(provider)
+        reanalyzingProviders.remove(provider)
+        progressByProvider.removeValue(forKey: provider)
+    }
+
     private(set) var customRootError: String?
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -60,9 +88,13 @@ final class AgentStorageModel {
         )
         state = initialSnapshot == nil ? .idle : .ready
         self.scanAction = scanAction
-        if initialSnapshot == nil, cacheURL != nil {
+        if initialSnapshot == nil, cacheURL != Self.defaultCacheURL { enterFeature() }
+    }
+
+    func enterFeature() {
+        if snapshot == nil, cacheRevision == 0, cacheLoadTask == nil, !isScanning, reanalyzingProviders.isEmpty, let cacheURL {
             cacheLoadTask = Task { [weak self] in
-                guard let cached = await Self.loadSnapshot(from: cacheURL),
+                guard let cached = await Self.loadSnapshot(from: cacheURL), !Task.isCancelled,
                       let self, self.snapshot == nil, !self.isScanning else { return }
                 self.snapshot = cached
                 self.snapshotRevision &+= 1
@@ -106,18 +138,16 @@ final class AgentStorageModel {
     }
 
     var requiresAnalysis: Bool {
-        snapshot == nil && !isScanning
+        snapshot == nil && !isScanning && reanalyzingProviders.isEmpty
     }
 
     func resultRevision(for provider: AgentStorageProvider) -> UInt64 {
         resultRevisionsByProvider[provider, default: 0]
     }
 
-    func enterFeature() {
-        // Entering or restoring this feature may only reveal the current cache.
-    }
+    func startAnalysis() { startAnalysis(providers: Set(AgentStorageProvider.allCases)) }
 
-    func startAnalysis() {
+    private func startAnalysis(providers: Set<AgentStorageProvider>) {
         cancelProviderAnalyses()
         cacheLoadTask?.cancel()
         cacheLoadTask = nil
@@ -125,14 +155,12 @@ final class AgentStorageModel {
         previousTask?.cancel()
         generation += 1
         let requestedGeneration = generation
-        let configuration = AgentStorageScanner.Configuration(
-            additionalRoots: customRoots,
-            includesDesktopData: true,
-            maximumConcurrentProviders: 1,
-            agentDataLocations: locationRepository.locations()
-        )
+        let control = AgentScanControl()
+        activeProviders = providers
+        stoppedProviders.subtract(providers)
+        for provider in providers { scanControls[provider] = control }
         progress = AgentStorageScanProgress(phase: .discoveringSources)
-        progressByProvider = Dictionary(uniqueKeysWithValues: AgentStorageProvider.allCases.map {
+        progressByProvider = Dictionary(uniqueKeysWithValues: providers.map {
             ($0, AgentStorageScanProgress(phase: .discoveringSources, provider: $0))
         })
         refreshErrorsByProvider = [:]
@@ -142,7 +170,24 @@ final class AgentStorageModel {
             guard let self, !Task.isCancelled, self.generation == requestedGeneration else {
                 return
             }
+            defer {
+                if self.generation == requestedGeneration {
+                    self.activeProviders = []
+                    self.pausedProviders.subtract(providers)
+                    for provider in providers where self.scanControls[provider] === control {
+                        self.scanControls.removeValue(forKey: provider)
+                    }
+                }
+            }
             do {
+                let locations = await Task.detached(priority: .userInitiated) { [repository = self.locationRepository] in
+                    repository.locations()
+                }.value
+                try Task.checkCancellation()
+                var configuration = AgentStorageScanner.Configuration(homeDirectory: StorageReadScope.home,
+                    additionalRoots: self.customRoots, includesDesktopData: true, providers: providers,
+                    maximumConcurrentProviders: 1, agentDataLocations: locations)
+                configuration.control = control
                 let snapshot = try await self.scanAction(configuration) { [weak self] progress in
                     Task { @MainActor [weak self] in
                         self?.accept(progress, for: requestedGeneration)
@@ -173,9 +218,12 @@ final class AgentStorageModel {
     }
 
     func startAnalysis(provider: AgentStorageProvider) {
-        guard !isScanning,
-              snapshot?.providers.contains(where: { $0.provider == provider }) == true,
-              !reanalyzingProviders.contains(provider) else { return }
+        guard !isScanning, !reanalyzingProviders.contains(provider) else { return }
+        // Each map detail owns a provider job, including the first one. A paused
+        // job must not prevent a different tool from getting its first dataset.
+        cacheLoadTask?.cancel()
+        cacheLoadTask = nil
+        stoppedProviders.remove(provider)
         let requestedGeneration = providerGenerations[provider, default: 0] + 1
         providerGenerations[provider] = requestedGeneration
         reanalyzingProviders.insert(provider)
@@ -184,16 +232,19 @@ final class AgentStorageModel {
             phase: .discoveringSources,
             provider: provider
         )
-        let configuration = AgentStorageScanner.Configuration(
-            additionalRoots: customRoots,
-            includesDesktopData: true,
-            providers: [provider],
-            maximumConcurrentProviders: 1,
-            agentDataLocations: locationRepository.locations()
-        )
+        let control = AgentScanControl()
+        scanControls[provider] = control
         providerScanTasks[provider] = Task { [weak self] in
             guard let self else { return }
             do {
+                let locations = await Task.detached(priority: .userInitiated) { [repository = self.locationRepository] in
+                    repository.locations()
+                }.value
+                try Task.checkCancellation()
+                var configuration = AgentStorageScanner.Configuration(homeDirectory: StorageReadScope.home,
+                    additionalRoots: self.customRoots, includesDesktopData: true, providers: [provider],
+                    maximumConcurrentProviders: 1, agentDataLocations: locations)
+                configuration.control = control
                 let partial = try await self.scanAction(configuration) { [weak self] progress in
                     Task { @MainActor [weak self] in
                         guard let self,
@@ -221,6 +272,8 @@ final class AgentStorageModel {
             } catch is CancellationError {
                 self.finishProviderAnalysis(provider, generation: requestedGeneration)
             } catch {
+                guard self.providerGenerations[provider] == requestedGeneration,
+                      self.reanalyzingProviders.contains(provider) else { return }
                 self.finishProviderAnalysis(provider, generation: requestedGeneration)
                 let message = L10n.errorDescription(error)
                 self.refreshErrorsByProvider[provider] = message
@@ -231,6 +284,10 @@ final class AgentStorageModel {
 
     func refreshAfterCleanup(providers: Set<AgentStorageProvider>) {
         for provider in providers {
+            if reanalyzingProviders.contains(provider) {
+                scanControls.removeValue(forKey: provider)?.cancel()
+                pausedProviders.remove(provider)
+            }
             providerScanTasks[provider]?.cancel()
             providerScanTasks.removeValue(forKey: provider)
             providerGenerations[provider, default: 0] += 1
@@ -304,8 +361,12 @@ final class AgentStorageModel {
     }
 
     func addCustomRoot(_ url: URL) {
-        guard AgentStoragePreferences.recognizedProvider(at: url) != nil else {
-            customRootError = L10n.text("所选目录不是可识别的 Codex、Claude Code 或 OpenCode 数据位置")
+        addCustomRoot(url, recognized: AgentStoragePreferences.recognizedProvider(at: url) != nil)
+    }
+
+    func addCustomRoot(_ url: URL, recognized: Bool) {
+        guard recognized else {
+            customRootError = L10n.text("未找到可识别的本地对话来源")
             return
         }
         customRootError = nil
@@ -336,6 +397,7 @@ final class AgentStorageModel {
         incrementResultRevisions(for: Set(resultRevisionsByProvider.keys))
         progress = AgentStorageScanProgress(phase: .discoveringSources)
         progressByProvider = [:]
+        stoppedProviders = []
         refreshErrorsByProvider = [:]
         pendingProviderRefreshes = []
         state = .idle
@@ -358,6 +420,8 @@ final class AgentStorageModel {
 
     private func finishProviderAnalysis(_ provider: AgentStorageProvider, generation: Int) {
         guard providerGenerations[provider] == generation else { return }
+        scanControls.removeValue(forKey: provider)
+        pausedProviders.remove(provider)
         reanalyzingProviders.remove(provider)
         progressByProvider.removeValue(forKey: provider)
         providerScanTasks.removeValue(forKey: provider)
@@ -365,6 +429,10 @@ final class AgentStorageModel {
 
     private func cancelProviderAnalyses() {
         for task in providerScanTasks.values { task.cancel() }
+        for control in scanControls.values { control.cancel() }
+        scanControls = [:]
+        pausedProviders = []
+        activeProviders = []
         providerScanTasks = [:]
         reanalyzingProviders = []
         providerGenerations = providerGenerations.mapValues { $0 + 1 }

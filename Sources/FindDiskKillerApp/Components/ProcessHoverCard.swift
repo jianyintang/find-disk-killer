@@ -23,9 +23,9 @@ struct ProcessHoverCard: View {
                         Text(process.localizedDisplayName)
                             .font(.headline)
                             .lineLimit(1)
-                        Label(profile.role, systemImage: profile.symbol)
+                        profile.glyph.label(profile.role, size: 14)
                             .font(.caption)
-                            .foregroundStyle(profile.color)
+                            .foregroundStyle(InstrumentInk.secondary)
                     }
                 }
 
@@ -37,7 +37,7 @@ struct ProcessHoverCard: View {
                 Divider()
 
                 HStack(alignment: .top, spacing: 9) {
-                    Image(systemName: assessment.symbol)
+                    assessment.glyph.icon(16)
                         .foregroundStyle(assessment.color)
                         .frame(width: 18)
                     VStack(alignment: .leading, spacing: 2) {
@@ -52,14 +52,14 @@ struct ProcessHoverCard: View {
 
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
                     GridRow {
-                        metric("CPU · 5 秒", currentCPUValue, .blue)
-                        metric("读取", currentRate(process.currentReadBytesPerSecond, .read), .teal)
-                        metric("写入", currentRate(process.currentWriteBytesPerSecond, .write), .orange)
+                        metric("CPU · 5 秒", currentCPUValue, InstrumentInk.strong)
+                        metric("读取", currentRate(process.currentReadBytesPerSecond, .read), InstrumentInk.accent)
+                        metric("写入", currentRate(process.currentWriteBytesPerSecond, .write), InstrumentInk.positive)
                     }
                     GridRow {
-                        metric("下载", networkValue(process.currentNetworkReceiveBytesPerSecond), .green)
-                        metric("上传", networkValue(process.currentNetworkSendBytesPerSecond), .indigo)
-                        metric("进程", L10n.number(process.memberCount), .secondary)
+                        metric("下载", networkValue(process.currentNetworkReceiveBytesPerSecond), InstrumentInk.strong)
+                        metric("上传", networkValue(process.currentNetworkSendBytesPerSecond), InstrumentInk.strong)
+                        metric("进程", L10n.number(process.memberCount), InstrumentInk.strong)
                     }
                 }
             }

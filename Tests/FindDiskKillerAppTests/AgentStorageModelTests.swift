@@ -1143,7 +1143,11 @@ private func cleanupArtifact(
     }
 
     model.startAnalysis(provider: .claude)
-    try await waitUntil { model.reanalyzingProviders.contains(.claude) }
+    // Discovery now runs off the main actor. Wait for the partial scan itself,
+    // otherwise this only tests cancellation of the pending discovery.
+    try await waitUntil {
+        model.reanalyzingProviders.contains(.claude) && model.progressByProvider[.claude]?.completedCount == 4
+    }
     model.startAnalysis()
     try await waitUntil { model.state == .ready && model.reanalyzingProviders.isEmpty }
 
@@ -1274,6 +1278,52 @@ private func cleanupArtifact(
 
     #expect(model.snapshot == nil)
     #expect(model.state == .idle)
+}
+
+private actor DetailScanProbe {
+    var calls: [AgentStorageProvider] = []
+    var finished: Set<AgentStorageProvider> = []
+    func record(_ provider: AgentStorageProvider) { calls.append(provider) }
+    func finish(_ provider: AgentStorageProvider) { finished.insert(provider) }
+}
+
+@MainActor
+@Test func agentStorageMapDetailPauseSurvivesNavigationAndStopReleasesWaitingWorker() async throws {
+    let probe = DetailScanProbe()
+    let model = AgentStorageModel(cacheURL: nil) { configuration, _ in
+        let provider = try #require(configuration.providers.first)
+        let control = try #require(configuration.control)
+        await probe.record(provider)
+        do {
+            try await Task.detached {
+                try control.checkpoint()
+            }.value
+        } catch {
+            await probe.finish(provider)
+            throw error
+        }
+        await probe.finish(provider)
+        return agentStorageProviderSnapshot(codexBytes: 123, claudeBytes: nil)
+    }
+    defer { model.stop() }
+    for provider in [AgentStorageProvider.codex, .claude] {
+        model.startAnalysis(provider: provider)
+        model.setPaused(true, for: provider)
+        model.startAnalysis(provider: provider)
+    }
+    try await waitUntil { await probe.calls.count == 2 }
+    #expect(model.pausedProviders == [.codex, .claude])
+    #expect(await probe.finished.isEmpty)
+    model.stopDetail(.claude)
+    try await waitUntil { await probe.finished == [.claude] }
+    #expect(model.stoppedProviders == [.claude])
+    #expect(model.pausedProviders == [.codex])
+    #expect(model.isRunningDetail(.codex) && !model.isRunningDetail(.claude))
+    model.setPaused(false, for: .codex)
+    try await waitUntil { !model.isRunningDetail(.codex) }
+    #expect(model.pausedProviders.isEmpty)
+    #expect(model.snapshot?.providers.map(\.provider) == [.codex])
+    #expect(await probe.calls.count == 2)
 }
 
 @MainActor

@@ -27,9 +27,43 @@ final class StorageMapModel {
     ) async throws -> StorageAnalysisSnapshot
     typealias RepositoryAccessCheck = @Sendable () -> Bool
 
+    let explorer = StorageExplorerModel()
     private(set) var phase: Phase = .idle
     private(set) var candidates: [StorageSourceCandidate] = []
     private(set) var snapshot: StorageAnalysisSnapshot?
+    private(set) var trends = StorageTrends()
+    private(set) var needsValidation = false
+    private(set) var folders = StorageFolder.saved
+    @ObservationIgnored private let trendStore = StorageTrendStore()
+    @ObservationIgnored private var productionSession: StorageAnalysisSession?
+    private var trendURL: URL? { cacheURL?.appendingPathExtension("trends") }
+
+    func updateFolders(_ folders: [StorageFolder]) {
+        guard folders != self.folders else { return }
+        StorageFolder.saved = folders
+        self.folders = folders
+        explorer.invalidate()
+        needsValidation = true
+        if !isWorking { startAnalysis() }
+    }
+
+    func invalidateMounts() {
+        explorer.invalidate()
+        needsValidation = true
+        Task { await productionSession?.resetScope() }
+        if isWorking || !reanalyzingSourceIDs.isEmpty {
+            cancelSourceAnalyses()
+            stopAnalysis()
+        }
+    }
+
+    func verifyAll(including agentStorage: AgentStorageModel) async {
+        explorer.forceNext = true
+        await productionSession?.resetWatch()
+        guard !isWorking else { return }
+        startAnalysis()
+    }
+
     private(set) var progress: StorageScanProgress?
     private(set) var progressBySource: [StorageSourceID: StorageScanProgress] = [:]
     private(set) var reanalyzingSourceIDs: Set<StorageSourceID> = []
@@ -62,7 +96,7 @@ final class StorageMapModel {
         locationRepository: AgentDataLocationRepository = .shared,
         cacheURL: URL? = StorageMapModel.defaultCacheURL
     ) {
-        let session = StorageAnalysisSession()
+        let session = StorageAnalysisSession(incremental: true)
         let repositoryAccessCheck: RepositoryAccessCheck = {
             RepositoryAccessAuthorization.hasFullDiskAccess()
         }
@@ -70,8 +104,12 @@ final class StorageMapModel {
             cacheURL: cacheURL,
             detect: {
                 await StorageAnalyzer(configuration: .init(
+                    homeDirectory: StorageReadScope.home,
+                    protectedFolderPaths: StorageFolder.saved.map(\.path),
                     agentDataLocations: locationRepository.locations(),
+                    environment: ProcessInfo.processInfo.environment,
                     includesPrivacyProtectedRepositoryLocations: repositoryAccessCheck(),
+                    providerInventoryEnabled: false,
                     discoversCodeRepositories: false,
                     maximumConcurrentSources: 2,
                     agentRootsAggregationOnly: true,
@@ -80,8 +118,12 @@ final class StorageMapModel {
             },
             progressiveDetect: { progress in
                 await StorageAnalyzer(configuration: .init(
+                    homeDirectory: StorageReadScope.home,
+                    protectedFolderPaths: StorageFolder.saved.map(\.path),
                     agentDataLocations: locationRepository.locations(),
+                    environment: ProcessInfo.processInfo.environment,
                     includesPrivacyProtectedRepositoryLocations: repositoryAccessCheck(),
+                    providerInventoryEnabled: false,
                     discoversCodeRepositories: false,
                     maximumConcurrentSources: 2,
                     agentRootsAggregationOnly: true,
@@ -90,8 +132,12 @@ final class StorageMapModel {
             },
             scan: { progress in
                 try await StorageAnalyzer(configuration: .init(
+                    homeDirectory: StorageReadScope.home,
+                    protectedFolderPaths: StorageFolder.saved.map(\.path),
                     agentDataLocations: locationRepository.locations(),
+                    environment: ProcessInfo.processInfo.environment,
                     includesPrivacyProtectedRepositoryLocations: repositoryAccessCheck(),
+                    providerInventoryEnabled: false,
                     discoversCodeRepositories: false,
                     maximumConcurrentSources: 2,
                     agentRootsAggregationOnly: true,
@@ -99,20 +145,28 @@ final class StorageMapModel {
                 ), session: session).scan(progress: progress)
             },
             scanSource: { sourceID, progress in
-                let needsBaseline = await session.isEmpty
+                let folders = StorageFolder.saved
+                let selected = folders.compactMap(\.validatedURL)
                 return try await StorageAnalyzer(configuration: .init(
+                    homeDirectory: StorageReadScope.home,
+                    protectedFolderPaths: StorageFolder.saved.map(\.path),
                     agentDataLocations: locationRepository.locations(),
+                    environment: ProcessInfo.processInfo.environment,
+                    repositorySearchRoots: folders.isEmpty ? nil : selected,
                     includesPrivacyProtectedRepositoryLocations: repositoryAccessCheck(),
-                    discoversCodeRepositories: sourceID == .workspace || needsBaseline,
+                    providerInventoryEnabled: !StorageReadScope.isReadOnly && (sourceID == .docker || sourceID == .podman),
+                    discoversCodeRepositories: sourceID == .workspace,
                     maximumConcurrentSources: 2,
-                    agentRootsAggregationOnly: sourceID.agentStorageProvider != nil,
+                    agentRootsAggregationOnly: true,
                     packageManagerRootsAggregationOnly: true
                 ), session: session).scan(sourceID: sourceID, progress: progress)
             },
             locationRepository: locationRepository,
             repositoryAccessCheck: repositoryAccessCheck,
-            discoveryPresentationInterval: .milliseconds(240)
+            discoveryPresentationInterval: .zero
         )
+        productionSession = session
+        explorer.configure(session: session, cache: cacheURL)
     }
 
     init(
@@ -281,7 +335,16 @@ final class StorageMapModel {
     }
 
     private func performPreparation(generation requestedGeneration: UInt64) async {
-        async let cached = Self.loadSnapshot(from: cacheURL)
+        async let history = trendStore.load(trendURL)
+        async let summary = Self.loadSnapshot(from: cacheURL)
+        await explorer.prepare()
+        if let cached = await summary, snapshot == nil,
+           !Task.isCancelled, requestedGeneration == generation {
+            needsValidation = productionSession != nil
+            candidates = cached.results.map(Self.measuredCandidate)
+            publishSnapshot(cached, updatedSourceIDs: Set(cached.results.map(\.id)))
+        }
+        guard !Task.isCancelled, requestedGeneration == generation else { return }
         let newCandidates: [StorageSourceCandidate]
         if let progressiveDetectOperation {
             newCandidates = await presentProgressiveDetection(
@@ -291,19 +354,14 @@ final class StorageMapModel {
         } else {
             newCandidates = await detectOperation()
         }
-        let cachedSnapshot = await cached
+        let historyValue = await history
         guard !Task.isCancelled, requestedGeneration == generation else {
             finishPreparation(generation: requestedGeneration)
             return
         }
 
         candidates = newCandidates
-        if snapshot == nil {
-            publishSnapshot(
-                cachedSnapshot,
-                updatedSourceIDs: Set(cachedSnapshot?.results.map(\.id) ?? [])
-            )
-        }
+        trends = historyValue
         phase = .ready
         finishPreparation(generation: requestedGeneration)
     }
@@ -367,6 +425,7 @@ final class StorageMapModel {
     }
 
     func startAnalysis() {
+        explorer.cancel()
         cancelSourceAnalyses()
         generation &+= 1
         let requestedGeneration = generation
@@ -402,6 +461,9 @@ final class StorageMapModel {
                     committedSnapshot,
                     updatedSourceIDs: Set(newSnapshot.results.map(\.id))
                 )
+                self.needsValidation = false
+                self.explorer.start(snapshot: committedSnapshot, folders: self.folders)
+                self.trends.record(committedSnapshot, updated: Set(newSnapshot.results.map(\.id)))
                 self.phase = .ready
                 self.progress = nil
                 self.progressBySource = [:]
@@ -465,6 +527,12 @@ final class StorageMapModel {
                     self.snapshot?.result(for: result.id) == result ? nil : result.id
                 }).union([sourceID])
                 self.publishSnapshot(committedSnapshot, updatedSourceIDs: changedSourceIDs)
+                if self.snapshot?.id == committedSnapshot.id {
+                    self.explorer.start(snapshot: committedSnapshot, folders: self.folders)
+                }
+                if self.snapshot?.id == committedSnapshot.id {
+                    self.trends.record(committedSnapshot, updated: changedSourceIDs)
+                }
                 self.reanalyzingSourceIDs.remove(sourceID)
                 self.refreshErrorsBySource.removeValue(forKey: sourceID)
                 if self.refreshErrorsBySource.isEmpty { self.errorMessage = nil }
@@ -509,19 +577,19 @@ final class StorageMapModel {
 
     func shouldStartInitialAnalysis(including agentStorage: AgentStorageModel) -> Bool {
         guard phase == .ready, !hasStartedUnifiedAnalysis,
-              !candidates.isEmpty, errorMessage == nil,
+              (!candidates.isEmpty || productionSession != nil), errorMessage == nil,
               !isFullAnalysisRunning(including: agentStorage) else { return false }
+        if needsValidation { return true }
         let hasAllSourceResults = snapshot.map { snapshot in
             candidates.allSatisfy { candidate in
                 candidate.id == .workspace && candidate.roots.isEmpty
                     || snapshot.result(for: candidate.id) != nil
             }
         } ?? false
-        let requiredProviders = Set(candidates.compactMap { $0.id.agentStorageProvider })
-        let completedProviders = Set(agentStorage.snapshot?.providers.map(\.provider) ?? [])
-        return !hasAllSourceResults || !requiredProviders.isSubset(of: completedProviders)
+        return !hasAllSourceResults
     }
 
+    /// Explicit combined analysis for callers that request both operations.
     func startAnalysis(including agentStorage: AgentStorageModel) {
         if phase != .scanning, phase != .stopping {
             startAnalysis()
@@ -606,6 +674,7 @@ final class StorageMapModel {
     }
 
     private func agentDataLocationsChanged() {
+        explorer.invalidate()
         cancelSourceAnalyses()
         generation &+= 1
         preparationTask?.cancel()
@@ -625,17 +694,20 @@ final class StorageMapModel {
         let cacheWriter = snapshotCacheWriter
         let cacheURL = cacheURL
         Task {
+            await productionSession?.resetScope()
             await cacheWriter.remove(at: cacheURL, revision: revision)
             await prepare()
         }
     }
 
     func prepareForSleep() {
+        explorer.cancel()
         cancelSourceAnalyses()
         stopAnalysis()
     }
 
     func prepareForTermination() {
+        explorer.cancel()
         cancelSourceAnalyses()
         generation &+= 1
         preparationTask?.cancel()
@@ -716,17 +788,36 @@ final class StorageMapModel {
            let currentRevision = snapshot.accountingRevision,
            revision < currentRevision { return }
         snapshot = newSnapshot
-        if let newSnapshot, newSnapshot.includesRetainedSources {
+        if let newSnapshot, newSnapshot.includesRetainedSources, !needsValidation || phase == .scanning {
             let resultsByID = Dictionary(uniqueKeysWithValues: newSnapshot.results.map { ($0.id, $0) })
             candidates.removeAll { resultsByID[$0.id] == nil && $0.id != .workspace }
+            // Results can include newly detected roots after a mount or source refresh.
+            for i in candidates.indices {
+                let item = candidates[i]
+                guard let result = resultsByID[item.id], item.id != .workspace else { continue }
+                let paths = Set(result.components.compactMap(\.rootPath))
+                if !paths.isEmpty, paths != Set(item.roots.map(\.path)) {
+                    candidates[i] = Self.measuredCandidate(result)
+                }
+            }
             let existingIDs = Set(candidates.map(\.id))
             for result in newSnapshot.results where !existingIDs.contains(result.id) {
-                candidates.append(StorageSourceCandidate(descriptor: result.descriptor, roots: []))
+                candidates.append(Self.measuredCandidate(result))
             }
         }
         for sourceID in updatedSourceIDs {
             resultRevisionsBySource[sourceID, default: 0] &+= 1
         }
+    }
+
+    private static func measuredCandidate(_ result: StorageSourceResult) -> StorageSourceCandidate {
+        var seen = Set<String>()
+        let roots = result.components.compactMap { component -> StorageSourceRoot? in
+            guard let path = component.rootPath, let id = component.rootID, seen.insert(id).inserted else { return nil }
+            return StorageSourceRoot(id: id, sourceID: result.id, displayName: component.rootDisplayName,
+                path: path, defaultCategory: component.title, defaultRisk: component.risk, isProtected: true)
+        }
+        return StorageSourceCandidate(descriptor: result.descriptor, roots: roots)
     }
 
     private static func merging(
@@ -998,7 +1089,7 @@ final class StorageMapModel {
     nonisolated private static var defaultCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appending(path: "FindDiskKiller", directoryHint: .isDirectory)
-            .appending(path: "storage-map-v11.json", directoryHint: .notDirectory)
+            .appending(path: "storage-map-v13.json", directoryHint: .notDirectory)
     }
 
     nonisolated private static func loadSnapshot(from url: URL?) async -> StorageAnalysisSnapshot? {
@@ -1009,10 +1100,13 @@ final class StorageMapModel {
 
     private func persistSnapshot(_ snapshot: StorageAnalysisSnapshot) async {
         cacheRevision &+= 1
+        let revision = cacheRevision
+        let history = trends
         await snapshotCacheWriter.save(
             snapshot,
             to: cacheURL,
-            revision: cacheRevision
+            revision: revision
         )
+        await trendStore.save(history, at: trendURL, revision: revision)
     }
 }
