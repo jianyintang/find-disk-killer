@@ -1545,3 +1545,118 @@ private func agentStorageCanonicalPath(_ url: URL) -> String {
     let terminator = buffer.firstIndex(of: 0) ?? buffer.endIndex
     return String(decoding: buffer[..<terminator].map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }
+
+@Test func chatQueryCachePreservesExpansionSearchAndInvalidatesChangedInputs() throws {
+    let date = Date(timeIntervalSince1970: 20_000_000)
+    let family = AgentStorageThreadFamily(
+        id: "root", provider: .codex, sourceID: "source", nativeThreadID: "root",
+        title: "Root", project: "Project", updatedAt: date, isArchived: false,
+        mainAllocatedBytes: 100, subagentAllocatedBytes: 20, familyOtherAllocatedBytes: 0,
+        artifactCount: 2, path: nil,
+        subagents: [makeSubagent(id: "needle", bytes: 20, updatedAt: date)], composition: [:]
+    )
+    let dataset = AgentStorageProviderDataset(provider: .codex, families: [family], globalItems: [], unattributedItems: [])
+    func request(
+        expanded: Set<String> = [], query: String = "", revision: Int? = 1,
+        hidden: Bool = false, page: Int = 0, filter: AgentStorageArchiveFilter = .all,
+        mock: Bool = false, project: String? = nil, sort: [AgentStorageChatSortRule] = []
+    ) -> AgentStorageProjectionRequest {
+        AgentStorageProjectionRequest(
+            scope: .chats, dataset: dataset, scannedAt: date, archiveFilter: filter,
+            timeRange: .all, selectedProject: project, selectedGlobalCategory: nil,
+            selectedUnattributedReason: nil, query: query, hidesPrivateDetails: hidden,
+            expandedFamilies: expanded, chatPageIndex: page, chatPageSize: 50,
+            chatSortRules: sort, globalSortRules: [], unattributedSortRules: [],
+            usesMockTitles: mock, snapshotRevision: revision
+        )
+    }
+    let initial = try AgentStorageProjectionEngine.project(request())
+    let cache = try #require(initial.chatQuery)
+    for input in [
+        request(expanded: ["root"]), request(query: "needle"), request(revision: 2),
+        request(hidden: true), request(page: 100), request(filter: .archived),
+        request(mock: true), request(project: "missing"),
+        request(sort: [.init(field: .title, isReverse: true)]), request(revision: nil)
+    ] {
+        let cached = try AgentStorageProjectionEngine.project(input, cachedChatQuery: cache)
+        let fresh = try AgentStorageProjectionEngine.project(input)
+        #expect(cached.visibleIDs == fresh.visibleIDs)
+        guard case .chats(let rows, let summary, let projects, let pagination) = cached.content,
+              case .chats(let freshRows, let freshSummary, let freshProjects, let freshPagination) = fresh.content else {
+            Issue.record("Expected chat projections")
+            continue
+        }
+        #expect(rows == freshRows)
+        #expect(summary == freshSummary)
+        #expect(projects == freshProjects)
+        #expect(pagination == freshPagination)
+    }
+    let expanded = try AgentStorageProjectionEngine.project(request(expanded: ["root"]), cachedChatQuery: cache)
+    #expect(expanded.visibleIDs == ["root", "needle"])
+    #expect(expanded.chatQuery?.childrenByFamilyID["root"]?.count == 1)
+    let collapsed = try AgentStorageProjectionEngine.project(request(), cachedChatQuery: expanded.chatQuery)
+    #expect(collapsed.visibleIDs == ["root"])
+    let searched = try AgentStorageProjectionEngine.project(request(query: "needle"), cachedChatQuery: cache)
+    #expect(searched.visibleIDs == ["root", "needle"])
+}
+
+@Test func chatQueryCacheBoundsChildrenToCurrentPage() throws {
+    let date = Date(timeIntervalSince1970: 20_000_000)
+    let families = (0..<3).map { index in
+        AgentStorageThreadFamily(
+            id: "root-\(index)", provider: .codex, sourceID: "source", nativeThreadID: "root",
+            title: "Root \(index)", project: "Project", updatedAt: date, isArchived: false,
+            mainAllocatedBytes: 100, subagentAllocatedBytes: 20, familyOtherAllocatedBytes: 0,
+            artifactCount: 2, path: nil,
+            subagents: [makeSubagent(id: "child-\(index)", bytes: 20, updatedAt: date)], composition: [:]
+        )
+    }
+    let dataset = AgentStorageProviderDataset(provider: .codex, families: families, globalItems: [], unattributedItems: [])
+    var cache: AgentStorageChatQuery?
+    for page in 0..<3 {
+        let request = AgentStorageProjectionRequest(
+            scope: .chats, dataset: dataset, scannedAt: date, archiveFilter: .all, timeRange: .all,
+            selectedProject: nil, selectedGlobalCategory: nil, selectedUnattributedReason: nil,
+            query: "", hidesPrivateDetails: false, expandedFamilies: Set(families.map(\.id)),
+            chatPageIndex: page, chatPageSize: 1,
+            chatSortRules: [.init(field: .id, isReverse: false)], globalSortRules: [], unattributedSortRules: [],
+            snapshotRevision: 1
+        )
+        let result = try AgentStorageProjectionEngine.project(request, cachedChatQuery: cache)
+        cache = result.chatQuery
+        #expect(cache?.childrenByFamilyID.count == 1)
+        #expect(cache?.childrenByFamilyID["root-\(page)"]?.count == 1)
+        #expect(result.visibleIDs == ["root-\(page)", "child-\(page)"])
+    }
+}
+
+@Test func chatExpansionPerformanceProbe() throws {
+    guard ProcessInfo.processInfo.environment["FDK_UI_PERFORMANCE_PROBE"] == "1" else { return }
+    let date = Date(timeIntervalSince1970: 20_000_000)
+    let families = (0..<10_000).map { makeFamily(id: "root-\($0)", updatedAt: date, bytes: UInt64($0 + 1)) }
+    let dataset = AgentStorageProviderDataset(provider: .codex, families: families, globalItems: [], unattributedItems: [])
+    let request = AgentStorageProjectionRequest(
+        scope: .chats, dataset: dataset, scannedAt: date, archiveFilter: .all, timeRange: .all,
+        selectedProject: nil, selectedGlobalCategory: nil, selectedUnattributedReason: nil,
+        query: "", hidesPrivateDetails: false, expandedFamilies: ["root-9999"],
+        chatPageIndex: 0, chatPageSize: 50, chatSortRules: [.init(field: .allocatedBytes, isReverse: true)],
+        globalSortRules: [], unattributedSortRules: [], snapshotRevision: 1
+    )
+    let seed = try AgentStorageProjectionEngine.project(request)
+    let clock = ContinuousClock()
+    var cold: [Double] = []
+    var warm: [Double] = []
+    for iteration in 0..<12 {
+        for cached in iteration.isMultiple(of: 2) ? [false, true] : [true, false] {
+            let start = clock.now
+            let result = try AgentStorageProjectionEngine.project(request, cachedChatQuery: cached ? seed.chatQuery : nil)
+            let elapsed = start.duration(to: clock.now).components
+            let ms = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
+            #expect(result.visibleIDs.count == 50)
+            if iteration > 1 {
+                if cached { warm.append(ms) } else { cold.append(ms) }
+            }
+        }
+    }
+    print("FDK_UI_PERF chat_10000 full_query_ms=\(cold.sorted()[cold.count / 2]) cached_expansion_ms=\(warm.sorted()[warm.count / 2])")
+}

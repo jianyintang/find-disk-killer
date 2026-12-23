@@ -120,14 +120,14 @@ enum DirectoryGuardRulePersistence {
     }
 }
 
-struct DirectoryGuardEventMatch: Identifiable, Equatable {
+struct DirectoryGuardEventMatch: Identifiable, Equatable, Sendable {
     let event: VolumeAccessTraceEventSummary
     let rule: DirectoryGuardRule
 
     var id: String { event.id }
 }
 
-struct DirectoryGuardProgramActivity: Identifiable, Equatable {
+struct DirectoryGuardProgramActivity: Identifiable, Equatable, Sendable {
     let id: String
     let rule: DirectoryGuardRule
     let process: VolumeAccessTraceProcessReference
@@ -153,7 +153,7 @@ struct DirectoryGuardProgramActivity: Identifiable, Equatable {
     }
 }
 
-struct DirectoryGuardDirectoryActivity: Identifiable, Equatable {
+struct DirectoryGuardDirectoryActivity: Identifiable, Equatable, Sendable {
     let rule: DirectoryGuardRule
     let programs: [DirectoryGuardProgramActivity]
 
@@ -201,6 +201,7 @@ enum DirectoryGuardMatcher {
         rules: [DirectoryGuardRule]
     ) -> [DirectoryGuardDirectoryActivity] {
         let matchedEvents: [DirectoryGuardEventMatch] = events.reversed().compactMap { event in
+            guard !Task.isCancelled else { return nil }
             guard let rule = matchingRule(for: event, rules: rules),
                   matches(event.category, operation: rule.operation) else { return nil }
             return DirectoryGuardEventMatch(event: event, rule: rule)
@@ -209,6 +210,7 @@ enum DirectoryGuardMatcher {
             "\(match.rule.id.uuidString)|\(match.event.process.displayName.lowercased())"
         }
         let programs = matchesByProgram.values.compactMap { programMatches -> DirectoryGuardProgramActivity? in
+            guard !Task.isCancelled else { return nil }
             guard let first = programMatches.first else { return nil }
             let reads = programMatches.filter { $0.event.category == .read }
             let writes = programMatches.filter { $0.event.category == .write }
@@ -2662,6 +2664,30 @@ private struct ExpectedProgramDraft: Identifiable, Equatable {
     let name: String
 }
 
+enum DirectoryGuardVisibleRow: Identifiable {
+    case directory(DirectoryGuardDirectoryActivity)
+    case program(DirectoryGuardProgramActivity, isLast: Bool)
+
+    var id: String {
+        switch self {
+        case .directory(let directory): "directory:" + directory.id.uuidString
+        case .program(let program, _): "program:" + program.rule.id.uuidString + ":" + program.id
+        }
+    }
+
+    static func rows(_ activities: [DirectoryGuardDirectoryActivity], collapsed: Set<UUID>) -> [Self] {
+        var rows: [Self] = []
+        for directory in activities {
+            rows.append(.directory(directory))
+            guard !collapsed.contains(directory.id) else { continue }
+            for (index, program) in directory.programs.enumerated() {
+                rows.append(.program(program, isLast: index == directory.programs.count - 1))
+            }
+        }
+        return rows
+    }
+}
+
 private struct DirectoryGuardActivityView: View {
     let store: VolumeAccessTraceStore
     let guardEnabled: Bool
@@ -2669,6 +2695,14 @@ private struct DirectoryGuardActivityView: View {
     let onAllowProgram: (UUID, String) -> Void
     let onTrace: (String) -> Void
     @State private var selectedProgram: DirectoryGuardProgramActivity?
+    @State private var collapsedDirectoryIDs: Set<UUID> = []
+    @State private var activities: [DirectoryGuardDirectoryActivity] = []
+    @State private var hasLoadedActivities = false
+
+    private struct ActivityRequest: Equatable, Sendable {
+        let events: [VolumeAccessTraceEventSummary]
+        let rules: [DirectoryGuardRule]
+    }
 
     var body: some View {
         GlassSurface(padding: 0) {
@@ -2697,22 +2731,58 @@ private struct DirectoryGuardActivityView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
                 Divider()
-                if activities.isEmpty {
+                if !hasLoadedActivities && !store.events.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(L10n.text("正在准备资源明细"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 112)
+                } else if activities.isEmpty {
                     emptyState
                 } else {
                     LazyVStack(spacing: 0) {
-                        ForEach(activities) { directory in
-                            DirectoryGuardDirectoryNode(
-                                directory: directory,
-                                onSelectProgram: { selectedProgram = $0 }
-                            )
-                            if directory.id != activities.last?.id {
-                                Divider().padding(.leading, 16)
+                        ForEach(DirectoryGuardVisibleRow.rows(activities, collapsed: collapsedDirectoryIDs)) { row in
+                            switch row {
+                            case .directory(let directory):
+                                DirectoryGuardDirectoryNode(
+                                    directory: directory,
+                                    isExpanded: !collapsedDirectoryIDs.contains(directory.id),
+                                    onToggle: {
+                                        if !collapsedDirectoryIDs.insert(directory.id).inserted {
+                                            collapsedDirectoryIDs.remove(directory.id)
+                                        }
+                                    }
+                                )
+                                .overlay(alignment: .top) {
+                                    if directory.id != activities.first?.id {
+                                        Divider().padding(.leading, 16)
+                                    }
+                                }
+                            case .program(let activity, let isLast):
+                                DirectoryGuardProgramNode(activity: activity, isLast: isLast) {
+                                    selectedProgram = activity
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+        .task(id: ActivityRequest(events: store.events, rules: rules)) {
+            let request = ActivityRequest(events: store.events, rules: rules)
+            let worker = Task.detached(priority: .userInitiated) {
+                DirectoryGuardMatcher.unexpectedProgramActivities(in: request.events, rules: request.rules)
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled else { return }
+            activities = result
+            hasLoadedActivities = true
         }
         .sheet(item: $selectedProgram) { activity in
             DirectoryGuardProgramDetailView(
@@ -2733,10 +2803,6 @@ private struct DirectoryGuardActivityView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-    }
-
-    private var activities: [DirectoryGuardDirectoryActivity] {
-        DirectoryGuardMatcher.unexpectedProgramActivities(in: store.events, rules: rules)
     }
 
     @ViewBuilder
@@ -2852,18 +2918,17 @@ private struct DirectoryGuardActivityView: View {
 
 private struct DirectoryGuardDirectoryNode: View {
     let directory: DirectoryGuardDirectoryActivity
-    let onSelectProgram: (DirectoryGuardProgramActivity) -> Void
-    @State private var isExpanded = true
+    let isExpanded: Bool
+    let onToggle: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    isExpanded.toggle()
-                }
-            } label: {
+            Button(action: onToggle) {
                 HStack(spacing: 10) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: "chevron.right")
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: isExpanded)
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.secondary)
                         .frame(width: 14, height: 18)
@@ -2908,36 +2973,38 @@ private struct DirectoryGuardDirectoryNode: View {
             .accessibilityLabel(L10n.text(isExpanded ? "折叠目录" : "展开目录"))
             .accessibilityValue(L10n.format("%d 个程序", directory.programs.count))
 
-            if isExpanded {
-                VStack(spacing: 0) {
-                    ForEach(Array(directory.programs.enumerated()), id: \.element.id) { index, activity in
-                        HStack(spacing: 0) {
-                            DirectoryGuardTreeBranch(isLast: index == directory.programs.count - 1)
-                                .stroke(Color(nsColor: .separatorColor).opacity(0.56), lineWidth: 1)
-                                .frame(width: 34, height: 76)
-                                .accessibilityHidden(true)
 
-                            Button {
-                                onSelectProgram(activity)
-                            } label: {
-                                DirectoryGuardProgramRow(activity: activity)
-                            }
-                            .buttonStyle(.plain)
-                            .contentShape(Rectangle())
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityLabel(programAccessibilityLabel(activity))
-                        }
-                        .padding(.leading, 24)
-                        .background(Color.primary.opacity(0.012))
-                    }
-                }
-            }
         }
     }
 
     private var directoryDisplayName: String {
         let name = URL(fileURLWithPath: directory.rule.path).lastPathComponent
         return name.isEmpty ? directory.rule.path : name
+    }
+
+}
+
+private struct DirectoryGuardProgramNode: View {
+    let activity: DirectoryGuardProgramActivity
+    let isLast: Bool
+    let onSelect: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            DirectoryGuardTreeBranch(isLast: isLast)
+                .stroke(Color(nsColor: .separatorColor).opacity(0.56), lineWidth: 1)
+                .frame(width: 34, height: 76)
+                .accessibilityHidden(true)
+            Button(action: onSelect) {
+                DirectoryGuardProgramRow(activity: activity)
+            }
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel(programAccessibilityLabel(activity))
+        }
+        .padding(.leading, 24)
+        .background(Color.primary.opacity(0.012))
     }
 
     private func programAccessibilityLabel(_ activity: DirectoryGuardProgramActivity) -> String {

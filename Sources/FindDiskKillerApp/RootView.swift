@@ -61,14 +61,8 @@ struct RootView: View {
     let storageMap: StorageMapModel
     let claudeNodeRuntime: ClaudeNodeRuntimeStatusModel
     let directoryWorkspace: DirectoryWorkspaceRuntime
-    @State private var requestedSection: AppSection
-    @State private var loadedSection: AppSection
-    @State private var sectionSnapshots: [AppSection: SectionPreviewSnapshot] = [:]
     @State private var processSearchText = ""
     @State private var isWindowLiveResizing = false
-    @State private var presentedAuxiliaryPage: AuxiliaryPage?
-    @State private var auxiliarySwitchTask: Task<Void, Never>?
-    @State private var isReturningFromAuxiliary = false
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     init(
@@ -91,8 +85,6 @@ struct RootView: View {
         self.directoryWorkspace = directoryWorkspace
         self.navigation = navigation
         self.updates = updates
-        _requestedSection = State(initialValue: navigation.lastMonitoringDestination)
-        _loadedSection = State(initialValue: navigation.lastMonitoringDestination)
     }
 
     var body: some View {
@@ -147,12 +139,16 @@ struct RootView: View {
         } detail: {
             ZStack {
                 InstrumentCanvas()
-                presentedDetail
+                CachedPageHost(key: navigation.destination) {
+                    destinationDetail(navigation.destination)
+                } placeholder: {
+                    destinationPlaceholder(navigation.destination)
+                }
             }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .navigationTitle("")
                 .toolbar {
-                    if isShowingAuxiliaryPage || requestedSection.showsMonitoringToolbar {
+                    if isShowingAuxiliaryPage || navigation.lastMonitoringDestination.showsMonitoringToolbar {
                         StatusToolbar(store: store)
                     } else {
                         if #available(macOS 26.0, *) {
@@ -166,39 +162,9 @@ struct RootView: View {
                         }
                     }
                 }
-                .task(id: requestedSection) {
-                    await loadRequestedSection()
-                }
         }
         .tint(InstrumentDesign.ColorRole.cpu)
         .environment(\.isWindowLiveResizing, isWindowLiveResizing)
-        .onChange(of: navigation.destination) { _, newValue in
-            switch newValue {
-            case .monitoring:
-                // 从设置/关于页返回时，先显示轻量骨架（高亮当帧只做轻量重绘），
-                // 50ms 后再重建监控页视图树，避免其构建（含 TextField 等）拖累高亮帧。
-                let wasAuxiliary = presentedAuxiliaryPage != nil
-                auxiliarySwitchTask?.cancel()
-                auxiliarySwitchTask = nil
-                presentedAuxiliaryPage = nil
-                if wasAuxiliary {
-                    isReturningFromAuxiliary = true
-                    auxiliarySwitchTask = Task { @MainActor in
-                        do {
-                            try await Task.sleep(for: .milliseconds(50))
-                        } catch {
-                            return
-                        }
-                        guard !Task.isCancelled else { return }
-                        isReturningFromAuxiliary = false
-                    }
-                }
-            case .settings:
-                scheduleAuxiliaryPage(.settings)
-            case .about:
-                scheduleAuxiliaryPage(.about)
-            }
-        }
         .transaction { transaction in
             if isWindowLiveResizing || visualEffectLevel.disablesMotion {
                 transaction.disablesAnimations = true
@@ -211,21 +177,6 @@ struct RootView: View {
                     updateWindowLiveResizeState(isResizing)
                 }
             }
-        }
-    }
-
-    private func scheduleAuxiliaryPage(_ page: AuxiliaryPage) {
-        auxiliarySwitchTask?.cancel()
-        auxiliarySwitchTask = Task { @MainActor in
-            // 让选中高亮在当前帧完成渲染后再构建设置/关于页，
-            // 避免表单（含 TextField）的初始化拖累点击反馈。
-            do {
-                try await Task.sleep(for: .milliseconds(50))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            presentedAuxiliaryPage = page
         }
     }
 
@@ -313,39 +264,46 @@ struct RootView: View {
     }
 
     private func selectSidebarDestination(_ destination: SidebarDestination) {
-        // 选中态与目标页同步提交：骨架屏轻量，高亮与骨架在同一帧完成渲染。
-        // 设置/关于页的真实内容由 onChange(of: navigation.destination) 分帧提交，
-        // 避免其较重的表单构建（含 TextField 等）拖累高亮帧。
         navigation.select(destination)
-        guard case .monitoring(let section) = destination,
-              section != requestedSection else { return }
-        requestedSection = section
     }
 
     @ViewBuilder
-    private var presentedDetail: some View {
-        switch navigation.destination {
-        case .monitoring:
-            detail
+    private func destinationDetail(_ destination: SidebarDestination) -> some View {
+        switch destination {
+        case .monitoring(let section):
+            sectionDetail(section)
         case .settings:
-            if presentedAuxiliaryPage == .settings {
-                SettingsPage(
-                    store: store,
-                    history: history,
-                    navigation: navigation,
-                    updates: updates,
-                    agentStorage: agentStorage,
-                    nodeRuntime: claudeNodeRuntime
-                )
-            } else {
-                AuxiliaryPagePlaceholder(kind: .settings)
-            }
+            SettingsPage(
+                store: store,
+                history: history,
+                navigation: navigation,
+                updates: updates,
+                agentStorage: agentStorage,
+                nodeRuntime: claudeNodeRuntime
+            )
         case .about:
-            if presentedAuxiliaryPage == .about {
-                AboutPage(updates: updates)
-            } else {
-                AuxiliaryPagePlaceholder(kind: .about)
+            AboutPage(updates: updates)
+        }
+    }
+
+    @ViewBuilder
+    private func destinationPlaceholder(_ destination: SidebarDestination) -> some View {
+        switch destination {
+        case .monitoring(let section):
+            if section.navigationPlaceholderKind != nil {
+                SectionNavigationPlaceholder(
+                    section: section,
+                    snapshot: nil,
+                    selectedRange: Bindable(store).selectedRange,
+                    liveVolumeCount: store.volumes.filter(\.isLocal).count,
+                    visibleProcessCount: store.visibleProcessCount,
+                    allVolumeCount: store.volumes.count
+                )
             }
+        case .settings:
+            AuxiliaryPagePlaceholder(kind: .settings)
+        case .about:
+            AuxiliaryPagePlaceholder(kind: .about)
         }
     }
 
@@ -354,29 +312,6 @@ struct RootView: View {
         case .settings, .about: true
         case .monitoring: false
         }
-    }
-
-    @ViewBuilder
-    private var detail: some View {
-        if requestedSection.navigationPlaceholderKind == nil {
-            sectionDetail(requestedSection)
-        } else if requestedSection == loadedSection && !isReturningFromAuxiliary {
-            loadedDetail
-        } else {
-            SectionNavigationPlaceholder(
-                section: requestedSection,
-                snapshot: sectionSnapshots[requestedSection],
-                selectedRange: Bindable(store).selectedRange,
-                liveVolumeCount: store.volumes.filter(\.isLocal).count,
-                visibleProcessCount: store.visibleProcessCount,
-                allVolumeCount: store.volumes.count
-            )
-        }
-    }
-
-    @ViewBuilder
-    private var loadedDetail: some View {
-        sectionDetail(loadedSection)
     }
 
     @ViewBuilder
@@ -407,52 +342,6 @@ struct RootView: View {
         }
     }
 
-    private func loadRequestedSection() async {
-        let target = requestedSection
-        guard target != loadedSection else { return }
-        let departing = loadedSection
-
-        // Storage Map has no navigation skeleton. Commit it directly so the root
-        // does not keep a second, invisible loading transition alive after the
-        // page is already visible.
-        if target.navigationPlaceholderKind == nil {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                loadedSection = target
-            }
-            return
-        }
-
-        // 记录离开页面的快照时间，供占位页显示“上次刷新”状态；捕获本身是纯时间戳，
-        // 不复制任何数据，也不会阻塞页面切换。
-        let departingCapturedAt = SectionPreviewSnapshot.capture()
-
-        do {
-            // Coalesce rapid navigation so only the page the user settles on builds its
-            // charts and scrolling hierarchy. The cached placeholder is already visible.
-            try await Task.sleep(for: .milliseconds(120))
-        } catch {
-            return
-        }
-        guard !Task.isCancelled, requestedSection == target else { return }
-
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            loadedSection = target
-        }
-
-        sectionSnapshots[departing] = departingCapturedAt
-
-        do {
-            try await Task.sleep(for: .milliseconds(120))
-        } catch {
-            return
-        }
-        guard !Task.isCancelled, requestedSection == target else { return }
-        sectionSnapshots[target] = SectionPreviewSnapshot.capture()
-    }
 }
 
 private enum AuxiliaryPage: Equatable {

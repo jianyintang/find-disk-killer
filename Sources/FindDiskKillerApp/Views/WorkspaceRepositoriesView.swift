@@ -4,8 +4,8 @@ import SwiftUI
 
 // MARK: - Model
 
-struct WorkspaceRepositoryItem: Identifiable {
-    enum Kind {
+struct WorkspaceRepositoryItem: Identifiable, Equatable, Sendable {
+    enum Kind: Sendable {
         case repository
         case worktree
         case location
@@ -25,24 +25,61 @@ struct WorkspaceRepositoryItem: Identifiable {
     /// (main checkout + all linked worktrees).
 }
 
-struct WorkspaceRepositoryGroup: Identifiable {
+struct WorkspaceRepositoryGroup: Identifiable, Equatable, Sendable {
     let id: String
     let path: String
     let items: [WorkspaceRepositoryItem]
 
-    var allocatedBytes: UInt64 {
-        items.reduce(UInt64.zero) { partial, item in
+    let allocatedBytes: UInt64
+    let repositoryCount: Int
+    let worktreeCount: Int
+
+    init(id: String, path: String, items: [WorkspaceRepositoryItem]) {
+        self.id = id
+        self.path = path
+        self.items = items
+        allocatedBytes = items.reduce(UInt64.zero) { partial, item in
             let sum = partial.addingReportingOverflow(item.node.allocatedBytes)
             return sum.overflow ? .max : sum.partialValue
         }
+        repositoryCount = items.reduce(0) { $0 + ($1.kind == .repository ? 1 : 0) }
+        worktreeCount = items.reduce(0) { $0 + $1.worktrees.count + ($1.kind == .worktree ? 1 : 0) }
     }
 
-    var repositoryCount: Int {
-        items.reduce(0) { $0 + ($1.kind == .repository ? 1 : 0) }
+}
+
+/// Each element is a single lazy-layout unit, even inside a very large group.
+enum WorkspaceVisibleRow: Identifiable, Sendable {
+    case group(WorkspaceRepositoryGroup)
+    case item(WorkspaceRepositoryItem, group: WorkspaceRepositoryGroup, divider: Bool)
+
+    var id: String {
+        switch self {
+        case .group(let group): "group:" + group.id
+        case .item(let item, let group, _): "item:" + group.id + ":" + item.id
+        }
     }
 
-    var worktreeCount: Int {
-        items.reduce(0) { $0 + $1.worktrees.count + ($1.kind == .worktree ? 1 : 0) }
+    static func rows(
+        groups: [WorkspaceRepositoryGroup],
+        expandedGroups: Set<String>,
+        expandedItems: Set<String>,
+        isSearching: Bool
+    ) -> [Self] {
+        var rows: [Self] = []
+        for group in groups {
+            guard !Task.isCancelled else { return [] }
+            rows.append(.group(group))
+            guard isSearching || expandedGroups.contains(group.id) else { continue }
+            for (index, item) in group.items.enumerated() {
+                guard !Task.isCancelled else { return [] }
+                rows.append(.item(item, group: group, divider: index > 0))
+                if isSearching || expandedItems.contains(item.id) {
+                    rows.append(contentsOf: item.worktrees.map { .item($0, group: group, divider: true) })
+                }
+            }
+        }
+        return rows
     }
 }
 
@@ -211,7 +248,7 @@ private enum WorkspaceDisplay {
 
 // MARK: - Sort
 
-enum WorkspaceRepositorySort: String, CaseIterable, Identifiable {
+enum WorkspaceRepositorySort: String, CaseIterable, Identifiable, Sendable {
     case bySize
     case byPath
 
@@ -225,46 +262,10 @@ enum WorkspaceRepositorySort: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - View
-
-struct WorkspaceRepositoriesView: View {
-    let projection: StorageResourceTreeIndex
-    let result: StorageSourceResult
-    let pendingSynchronizationIDs: Set<String>
-    @Binding var selectedIDs: Set<String>
-    let onSelectionInteraction: () -> Void
-
-    /// Built once per projection revision; all body evaluations reuse it.
-    @State private var groups: [WorkspaceRepositoryGroup]
-    @State private var query = ""
-    @State private var sort: WorkspaceRepositorySort = .bySize
-    @State private var expandedGroupIDs: Set<String> = []
-    @State private var expandedItemIDs: Set<String> = []
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(
-        projection: StorageResourceTreeIndex,
-        result: StorageSourceResult,
-        pendingSynchronizationIDs: Set<String>,
-        selectedIDs: Binding<Set<String>>,
-        onSelectionInteraction: @escaping () -> Void
-    ) {
-        self.projection = projection
-        self.result = result
-        self.pendingSynchronizationIDs = pendingSynchronizationIDs
-        _selectedIDs = selectedIDs
-        self.onSelectionInteraction = onSelectionInteraction
-        _groups = State(initialValue: WorkspaceRepositoryGrouping.groups(nodes: projection.nodes))
-    }
-
-    private var totalBytes: UInt64 {
-        groups.reduce(UInt64.zero) { partial, group in
-            let sum = partial.addingReportingOverflow(group.allocatedBytes)
-            return sum.overflow ? .max : sum.partialValue
-        }
-    }
-
-    private var displayedGroups: [WorkspaceRepositoryGroup] {
+enum WorkspaceRepositoryPresentation {
+    static func filteredGroups(
+        _ groups: [WorkspaceRepositoryGroup], query: String, sort: WorkspaceRepositorySort
+    ) -> [WorkspaceRepositoryGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let base: [WorkspaceRepositoryGroup]
         if trimmed.isEmpty {
@@ -272,6 +273,7 @@ struct WorkspaceRepositoriesView: View {
         } else {
             var filtered: [WorkspaceRepositoryGroup] = []
             for group in groups {
+                guard !Task.isCancelled else { return [] }
                 let pathMatches = group.path.localizedCaseInsensitiveContains(trimmed)
                 let items = group.items.compactMap { item -> WorkspaceRepositoryItem? in
                     let selfMatches = pathMatches
@@ -325,6 +327,67 @@ struct WorkspaceRepositoriesView: View {
         }
     }
 
+}
+
+// MARK: - View
+
+struct WorkspaceRepositoriesView: View {
+    let projection: StorageResourceTreeIndex
+    let result: StorageSourceResult
+    let pendingSynchronizationIDs: Set<String>
+    @Binding var selectedIDs: Set<String>
+    let onSelectionInteraction: () -> Void
+
+    /// Built once per projection revision; all body evaluations reuse it.
+    @State private var groups: [WorkspaceRepositoryGroup]
+    @State private var query = ""
+    @State private var sort: WorkspaceRepositorySort = .bySize
+    @State private var expandedGroupIDs: Set<String> = []
+    @State private var expandedItemIDs: Set<String> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        projection: StorageResourceTreeIndex,
+        result: StorageSourceResult,
+        pendingSynchronizationIDs: Set<String>,
+        selectedIDs: Binding<Set<String>>,
+        onSelectionInteraction: @escaping () -> Void
+    ) {
+        self.projection = projection
+        self.result = result
+        self.pendingSynchronizationIDs = pendingSynchronizationIDs
+        _selectedIDs = selectedIDs
+        self.onSelectionInteraction = onSelectionInteraction
+        _groups = State(initialValue: projection.workspaceGroups)
+    }
+
+    private var totalBytes: UInt64 {
+        groups.reduce(UInt64.zero) { partial, group in
+            let sum = partial.addingReportingOverflow(group.allocatedBytes)
+            return sum.overflow ? .max : sum.partialValue
+        }
+    }
+
+    @State private var displayedGroups: [WorkspaceRepositoryGroup] = []
+    @State private var visibleRows: [WorkspaceVisibleRow] = []
+    @State private var committedQuery: QueryRequest?
+
+    private struct QueryRequest: Hashable, Sendable {
+        let revision: UUID
+        let query: String
+        let sort: WorkspaceRepositorySort
+    }
+
+    private struct RowRequest: Hashable {
+        let query: QueryRequest
+        let expandedGroups: Set<String>
+        let expandedItems: Set<String>
+    }
+
+    private var queryRequest: QueryRequest {
+        QueryRequest(revision: projection.id, query: query, sort: sort)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             statsStrip
@@ -333,9 +396,38 @@ struct WorkspaceRepositoriesView: View {
             footer
         }
         .onChange(of: projection.id) { _, _ in
-            groups = WorkspaceRepositoryGrouping.groups(nodes: projection.nodes)
-            expandedGroupIDs = []
-            expandedItemIDs = []
+            groups = projection.workspaceGroups
+        }
+        .task(id: RowRequest(query: queryRequest, expandedGroups: expandedGroupIDs, expandedItems: expandedItemIDs)) {
+            let request = queryRequest
+            let groupSnapshot = projection.workspaceGroups
+            let cachedGroups = committedQuery == request ? displayedGroups : nil
+            let expandedGroups = expandedGroupIDs
+            let expandedItems = expandedItemIDs
+            let worker = Task.detached(priority: .userInitiated) {
+                let interval = UIResponsivenessTrace.signposter.beginInterval("WorkspaceRows")
+                defer { UIResponsivenessTrace.signposter.endInterval("WorkspaceRows", interval) }
+                let filtered = cachedGroups ?? WorkspaceRepositoryPresentation.filteredGroups(
+                    groupSnapshot, query: request.query, sort: request.sort
+                )
+                let rows = WorkspaceVisibleRow.rows(
+                    groups: filtered,
+                    expandedGroups: expandedGroups,
+                    expandedItems: expandedItems,
+                    isSearching: !request.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+                return (filtered, rows)
+            }
+            let (filtered, rows) = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, request == queryRequest,
+                  expandedGroups == expandedGroupIDs, expandedItems == expandedItemIDs else { return }
+            displayedGroups = filtered
+            visibleRows = rows
+            committedQuery = request
         }
         .accessibilityIdentifier("workspace-repositories-view")
     }
@@ -520,14 +612,12 @@ struct WorkspaceRepositoriesView: View {
         )
         let shouldCollapse = expandedGroupIDs.isSuperset(of: groupIDs)
             && expandedItemIDs.isSuperset(of: itemIDs)
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
-            if shouldCollapse {
-                expandedGroupIDs.subtract(groupIDs)
-                expandedItemIDs.subtract(itemIDs)
-            } else {
-                expandedGroupIDs.formUnion(groupIDs)
-                expandedItemIDs.formUnion(itemIDs)
-            }
+        if shouldCollapse {
+            expandedGroupIDs.subtract(groupIDs)
+            expandedItemIDs.subtract(itemIDs)
+        } else {
+            expandedGroupIDs.formUnion(groupIDs)
+            expandedItemIDs.formUnion(itemIDs)
         }
     }
 
@@ -537,26 +627,51 @@ struct WorkspaceRepositoriesView: View {
     private var listSection: some View {
         if groups.isEmpty {
             emptyAllState
-        } else if displayedGroups.isEmpty {
+        } else if displayedGroups.isEmpty && committedQuery == queryRequest {
             emptySearchState
+        } else if committedQuery == nil {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(L10n.text("正在准备资源明细"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 112)
         } else {
             LazyVStack(spacing: 0) {
-                ForEach(displayedGroups) { group in
-                    WorkspaceGroupRow(
-                        group: group,
-                        isExpanded: expandedGroupIDs.contains(group.id) || isSearching,
-                        totalBytes: totalBytes,
-                        projection: projection,
-                        pendingSynchronizationIDs: pendingSynchronizationIDs,
-                        selectedIDs: $selectedIDs,
-                        onSelectionInteraction: onSelectionInteraction,
-                        onToggle: { toggleGroup(group) },
-                        expandedItemIDs: expandedItemIDs,
-                        isSearching: isSearching,
-                        onToggleItem: { itemID in toggleItem(itemID) }
-                    )
+                ForEach(visibleRows) { row in
+                    switch row {
+                    case .group(let group):
+                        WorkspaceGroupRow(
+                            group: group,
+                            isExpanded: expandedGroupIDs.contains(group.id) || isSearching,
+                            totalBytes: totalBytes,
+                            projection: projection,
+                            pendingSynchronizationIDs: pendingSynchronizationIDs,
+                            selectedIDs: $selectedIDs,
+                            onSelectionInteraction: onSelectionInteraction,
+                            onToggle: { toggleGroup(group) }
+                        )
+                    case .item(let item, let group, let divider):
+                        WorkspaceItemRow(
+                            item: item,
+                            group: group,
+                            projection: projection,
+                            pendingSynchronizationIDs: pendingSynchronizationIDs,
+                            selectedIDs: $selectedIDs,
+                            onSelectionInteraction: onSelectionInteraction,
+                            showsDisclosure: !item.worktrees.isEmpty,
+                            isDisclosed: expandedItemIDs.contains(item.id) || isSearching,
+                            onToggleDisclosure: { toggleItem(item.id) }
+                        )
+                        .background(Color.primary.opacity(0.016))
+                        .overlay(alignment: .top) {
+                            if divider { Divider().padding(.leading, 52) }
+                        }
+                    }
                 }
             }
+
             .background(
                 Color(nsColor: .controlBackgroundColor).opacity(0.35),
                 in: RoundedRectangle(cornerRadius: 8)
@@ -593,22 +708,18 @@ struct WorkspaceRepositoriesView: View {
     }
 
     private func toggleGroup(_ group: WorkspaceRepositoryGroup) {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
-            if expandedGroupIDs.contains(group.id) {
-                expandedGroupIDs.remove(group.id)
-            } else {
-                expandedGroupIDs.insert(group.id)
-            }
+        if expandedGroupIDs.contains(group.id) {
+            expandedGroupIDs.remove(group.id)
+        } else {
+            expandedGroupIDs.insert(group.id)
         }
     }
 
     private func toggleItem(_ itemID: String) {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
-            if expandedItemIDs.contains(itemID) {
-                expandedItemIDs.remove(itemID)
-            } else {
-                expandedItemIDs.insert(itemID)
-            }
+        if expandedItemIDs.contains(itemID) {
+            expandedItemIDs.remove(itemID)
+        } else {
+            expandedItemIDs.insert(itemID)
         }
     }
 
@@ -656,9 +767,6 @@ private struct WorkspaceGroupRow: View {
     @Binding var selectedIDs: Set<String>
     let onSelectionInteraction: () -> Void
     let onToggle: () -> Void
-    let expandedItemIDs: Set<String>
-    let isSearching: Bool
-    let onToggleItem: (String) -> Void
 
     @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -670,6 +778,7 @@ private struct WorkspaceGroupRow: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isExpanded)
                         .foregroundStyle(.secondary)
                         .frame(width: 12, height: 18)
                         .contentShape(Rectangle())
@@ -717,45 +826,7 @@ private struct WorkspaceGroupRow: View {
             .onTapGesture(perform: onToggle)
             .onHover { isHovered = $0 }
 
-            if isExpanded {
-                VStack(spacing: 0) {
-                    ForEach(Array(group.items.enumerated()), id: \.element.id) { index, item in
-                        if index > 0 {
-                            Divider().padding(.leading, 52)
-                        }
-                        VStack(spacing: 0) {
-                            WorkspaceItemRow(
-                                item: item,
-                                group: group,
-                                projection: projection,
-                                pendingSynchronizationIDs: pendingSynchronizationIDs,
-                                selectedIDs: $selectedIDs,
-                                onSelectionInteraction: onSelectionInteraction,
-                                showsDisclosure: !item.worktrees.isEmpty,
-                                isDisclosed: expandedItemIDs.contains(item.id) || isSearching,
-                                onToggleDisclosure: { onToggleItem(item.id) }
-                            )
-                            if expandedItemIDs.contains(item.id) || isSearching {
-                                ForEach(Array(item.worktrees.enumerated()), id: \.element.id) { wtIndex, worktree in
-                                    Divider().padding(.leading, 52)
-                                    WorkspaceItemRow(
-                                        item: worktree,
-                                        group: group,
-                                        projection: projection,
-                                        pendingSynchronizationIDs: pendingSynchronizationIDs,
-                                        selectedIDs: $selectedIDs,
-                                        onSelectionInteraction: onSelectionInteraction,
-                                        showsDisclosure: false,
-                                        isDisclosed: false,
-                                        onToggleDisclosure: {}
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                .background(Color.primary.opacity(0.016))
-            }
+
         }
         .accessibilityElement(children: .contain)
     }
@@ -773,12 +844,13 @@ private struct WorkspaceGroupRow: View {
 
     @ViewBuilder
     private var aggregateCheckbox: some View {
-        let requestIDs = groupRequestIDs
-        if requestIDs.isEmpty {
+        let allRequestIDs = groupRequestIDs
+        let requestIDs = allRequestIDs.subtracting(pendingSynchronizationIDs)
+        if allRequestIDs.isEmpty {
             Color.clear
                 .frame(width: 14, height: 14)
                 .accessibilityHidden(true)
-        } else if requestIDs.isSubset(of: pendingSynchronizationIDs) {
+        } else if requestIDs.isEmpty {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.green)

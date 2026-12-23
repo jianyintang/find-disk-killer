@@ -8,6 +8,22 @@ private enum FakeFailure: Error {
     case expected
 }
 
+#if DEBUG
+@Test func validationTraceHelperRequiresExplicitDisposableDebugBuildAndPinnedHash() {
+    let hash = String(repeating: "a", count: 40)
+    let environment = ["FINDDISKKILLER_VALIDATION_INSTANCE": "acceptance",
+                       "FINDDISKKILLER_VALIDATION_HELPER_CDHASH": hash]
+    let temporary = URL(fileURLWithPath: "/tmp/fdk-validation.noindex/Build/Products/Debug/FindDiskKiller.app")
+    #expect(TraceHelperValidationConfiguration.read(environment: environment, bundleURL: temporary)?.helperCDHash == hash)
+    #expect(TraceHelperValidationConfiguration.read(environment: [:], bundleURL: temporary) == nil)
+    #expect(TraceHelperValidationConfiguration.read(environment: environment, bundleURL: URL(fileURLWithPath: "/Applications/FindDiskKiller.app")) == nil)
+    #expect(TraceHelperValidationConfiguration.read(environment: environment, bundleURL: URL(fileURLWithPath: "/tmp/FindDiskKiller.app")) == nil)
+    var invalid = environment
+    invalid["FINDDISKKILLER_VALIDATION_HELPER_CDHASH"] = hash + ";"
+    #expect(TraceHelperValidationConfiguration.read(environment: invalid, bundleURL: temporary) == nil)
+}
+#endif
+
 @MainActor
 private final class FakeTraceHelperService: TraceHelperServiceManaging {
     private var storedStatus: TraceHelperRegistrationStatus
@@ -160,6 +176,7 @@ private final class FakeTraceHelperTransport: TraceHelperTransporting, @unchecke
     }
 
     func stopTrace(sessionID: String) async throws {}
+    func finishTrace(sessionID: String) async throws {}
 
     func invalidate() {
         lock.withLock {
@@ -915,7 +932,7 @@ func electronPathlessFileReadIsNotSilentlyDiscarded(
 
 private func traceFixtureDate(hour: Int, minute: Int, second: Int) throws -> Date {
     var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+    calendar.timeZone = .current
     return try #require(calendar.date(from: DateComponents(
         year: 2026,
         month: 7,

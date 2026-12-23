@@ -12,6 +12,7 @@ final class AppRuntime {
     let agentStorage: AgentStorageModel
     let storageMap: StorageMapModel
     let claudeNodeRuntime: ClaudeNodeRuntimeStatusModel
+    let diskTrace: DiskTraceCoordinator
     let directoryWorkspace: DirectoryWorkspaceRuntime
     let processDetailWindows: ProcessDetailWindowCoordinator
     let navigation: AppNavigationCoordinator
@@ -51,6 +52,7 @@ final class AppRuntime {
         self.directoryWorkspace = directoryWorkspace ?? DirectoryWorkspaceRuntime(
             activityRegistry: traceActivityRegistry
         )
+        self.diskTrace = DiskTraceCoordinator(registry: traceActivityRegistry)
         self.processDetailWindows = processDetailWindows
         self.navigation = navigation
         self.traceActivityRegistry = traceActivityRegistry
@@ -63,6 +65,10 @@ final class AppRuntime {
             ?? MonitorStore.defaultSamplingInterval
         store.setSamplingInterval(storedInterval)
         defaults.set(store.samplingInterval, forKey: "sampleInterval")
+        store.diskTraceSnapshotHandler = { [weak self] snapshot in
+            guard let self else { return }
+            self.diskTrace.observe(snapshot, processes: self.store.processes)
+        }
     }
 
     func launch() {
@@ -83,6 +89,7 @@ final class AppRuntime {
         isSleeping = true
         shouldResumeAfterWake = store.isCollecting || startTask != nil
         directoryWorkspace.stopAll()
+        await diskTrace.stopAll(reason: "sleep")
         if store.isCollecting {
             store.stop()
         } else {
@@ -114,7 +121,9 @@ final class AppRuntime {
         let agentStorage = self.agentStorage
         let storageMap = self.storageMap
         let flushHistoryAction = self.flushHistoryAction
+        let diskTrace = self.diskTrace
         let shutdownTask = Task { @MainActor in
+            await diskTrace.cleanup()
             async let stopAgentStorage: Void = agentStorage.prepareForTermination()
             storageMap.prepareForTermination()
             async let flushHistory: Void = flushHistoryAction()
@@ -136,6 +145,7 @@ final class AppRuntime {
     }
 
     private func startNow() async {
+        await diskTrace.prepare()
         // Appcast checks are read-only. Start Sparkle immediately, while the
         // installation gate remains closed until helper reconciliation finishes.
         traceActivityRegistry.markHelperBusyWithoutLocalLease()

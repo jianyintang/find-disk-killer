@@ -1141,3 +1141,74 @@ private extension SystemSnapshot {
         )
     }
 }
+
+private actor GatedMonitoringSample {
+    private var pending: CheckedContinuation<SystemSnapshot, Never>?
+    private(set) var requests = 0
+
+    func next() async -> SystemSnapshot {
+        requests += 1
+        return await withCheckedContinuation { pending = $0 }
+    }
+
+    func deliver(_ snapshot: SystemSnapshot) {
+        pending?.resume(returning: snapshot)
+        pending = nil
+    }
+}
+
+@MainActor
+@Test func asynchronousSamplingDropsResultsFromBeforeStopOrBaselineReset() async throws {
+    let gate = GatedMonitoringSample()
+    let store = MonitorStore(sampleProvider: { await gate.next() })
+    let date = Date(timeIntervalSince1970: 1_800_000_000)
+    let sample = SystemSnapshot.lifecycleFixture(at: date, uptime: 10, counter: 100)
+    store.start()
+    for _ in 0..<100 where await gate.requests < 1 { try await Task.sleep(for: .milliseconds(2)) }
+    #expect(await gate.requests == 1)
+    store.resetCounterBaselines()
+    await gate.deliver(sample)
+    for _ in 0..<100 where await gate.requests < 2 { try await Task.sleep(for: .milliseconds(2)) }
+    #expect(await gate.requests == 2)
+    #expect(store.lastUpdatedAt == nil)
+    store.stop()
+    await gate.deliver(sample)
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(store.lastUpdatedAt == nil)
+    #expect(store.points.isEmpty)
+}
+
+@MainActor
+@Test func asynchronousClassificationPreservesSampleAndHistoryDeltas() async throws {
+    let date = Date(timeIntervalSince1970: 1_800_000_000)
+    let first = SystemSnapshot.lifecycleFixture(at: date, uptime: 10, counter: 100)
+    let second = SystemSnapshot.lifecycleFixture(at: date.addingTimeInterval(1), uptime: 11, counter: 142)
+    let gate = GatedMonitoringSample()
+    let database = try HistoryDatabase(location: .memory)
+    let recorder = HistoryRecorder(database: database)
+    let store = MonitorStore(historyRecorder: recorder, sampleProvider: { await gate.next() })
+    let reference = MonitorStore(sampleProvider: { first })
+    store.setSamplingInterval(1)
+    store.start()
+    defer { store.stop() }
+    for _ in 0..<100 where await gate.requests < 1 { try await Task.sleep(for: .milliseconds(2)) }
+    await gate.deliver(first)
+    for _ in 0..<100 where store.lastUpdatedAt != date { try await Task.sleep(for: .milliseconds(2)) }
+    #expect(store.lastUpdatedAt == date)
+    for _ in 0..<700 where await gate.requests < 2 { try await Task.sleep(for: .milliseconds(2)) }
+    #expect(await gate.requests == 2)
+    await gate.deliver(second)
+    for _ in 0..<100 where store.lastUpdatedAt != second.date { try await Task.sleep(for: .milliseconds(2)) }
+    #expect(store.lastUpdatedAt == second.date)
+    reference.ingest(first)
+    reference.ingest(second)
+    await store.waitForPendingProcessSummary()
+    await reference.waitForPendingProcessSummary()
+    #expect(store.points.map(\.timestamp) == reference.points.map(\.timestamp))
+    #expect(store.points.map(\.writeBytesPerSecond) == reference.points.map(\.writeBytesPerSecond))
+    #expect(store.processes.map(\.id) == reference.processes.map(\.id))
+    #expect(store.processes.map(\.totalWriteBytes) == reference.processes.map(\.totalWriteBytes))
+    await store.flushHistory()
+    let report = try await database.report(range: .sevenDays, now: date.addingTimeInterval(60))
+    #expect(report.summary.diskWriteBytes == 42)
+}

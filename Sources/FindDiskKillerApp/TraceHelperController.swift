@@ -74,6 +74,7 @@ protocol TraceHelperTransporting: AnyObject, Sendable {
         maximumRecordCount: Int
     ) async throws -> TraceHelperDrainPayload
     func stopTrace(sessionID: String) async throws
+    func finishTrace(sessionID: String) async throws
     func invalidate()
 }
 
@@ -164,6 +165,37 @@ private final class TraceHelperRegistrationStore: TraceHelperRegistrationPersist
         set { defaults.set(newValue, forKey: Key.autoRepairAttempted) }
     }
 }
+
+#if DEBUG
+// An acceptance build runs from disposable DerivedData. It must never register,
+// repair, or replace the installed application's privileged service.
+struct TraceHelperValidationConfiguration {
+    static let machServiceName = "com.jianyintang.FindDiskKiller.TraceHelper.validation"
+    let helperCDHash: String
+
+    static func read(environment: [String: String], bundleURL: URL) -> Self? {
+        let path = bundleURL.standardizedFileURL.path
+        guard (path.hasPrefix("/tmp/") || path.hasPrefix("/private/tmp/")),
+              path.contains(".noindex/Build/Products/Debug/"),
+              environment["FINDDISKKILLER_VALIDATION_INSTANCE"]?.isEmpty == false,
+              let hash = environment["FINDDISKKILLER_VALIDATION_HELPER_CDHASH"],
+              hash.count == 40, hash.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return Self(helperCDHash: hash)
+    }
+}
+
+@MainActor
+private final class TraceHelperValidationServiceManager: TraceHelperServiceManaging {
+    // The acceptance runner owns this ephemeral launchd job. No SMAppService
+    // operations are permitted here, including automatic recovery operations.
+    var status: TraceHelperRegistrationStatus { .enabled }
+    func cleanupLegacyServices() async throws {}
+    func register() throws { throw TraceHelperClientError.unavailable }
+    func unregister() throws { throw TraceHelperClientError.unavailable }
+    func unregisterAndWait() async throws { throw TraceHelperClientError.unavailable }
+    func openSystemSettings() {}
+}
+#endif
 
 private final class TraceHelperContinuation<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
@@ -323,6 +355,20 @@ final class TraceHelperXPCTransport: TraceHelperTransporting, @unchecked Sendabl
         }
     }
 
+    func finishTrace(sessionID: String) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let relay = TraceHelperContinuation(continuation)
+            relay.failAfter(.seconds(60))
+            do {
+                let helper = try remoteProxy(relay: relay)
+                helper.finishTrace(sessionID: sessionID as NSString) { status in
+                    if status as String == "stopped" { relay.resume(with: .success(())) }
+                    else { relay.resume(with: .failure(TraceHelperClientError.rejected(status as String))) }
+                }
+            } catch { relay.resume(with: .failure(error)) }
+        }
+    }
+
     func stopTrace(sessionID: String) async throws {
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
@@ -418,11 +464,12 @@ final class TraceHelperController {
     @ObservationIgnored private let readinessTimeout: Duration
     @ObservationIgnored private let retryDelay: Duration
     @ObservationIgnored private let packagedServicePresenceOverride: Bool?
+    @ObservationIgnored private let usesValidationService: Bool
 
     init(
-        service: any TraceHelperServiceManaging = TraceHelperServiceManager(),
-        transport: any TraceHelperTransporting = TraceHelperXPCTransport(),
-        registrationStore: any TraceHelperRegistrationPersisting = TraceHelperRegistrationStore(),
+        service: (any TraceHelperServiceManaging)? = nil,
+        transport: (any TraceHelperTransporting)? = nil,
+        registrationStore: (any TraceHelperRegistrationPersisting)? = nil,
         bundleURL: URL = Bundle.main.bundleURL,
         appBundleIdentifier: String = Bundle.main.bundleIdentifier
             ?? "com.jianyintang.FindDiskKiller",
@@ -433,9 +480,28 @@ final class TraceHelperController {
         retryDelay: Duration = .milliseconds(250),
         packagedServicePresenceOverride: Bool? = nil
     ) {
-        self.service = service
-        self.transport = transport
-        self.registrationStore = registrationStore
+        #if DEBUG
+        let validation = service == nil && transport == nil
+            ? TraceHelperValidationConfiguration.read(environment: ProcessInfo.processInfo.environment, bundleURL: bundleURL) : nil
+        usesValidationService = validation != nil
+        if let validation {
+            self.service = TraceHelperValidationServiceManager()
+            self.transport = TraceHelperXPCTransport(
+                machServiceName: TraceHelperValidationConfiguration.machServiceName,
+                helperCodeSigningRequirement: "cdhash H\"\(validation.helperCDHash)\"")
+            self.registrationStore = registrationStore ?? TraceHelperRegistrationStore(
+                defaults: UserDefaults(suiteName: "com.jianyintang.FindDiskKiller.validation")!)
+        } else {
+            self.service = service ?? TraceHelperServiceManager()
+            self.transport = transport ?? TraceHelperXPCTransport()
+            self.registrationStore = registrationStore ?? TraceHelperRegistrationStore()
+        }
+        #else
+        usesValidationService = false
+        self.service = service ?? TraceHelperServiceManager()
+        self.transport = transport ?? TraceHelperXPCTransport()
+        self.registrationStore = registrationStore ?? TraceHelperRegistrationStore()
+        #endif
         self.bundleURL = bundleURL.standardizedFileURL
         fingerprint = [
             appBundleIdentifier,
@@ -805,6 +871,10 @@ final class TraceHelperController {
         )
     }
 
+    func finishTrace(sessionID: String) async throws {
+        try await transport.finishTrace(sessionID: sessionID)
+    }
+
     func stopTrace(sessionID: String) async throws {
         try await transport.stopTrace(sessionID: sessionID)
     }
@@ -986,6 +1056,7 @@ final class TraceHelperController {
     }
 
     private var isInstalledInApplications: Bool {
+        if usesValidationService { return true }
         let path = bundleURL.path
         return path == "/Applications" || path.hasPrefix("/Applications/")
     }

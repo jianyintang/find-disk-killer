@@ -185,6 +185,12 @@ public actor DiskutilCommandRunner: DiskHealthCommandRunning {
         )
     }
 
+    public func runAPFSSnapshots(bsdName: String) async throws -> Data {
+        try await run(executableURL: URL(fileURLWithPath: "/usr/sbin/diskutil"),
+            arguments: ["apfs", "listSnapshots", "-plist", bsdName],
+            timeout: .seconds(2), maximumOutputBytes: 262_144)
+    }
+
     func runDiskutilInfo(
         identifier: String,
         timeout: Duration,
@@ -233,7 +239,9 @@ public actor DiskutilCommandRunner: DiskHealthCommandRunning {
 
         do {
             try process.run()
+            try? output.fileHandleForWriting.close()
         } catch {
+            try? output.fileHandleForWriting.close()
             throw DiskHealthProviderError.launchFailed
         }
 

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum TraceHelperProtocolConfiguration {
-    public static let version = 7
+    public static let version = 8
     public static let machServiceName = "com.jianyintang.FindDiskKiller.TraceHelper.v2"
     public static let helperExecutableName = "com.jianyintang.FindDiskKiller.TraceHelper"
     public static let launchDaemonPlistName =
@@ -70,25 +70,55 @@ public struct TraceHelperRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// The report already ignores these non-analysis operations in its parser.
+/// Apply the same allowlist before transport, without sampling analyzed calls.
+public enum DiskTraceRecordSelection {
+    private static let operations: Set<String> = [
+        "read","pread","readv","preadv","read_nocancel","pread_nocancel","readv_nocancel","preadv_nocancel",
+        "write","pwrite","writev","pwritev","write_nocancel","pwrite_nocancel","writev_nocancel","pwritev_nocancel",
+        "rddata","rddata_nocancel","wrdata","wrdata_nocancel","rdmeta","wrmeta","rdmetacs","wrmetacs",
+        "access","eaccess","faccessat","fsgetpath","getattrlist","getattrlistat","getattrlistbulk",
+        "getdirentries","getdirentries64","getxattr","listxattr","lstat","lstat64","open","open_nocancel",
+        "openat","openat_nocancel","readlink","readlinkat","searchfs","stat","stat64","statfs",
+        "close","close_nocancel"
+    ]
+    public static func includes(_ line:String) -> Bool {
+        let fields = line.split(maxSplits:2,whereSeparator: \Character.isWhitespace)
+        guard fields.count == 3, fields[0].first?.isNumber == true else { return true }
+        let name = fields[1].drop(while: { !$0.isLetter && !$0.isNumber && $0 != "_" })
+        let operation = name.prefix { $0.isLetter || $0.isNumber || $0 == "_" }.lowercased()
+        return operations.contains(operation)
+    }
+}
+
 public struct TraceHelperDrainPayload: Codable, Equatable, Sendable {
     public let records: [TraceHelperRecord]
     public let droppedRecordCount: UInt64
     public let hasMoreRecords: Bool
     public let isFinished: Bool
     public let exitCode: Int32?
+    public let stopReason: String?
+    public let captureEndedAt: Date?
+    public let excludedOperationCount: UInt64?
 
     public init(
         records: [TraceHelperRecord],
         droppedRecordCount: UInt64,
         hasMoreRecords: Bool = false,
         isFinished: Bool,
-        exitCode: Int32?
+        exitCode: Int32?,
+        stopReason: String? = nil,
+        captureEndedAt: Date? = nil,
+        excludedOperationCount: UInt64? = nil
     ) {
         self.records = records
         self.droppedRecordCount = droppedRecordCount
         self.hasMoreRecords = hasMoreRecords
         self.isFinished = isFinished
         self.exitCode = exitCode
+        self.stopReason = stopReason
+        self.captureEndedAt = captureEndedAt
+        self.excludedOperationCount = excludedOperationCount
     }
 }
 
@@ -114,6 +144,11 @@ public protocol TraceHelperXPCProtocol {
         sessionID: NSString,
         maximumRecordCount: NSNumber,
         withReply reply: @escaping (NSData, NSString) -> Void
+    )
+
+    func finishTrace(
+        sessionID: NSString,
+        withReply reply: @escaping (NSString) -> Void
     )
 
     func stopTrace(

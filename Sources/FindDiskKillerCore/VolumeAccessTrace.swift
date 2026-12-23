@@ -16,6 +16,13 @@ public struct VolumeAccessTraceParsedEvent: Equatable, Sendable {
     public let pathWasTruncated: Bool
     public let processLabel: String
     public let threadID: UInt64
+    public let devicePath: String?
+    public let succeeded: Bool
+
+    public var isDeviceIO: Bool {
+        ["rddata", "rddata_nocancel", "wrdata", "wrdata_nocancel",
+         "rdmeta", "wrmeta", "rdmetacs", "wrmetacs"].contains(operation)
+    }
 }
 
 public enum VolumeAccessTraceLineResult: Equatable, Sendable {
@@ -26,6 +33,7 @@ public enum VolumeAccessTraceLineResult: Equatable, Sendable {
 }
 
 public enum VolumeAccessTraceParser {
+    private static let operationDelimiters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn:"_")).inverted
     private static let readCalls: Set<String> = [
         "read", "pread", "readv", "preadv",
         "read_nocancel", "pread_nocancel", "readv_nocancel", "preadv_nocancel",
@@ -48,18 +56,16 @@ public enum VolumeAccessTraceParser {
     public static func parse(
         line: String,
         on day: Date,
-        calendar: Calendar = Calendar(identifier: .gregorian)
+        calendar: Calendar = Calendar(identifier: .gregorian),
+        includeFailedCalls: Bool = false
     ) -> VolumeAccessTraceLineResult {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .ignored }
         if FileAccessTraceParser.recognizesHeader(trimmed) { return .ignored }
 
-        let fields = trimmed.split(whereSeparator: \Character.isWhitespace).map(String.init)
+        let tokens = trimmed.split(whereSeparator: \Character.isWhitespace)
+        let fields = tokens.map(String.init)
         guard fields.count >= 4 else { return .ignored }
-        guard let timestamp = parseTimestamp(fields[0], on: day, calendar: calendar) else {
-            return fields[0].first?.isNumber == true ? .unsupportedFormat : .ignored
-        }
-
         let operation = normalizedOperation(fields[1])
         let category: VolumeAccessTraceOperationCategory
         if readCalls.contains(operation) {
@@ -71,34 +77,56 @@ public enum VolumeAccessTraceParser {
         } else {
             return .ignored
         }
-
-        if containsStandaloneErrno(fields: fields) { return .failedCall }
-
-        let byteIndex = fields.firstIndex(where: { $0.hasPrefix("B=") })
-        let requestedBytes = byteIndex.flatMap {
-            parseUnsigned(String(fields[$0].dropFirst(2)))
+        guard let timestamp = parseTimestamp(fields[0], on: day, calendar: calendar) else {
+            return fields[0].first?.isNumber == true ? .unsupportedFormat : .ignored
         }
-        // Some macOS releases omit B= for cache/metadata-adjacent rows. Keep
-        // the path and process visible, but leave the byte count unknown rather
-        // than treating one row as proof that the entire stream is unusable.
-
-        let fileDescriptor = fields.first(where: { $0.hasPrefix("F=") })
-            .flatMap { parseFileDescriptor(String($0.dropFirst(2))) }
 
         guard let durationIndex = fields.indices.reversed().first(where: {
                 $0 > 1 && $0 < fields.count - 1 && isDuration(fields[$0])
               })
-        else { return .ignored }
+        else { return .unsupportedFormat }
 
         let processField = fields[(durationIndex + 1)...]
-            .filter { $0 != "W" }
+            .drop(while: { $0 == "W" })
             .joined(separator: " ")
         guard let process = parseProcessField(processField) else {
-            return .ignored
+            return .unsupportedFormat
         }
 
-        let detailFields = fields[2..<durationIndex]
-        let path = parsePath(from: Array(detailFields))
+        let detailIndices = 2..<durationIndex
+        let firstPath = detailIndices.first { isPathStart(fields[$0]) }
+        // Fields end at the first path. Tokens that look like B= or W inside
+        // a legal filename are data, never fs_usage metadata.
+        let metadataEnd = firstPath ?? durationIndex
+        let metadataFields = Array(fields[2..<metadataEnd])
+        let succeeded = !containsStandaloneErrno(fields: ["", ""] + metadataFields)
+        if !succeeded && !includeFailedCalls { return .failedCall }
+        let requestedBytes = metadataFields.first(where: { $0.hasPrefix("B=") })
+            .flatMap { parseUnsigned(String($0.dropFirst(2))) }
+        let fileDescriptor = metadataFields.first(where: { $0.hasPrefix("F=") })
+            .flatMap { parseFileDescriptor(String($0.dropFirst(2))) }
+        let isDeviceIO = ["rddata", "rddata_nocancel", "wrdata", "wrdata_nocancel",
+                          "rdmeta", "wrmeta", "rdmetacs", "wrmetacs"].contains(operation)
+        var devicePath: String?
+        var pathIndex = firstPath
+        if isDeviceIO, let firstPath, fields[firstPath].hasPrefix("/dev/") {
+            devicePath = fields[firstPath]
+            pathIndex = ((firstPath + 1)..<durationIndex).first { isPathStart(fields[$0]) }
+        }
+        let rawPath = pathIndex.map {
+            String(trimmed[tokens[$0].startIndex..<tokens[durationIndex].startIndex])
+                .trimmingCharacters(in: .whitespaces)
+        }
+        // fs_usage -w still limits output width. It replaces the first byte
+        // of a left-trimmed pathname with a space, without an ellipsis. A
+        // suffix beginning with '/' must never become a new root path. At
+        // the output boundary, an exactly fitting path is also ambiguous.
+        let durationStart = tokens[durationIndex].startIndex
+        let beforeDuration = trimmed[..<durationStart]
+        let pathEnd = beforeDuration.lastIndex(where: { !$0.isWhitespace })
+        let trailingPadding = pathEnd.map { trimmed[trimmed.index(after:$0)..<durationStart].utf8.count } ?? 0
+        let widthSaturated = beforeDuration.utf8.count >= 220 && trailingPadding <= 3
+        let path = widthSaturated ? (value:Optional<String>.none,wasTruncated:true) : parsePath(rawPath)
 
         return .event(VolumeAccessTraceParsedEvent(
             timestamp: timestamp,
@@ -109,14 +137,14 @@ public enum VolumeAccessTraceParser {
             path: path.value,
             pathWasTruncated: path.wasTruncated,
             processLabel: process.label,
-            threadID: process.threadID
+            threadID: process.threadID,
+            devicePath: devicePath,
+            succeeded: succeeded
         ))
     }
 
     private static func normalizedOperation(_ value: String) -> String {
-        let trimmed = value.trimmingCharacters(in: CharacterSet.alphanumerics.union(
-            CharacterSet(charactersIn: "_")
-        ).inverted).lowercased()
+        let trimmed = value.trimmingCharacters(in:operationDelimiters).lowercased()
         // fs_usage annotates filesystem calls on some macOS releases, for
         // example `RdData[AT1]`. The annotation is not part of the operation
         // name used for aggregation.
@@ -159,20 +187,14 @@ public enum VolumeAccessTraceParser {
         return candidate
     }
 
-    private static func parsePath(from fields: [String]) -> (value: String?, wasTruncated: Bool) {
-        guard let start = fields.firstIndex(where: {
-            $0.hasPrefix("/") || $0.hasPrefix("private/")
-                || $0.hasPrefix("...") || $0.hasPrefix("<truncated>")
-        }) else {
-            return (nil, false)
-        }
-        let pathFields = fields[start...].filter {
-            !$0.hasPrefix("(") && $0 != "W" && !isMetadata($0)
-        }
-        var rawPath = pathFields.joined(separator: " ")
-        if rawPath.hasPrefix("private/") {
-            rawPath = "/" + rawPath
-        }
+    private static func isPathStart(_ value: String) -> Bool {
+        value.hasPrefix("/") || value.hasPrefix("private/")
+            || value.hasPrefix("...") || value.hasPrefix("<truncated>")
+    }
+
+    private static func parsePath(_ value: String?) -> (value: String?, wasTruncated: Bool) {
+        guard var rawPath = value else { return (nil, false) }
+        if rawPath.hasPrefix("private/") { rawPath = "/" + rawPath }
         let wasTruncated = rawPath.hasPrefix("...") || rawPath.hasPrefix("<truncated>")
         return (!wasTruncated && rawPath.hasPrefix("/")) ? (rawPath, false) : (nil, wasTruncated)
     }
@@ -185,26 +207,20 @@ public enum VolumeAccessTraceParser {
     }
 
     private static func parseFileDescriptor(_ value: String) -> Int32? {
-        guard let parsed = parseUnsigned(value), parsed <= UInt64(Int32.max) else { return nil }
+        let descriptor = value.prefix(while: { $0 != "[" })
+        guard let parsed = parseUnsigned(String(descriptor)), parsed <= UInt64(Int32.max) else { return nil }
         return Int32(parsed)
     }
 
     private static func containsStandaloneErrno(fields: [String]) -> Bool {
         guard fields.count > 2 else { return false }
-        for index in 2..<fields.count where fields[index].hasPrefix("F=")
-            || fields[index].hasPrefix("B=") {
+        for index in 2..<fields.count {
             var candidate = fields[index]
-            var nextIndex: Int
-            if !candidate.contains("[") {
-                guard index + 1 < fields.count,
-                      fields[index + 1].hasPrefix("[")
-                else { continue }
-                candidate = fields[index + 1]
-                nextIndex = index + 2
-            } else {
-                candidate = String(candidate[candidate.firstIndex(of: "[")!...])
-                nextIndex = index + 1
-            }
+            guard let bracket = candidate.firstIndex(of: "["),
+                  bracket == candidate.startIndex || candidate.hasPrefix("F=")
+                    || candidate.hasPrefix("B=") || candidate.hasPrefix("D=") else { continue }
+            candidate = String(candidate[bracket...])
+            var nextIndex = index + 1
             while !candidate.contains("]"), nextIndex < fields.count,
                   nextIndex <= index + 2 {
                 candidate += " " + fields[nextIndex]
@@ -213,7 +229,7 @@ public enum VolumeAccessTraceParser {
             guard candidate.first == "[", candidate.last == "]" else { continue }
             let code = candidate.dropFirst().dropLast()
                 .trimmingCharacters(in: .whitespaces)
-            if !code.isEmpty, code.allSatisfy(\.isNumber) {
+            if !code.isEmpty, code.allSatisfy(\.isNumber), Int(code).map({ $0 > 0 }) == true {
                 return true
             }
         }
@@ -231,16 +247,6 @@ public enum VolumeAccessTraceParser {
     private static func isDuration(_ value: String) -> Bool {
         let candidate = value.hasSuffix("W") ? String(value.dropLast()) : value
         return candidate.contains(".") && Double(candidate) != nil
-    }
-
-    private static func isMetadata(_ value: String) -> Bool {
-        if ["A=", "B=", "D=", "F=", "O=", "S="].contains(where: { value.hasPrefix($0) }) {
-            return true
-        }
-        guard let equals = value.firstIndex(of: "="), equals != value.startIndex else {
-            return false
-        }
-        return value[..<equals].allSatisfy { $0.isASCII && $0.isUppercase }
     }
 }
 
@@ -343,6 +349,7 @@ public struct VolumeAccessTraceTarget: Equatable, Sendable {
 
     public func contains(path: String) -> Bool {
         let candidate = Self.canonicalPath(path)
+        guard candidate != "/dev", !candidate.hasPrefix("/dev/") else { return false }
         return scopes.contains { $0.contains(candidate) }
     }
 

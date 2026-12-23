@@ -409,3 +409,27 @@ review. That approval covers the design and implemented baseline only. Release
 approval still requires evidence from every gate above for the exact final
 build. Reviewers must verify the final artifact and representative real-world
 workloads rather than approving from static code inspection alone.
+
+
+## Disk trace report lifecycle (2026-10-20)
+
+Volume and physical-disk traces now open a separate live report window before
+collector preparation. The report provides overview, directories, processes
+and applications, files, time analysis, and paginated events with quality
+information. Closing the window stops capture; navigation in the main window
+does not. Completed reports remain reopenable during the app session.
+
+Successful file-request bytes, confirmed device I/O events, and cumulative
+physical-device counter deltas are separate measurements. Special-device
+requests and unresolved device paths never default to the startup volume.
+The request-share denominator is the attributed request bytes in the current
+filter. Ancestor directory totals are inclusive; direct-directory rankings
+are mutually exclusive. Unknown counts and coverage gaps are diagnostic
+information, not inferred missing physical bytes.
+
+Each report has a private temporary SQLite database; raw trace lines remain
+only in transport buffers. The report database is removed on exit unless the
+user manually saves a consistent .fdktrace snapshot. See PRIVACY.md for the
+retention, resource-limit, and export-redaction contract. The earlier
+leave-surface-clears-data description applies only to legacy file/folder
+tracing, not to independent disk report windows.

@@ -2105,7 +2105,7 @@ func storageMapStoppedInitialAnalysisRemainsRestartableWithoutReturningToDiscove
     #expect(storageMapSource.contains("StorageResourceTreeIndex(nodes: nodes)"))
     #expect(storageMapSource.contains("StorageSafeCleanupIndex(snapshot: snapshot)"))
     #expect(treeSource.contains("cleanupRequestIDsByNodeID[row.node.id]"))
-    #expect(treeSource.contains("rowUpdateTask = Task"))
+    #expect(treeSource.contains("Task.detached(priority: .userInitiated)"))
     #expect(!treeSource.contains("cleanupRequests(in: row.node)"))
 }
 

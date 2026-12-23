@@ -85,6 +85,7 @@ struct StorageMapSourcePresentation: Identifiable {
 }
 
 struct StorageMapView: View {
+    @Environment(\.isCachedPageActive) private var isPageActive
     let model: StorageMapModel
     let agentStorage: AgentStorageModel
     let nodeRuntime: ClaudeNodeRuntimeStatusModel
@@ -151,10 +152,10 @@ struct StorageMapView: View {
                 synchronizeDisplayedOrder(animated: wasRunning)
             }
         }
-        .focusedValue(\.agentStorageRefreshAction, isFullAnalysisRunning ? nil : {
+        .focusedValue(\.agentStorageRefreshAction, !isPageActive || isFullAnalysisRunning ? nil : {
             startFullAnalysis()
         })
-        .focusedValue(\.agentStorageBackAction, route == .overview ? nil : {
+        .focusedValue(\.agentStorageBackAction, !isPageActive || route == .overview ? nil : {
             route = .overview
         })
     }
@@ -449,7 +450,9 @@ struct StorageMapView: View {
         } else {
             ContentUnavailableView(L10n.text("来源不可用"), systemImage: "questionmark.folder")
                 .toolbar {
-                    Button(L10n.text("返回"), systemImage: "chevron.left") { route = .overview }
+                    if isPageActive {
+                        Button(L10n.text("返回"), systemImage: "chevron.left") { route = .overview }
+                    }
                 }
         }
     }
@@ -1459,6 +1462,7 @@ struct StorageSourceBrandIcon: View {
 }
 
 private struct StorageSafeCleanupView: View {
+    @Environment(\.isCachedPageActive) private var isPageActive
     let snapshot: StorageAnalysisSnapshot?
     let isRefreshing: Bool
     let resultRevisionsBySource: [StorageSourceID: UInt64]
@@ -1516,11 +1520,13 @@ private struct StorageSafeCleanupView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .navigationTitle(L10n.text("安全清理"))
         .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button(action: goBack) { Image(systemName: "chevron.left") }
-                    .disabled(isExecuting)
-                    .help(L10n.text("返回空间地图"))
-                    .accessibilityLabel(L10n.text("返回空间地图"))
+            if isPageActive {
+                ToolbarItem(placement: .navigation) {
+                    Button(action: goBack) { Image(systemName: "chevron.left") }
+                        .disabled(isExecuting)
+                        .help(L10n.text("返回空间地图"))
+                        .accessibilityLabel(L10n.text("返回空间地图"))
+                }
             }
         }
         .task(id: snapshot?.id) { await prepareProjection() }
@@ -2844,6 +2850,7 @@ private struct StorageSourceStatus: View {
 }
 
 private struct StorageSourceDetailView: View {
+    @Environment(\.isCachedPageActive) private var isPageActive
     let item: StorageMapSourcePresentation
     let isScanning: Bool
     let refreshError: String?
@@ -2953,18 +2960,10 @@ private struct StorageSourceDetailView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
 
-                            ViewThatFits(in: .horizontal) {
-                                HStack(alignment: .top, spacing: 28) {
-                                    composition(result)
-                                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                                    management
-                                        .frame(width: 300, alignment: .topLeading)
-                                }
-                                VStack(alignment: .leading, spacing: 24) {
-                                    composition(result)
-                                    Divider()
-                                    management
-                                }
+                            StorageCompositionLayout {
+                                composition(result)
+                                Divider()
+                                management
                             }
                         }
                     }
@@ -3007,12 +3006,14 @@ private struct StorageSourceDetailView: View {
             checkRepositoryAuthorization()
         }
         .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button(action: goBack) {
-                    Image(systemName: "chevron.left")
+            if isPageActive {
+                ToolbarItem(placement: .navigation) {
+                    Button(action: goBack) {
+                        Image(systemName: "chevron.left")
+                    }
+                    .help(L10n.text("返回空间地图"))
+                    .accessibilityLabel(L10n.text("返回空间地图"))
                 }
-                .help(L10n.text("返回空间地图"))
-                .accessibilityLabel(L10n.text("返回空间地图"))
             }
         }
         .sheet(item: $cleanupReview) { context in

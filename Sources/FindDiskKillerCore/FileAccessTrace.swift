@@ -247,42 +247,29 @@ public enum FileAccessTraceDescriptorChange: Equatable, Sendable {
 }
 
 public enum FileAccessTraceDescriptorParser {
+    private static let operationDelimiters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn:"_")).inverted
     private static let openCalls: Set<String> = [
         "open", "openat", "open_nocancel", "openat_nocancel"
     ]
     private static let closeCalls: Set<String> = ["close", "close_nocancel"]
 
     public static func parse(line: String) -> FileAccessTraceDescriptorChange? {
+        let prefix = line.split(maxSplits:2,whereSeparator: \Character.isWhitespace)
+        guard prefix.count == 3 else { return nil }
+        let operation = prefix[1].trimmingCharacters(in:operationDelimiters).lowercased()
+        if openCalls.contains(operation) {
+            guard case .event(let event) = VolumeAccessTraceParser.parse(line:line,on:Date(),includeFailedCalls:true),
+                  event.succeeded, let descriptor = event.fileDescriptor, let path = event.path else { return nil }
+            return .opened(fileDescriptor:descriptor,path:path)
+        }
+        guard closeCalls.contains(operation) else { return nil }
         let fields = line.split(whereSeparator: \Character.isWhitespace).map(String.init)
-        guard fields.count >= 4 else { return nil }
-        let operation = fields[1].trimmingCharacters(
-            in: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_")).inverted
-        ).lowercased()
-        guard openCalls.contains(operation) || closeCalls.contains(operation),
+        guard fields.count >= 4,
               let descriptorIndex = fields.firstIndex(where: { $0.hasPrefix("F=") }),
-              let descriptor = parseFileDescriptor(String(fields[descriptorIndex].dropFirst(2)))
-        else { return nil }
-
-        if closeCalls.contains(operation) {
-            return .closed(fileDescriptor: descriptor)
-        }
-        guard let durationIndex = fields.indices.reversed().first(where: {
-            $0 > descriptorIndex && $0 < fields.count - 1 && isDuration(fields[$0])
-        }) else { return nil }
-        let details = fields[(descriptorIndex + 1)..<durationIndex]
-        guard let pathStart = details.firstIndex(where: {
-            $0.hasPrefix("/") || $0.hasPrefix("private/")
-                || $0.hasPrefix("...") || $0.hasPrefix("<truncated>")
-        }) else { return nil }
-        let pathFields = fields[pathStart..<durationIndex].filter {
-            !$0.hasPrefix("(") && $0 != "W" && !isMetadata($0)
-        }
-        var path = pathFields.joined(separator: " ")
-        if path.hasPrefix("private/") {
-            path = "/" + path
-        }
-        guard path.hasPrefix("/") else { return nil }
-        return .opened(fileDescriptor: descriptor, path: path)
+              let descriptor = parseFileDescriptor(String(fields[descriptorIndex].dropFirst(2))) else { return nil }
+        let suffix = fields.dropFirst(descriptorIndex+1).prefix(3).joined(separator:" ")
+        guard suffix.range(of:#"^\[\s*[0-9]+\s*\]"#,options:.regularExpression) == nil else { return nil }
+        return .closed(fileDescriptor:descriptor)
     }
 
     private static func parseFileDescriptor(_ value: String) -> Int32? {
@@ -294,15 +281,6 @@ public enum FileAccessTraceDescriptorParser {
         }
         guard let parsed, parsed <= UInt64(Int32.max) else { return nil }
         return Int32(parsed)
-    }
-
-    private static func isDuration(_ value: String) -> Bool {
-        let candidate = value.hasSuffix("W") ? String(value.dropLast()) : value
-        return candidate.contains(".") && Double(candidate) != nil
-    }
-
-    private static func isMetadata(_ value: String) -> Bool {
-        ["A=", "B=", "D=", "O=", "S="].contains { value.hasPrefix($0) }
     }
 }
 

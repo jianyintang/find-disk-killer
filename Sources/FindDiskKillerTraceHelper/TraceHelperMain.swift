@@ -49,9 +49,14 @@ private final class TraceProcessResolver: @unchecked Sendable {
         lock.lock()
         if let cached = cache[threadID], cached.expiresAt > now {
             lock.unlock()
-            return cached.identity
-        }
-        lock.unlock()
+            if let expected = cached.identity {
+                var current = FDKTraceProcessIdentity()
+                var pid = expected.pid
+                if fdk_trace_resolve_thread_in_processes(threadID,&pid,1,&current) == 1,
+                   current.start_abstime == expected.startAbstime { return expected }
+                // A dead process or reused PID/TID must resolve afresh.
+            } else { return nil }
+        } else { lock.unlock() }
 
         var raw = FDKTraceProcessIdentity()
         let resolved: Bool
@@ -102,43 +107,60 @@ private final class TraceProcessResolver: @unchecked Sendable {
 protocol TraceSessionManaging: AnyObject, Sendable {
     var id: String { get }
     var isRunning: Bool { get }
+    var isFinished: Bool { get }
     func stop()
     func forceStopIfNeeded()
     func stopAndWait()
+    func discardBufferedOutput()
     func drain(maximumRecordCount: Int) -> TraceHelperDrainPayload
 }
 
+extension TraceSessionManaging {
+    func discardBufferedOutput() {}
+}
+
 final class TraceSession: TraceSessionManaging, @unchecked Sendable {
-    private static let maximumBufferedBytes = 4 * 1_024 * 1_024
+    private static let maximumBufferedBytes = 32 * 1_024 * 1_024
     private static let maximumLineBytes = 32 * 1_024
 
     let id = UUID().uuidString
     let process: Process
     private let output: Pipe
     private let resolver: TraceProcessResolver?
-    private let lock = NSLock()
+    private let selectsReportOperations: Bool
+    private let lock = NSCondition()
+    private var pressureStop = false
+    private var discardsOutput = false
     private var pendingBytes = Data()
     private var records: [TraceHelperRecord] = []
     private var recordHead = 0
     private var bufferedBytes = 0
     private var droppedRecordCount: UInt64 = 0
+    private var excludedOperationCount: UInt64 = 0
+    private let ingestionQueue = DispatchQueue(label: "com.jianyintang.trace.ingestion")
+    private var outputEnded = false
+    private var processEnded = false
     private var finished = false
     private var exitCode: Int32?
+    private var captureEndedAt: Date?
     private let onTermination: @Sendable (String) -> Void
 
     init(
         maximumDurationSeconds: Int,
         processIdentifiers: [Int32]?,
+        executableURL: URL? = nil,
+        arguments: [String]? = nil,
         onTermination: @escaping @Sendable (String) -> Void
     ) throws {
         process = Process()
         output = Pipe()
-        resolver = TraceProcessResolver(processIdentifiers: processIdentifiers)
+        resolver = executableURL == nil ? TraceProcessResolver(processIdentifiers: processIdentifiers) : nil
+        selectsReportOperations = executableURL == nil && processIdentifiers == nil
         self.onTermination = onTermination
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/fs_usage")
-        process.arguments = [
+        process.executableURL = executableURL ?? URL(fileURLWithPath: "/usr/bin/fs_usage")
+        process.arguments = arguments ?? ([
             "-w", "-f", "filesys", "-t", String(maximumDurationSeconds)
-        ] + (processIdentifiers ?? []).map(String.init)
+        ] + (processIdentifiers ?? []).map(String.init))
         process.environment = [
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "LANG": "C",
@@ -147,28 +169,54 @@ final class TraceSession: TraceSessionManaging, @unchecked Sendable {
         process.standardOutput = output
         process.standardError = output
 
-        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard let self else { return }
-            if data.isEmpty {
-                handle.readabilityHandler = nil
-            } else {
+        let output = self.output
+        ingestionQueue.async { [weak self] in
+            while true {
+                let data = output.fileHandleForReading.availableData
+                guard let self else { return }
+                if data.isEmpty {
+                    self.lock.lock()
+                    let tail = self.pendingBytes
+                    self.pendingBytes.removeAll()
+                    self.lock.unlock()
+                    if !tail.isEmpty {
+                        if tail.count <= Self.maximumLineBytes, let line = String(data:tail,encoding:.utf8) {
+                            self.append(line:line)
+                        } else { self.markDropped() }
+                    }
+                    self.lock.lock()
+                    self.outputEnded = true
+                    self.finished = self.processEnded
+                    let notify = self.finished
+                    self.lock.unlock()
+                    if notify { self.onTermination(self.id) }
+                    return
+                }
                 self.consume(data)
             }
         }
         process.terminationHandler = { [weak self] process in
             guard let self else { return }
-            self.output.fileHandleForReading.readabilityHandler = nil
             self.lock.lock()
-            self.finished = true
+            self.processEnded = true
+            self.finished = self.outputEnded
             self.exitCode = process.terminationStatus
+            self.captureEndedAt = Date()
+            let notify = self.finished
             self.lock.unlock()
-            self.onTermination(self.id)
+            if notify { self.onTermination(self.id) }
         }
-        try process.run()
+        do {
+            try process.run()
+            try? output.fileHandleForWriting.close()
+        } catch {
+            try? output.fileHandleForWriting.close()
+            throw error
+        }
     }
 
     var isRunning: Bool { process.isRunning }
+    var isFinished: Bool { lock.withLock { finished } }
 
     func stop() {
         if process.isRunning {
@@ -183,6 +231,7 @@ final class TraceSession: TraceSessionManaging, @unchecked Sendable {
     }
 
     func stopAndWait() {
+        discardBufferedOutput()
         stop()
         let forceStop = DispatchWorkItem { [weak self] in
             self?.forceStopIfNeeded()
@@ -193,6 +242,15 @@ final class TraceSession: TraceSessionManaging, @unchecked Sendable {
         )
         process.waitUntilExit()
         forceStop.cancel()
+    }
+
+    func discardBufferedOutput() {
+        lock.lock()
+        discardsOutput = true
+        records.removeAll(); recordHead = 0; bufferedBytes = 0
+        pendingBytes.removeAll()
+        lock.broadcast()
+        lock.unlock()
     }
 
     func drain(maximumRecordCount: Int) -> TraceHelperDrainPayload {
@@ -219,19 +277,26 @@ final class TraceSession: TraceSessionManaging, @unchecked Sendable {
             recordHead = end
             compactRecordsIfNeeded()
         }
+        lock.broadcast()
         let dropped = droppedRecordCount
         droppedRecordCount = 0
+        let excluded = excludedOperationCount
+        excludedOperationCount = 0
         return TraceHelperDrainPayload(
             records: drained,
             droppedRecordCount: dropped,
             hasMoreRecords: recordHead < records.count,
             isFinished: finished && recordHead == records.count,
-            exitCode: exitCode
+            exitCode: exitCode,
+            stopReason: pressureStop ? "queueLimit" : nil,
+            captureEndedAt: captureEndedAt,
+            excludedOperationCount: excluded
         )
     }
 
     private func consume(_ data: Data) {
         lock.lock()
+        if discardsOutput { lock.unlock(); return }
         pendingBytes.append(data)
         var lines: [Data] = []
         while let newline = pendingBytes.firstIndex(of: 0x0A) {
@@ -256,6 +321,10 @@ final class TraceSession: TraceSessionManaging, @unchecked Sendable {
     }
 
     private func append(line: String) {
+        if selectsReportOperations && !DiskTraceRecordSelection.includes(line) {
+            lock.withLock { excludedOperationCount = adding(excludedOperationCount,1) }
+            return
+        }
         let processIdentity = resolver.flatMap { resolver in
             Self.threadID(in: line).flatMap(resolver.identity)
         }
@@ -263,18 +332,27 @@ final class TraceSession: TraceSessionManaging, @unchecked Sendable {
         let byteCount = line.utf8.count
 
         lock.lock()
-        while recordHead < records.count,
-              bufferedBytes + byteCount > Self.maximumBufferedBytes {
-            bufferedBytes -= records[recordHead].line.utf8.count
-            recordHead += 1
-            droppedRecordCount = adding(droppedRecordCount, 1)
+        if discardsOutput { lock.unlock(); return }
+        if bufferedBytes + byteCount > Self.maximumBufferedBytes, !pressureStop {
+            pressureStop = true
+            lock.unlock()
+            stop()
+            DispatchQueue.global(qos:.utility).asyncAfter(deadline:.now()+2) { [weak self] in self?.forceStopIfNeeded() }
+            lock.lock()
         }
-        if byteCount > Self.maximumBufferedBytes {
-            droppedRecordCount = adding(droppedRecordCount, 1)
-        } else {
-            records.append(record)
-            bufferedBytes += byteCount
+        // Keep every accepted line, including pipe tail, while the client drains.
+        // A missing client cannot retain a helper forever.
+        let deadline = Date().addingTimeInterval(60)
+        while !discardsOutput && bufferedBytes + byteCount > Self.maximumBufferedBytes {
+            if !lock.wait(until:deadline) {
+                droppedRecordCount = adding(droppedRecordCount,1)
+                lock.unlock()
+                return
+            }
         }
+        guard !discardsOutput else { lock.unlock(); return }
+        records.append(record)
+        bufferedBytes += byteCount
         compactRecordsIfNeeded()
         lock.unlock()
     }
@@ -321,6 +399,8 @@ final class TraceHelperService: @unchecked Sendable {
     private var stoppingSessionID: String?
     private var pendingStopReplies: [XPCReply<NSString>] = []
     private var forceStopWorkItem: DispatchWorkItem?
+    private var retainsTail = false
+    private var tailExpiry: DispatchWorkItem?
 
     init(sessionFactory: @escaping SessionFactory = { duration, identifiers, onTermination in
         try TraceSession(
@@ -336,6 +416,8 @@ final class TraceHelperService: @unchecked Sendable {
         queue.async {
             guard self.sessionOwnerID == clientID,
                   let session = self.session else { return }
+            self.retainsTail = false
+            session.discardBufferedOutput()
             self.beginStopping(session)
         }
     }
@@ -474,6 +556,8 @@ final class TraceHelperService: @unchecked Sendable {
             let count = TraceHelperProtocolConfiguration.boundedDrainRecordCount(
                 requestedRecordCount
             )
+            self.tailExpiry?.cancel()
+            if self.retainsTail { self.scheduleTailExpiry(session.id) }
             let payload = session.drain(maximumRecordCount: count)
             guard let data = try? JSONEncoder().encode(payload) else {
                 replyBox((NSData(), TraceHelperStatus.encodingFailed as NSString))
@@ -483,8 +567,38 @@ final class TraceHelperService: @unchecked Sendable {
             if payload.isFinished, self.stoppingSessionID == nil {
                 self.session = nil
                 self.sessionOwnerID = nil
+                self.retainsTail = false
+                self.tailExpiry?.cancel()
             }
         }
+    }
+
+    func finishTrace(clientID: UUID, sessionID: NSString,
+                     withReply reply: @escaping (NSString) -> Void) {
+        let requestedID = sessionID as String
+        let replyBox = XPCReply<NSString>(reply)
+        queue.async {
+            guard self.sessionOwnerID == clientID, let session = self.session,
+                  session.id == requestedID else {
+                replyBox(TraceHelperStatus.invalidSession as NSString)
+                return
+            }
+            self.retainsTail = true
+            self.pendingStopReplies.append(replyBox)
+            self.beginStopping(session)
+        }
+    }
+
+    private func scheduleTailExpiry(_ id: String) {
+        tailExpiry?.cancel()
+        let expiry = DispatchWorkItem { [weak self] in
+            guard let self, self.session?.id == id, self.stoppingSessionID == nil else { return }
+            self.session = nil
+            self.sessionOwnerID = nil
+            self.retainsTail = false
+        }
+        tailExpiry = expiry
+        queue.asyncAfter(deadline: .now() + .seconds(60), execute: expiry)
     }
 
     func stopTrace(
@@ -501,6 +615,8 @@ final class TraceHelperService: @unchecked Sendable {
                 replyBox(TraceHelperStatus.invalidSession as NSString)
                 return
             }
+            self.retainsTail = false
+            session.discardBufferedOutput()
             self.pendingStopReplies.append(replyBox)
             self.beginStopping(session)
         }
@@ -519,23 +635,31 @@ final class TraceHelperService: @unchecked Sendable {
             }
             forceStopWorkItem = forceStop
             queue.asyncAfter(deadline: .now() + .seconds(2), execute: forceStop)
-        } else {
+        } else if session.isFinished {
             completeStop(session.id)
         }
     }
 
     private func sessionDidTerminate(_ sessionID: String) {
         guard session?.id == sessionID else { return }
-        guard stoppingSessionID == sessionID else { return }
-        completeStop(sessionID)
+        if stoppingSessionID == sessionID {
+            completeStop(sessionID)
+        } else {
+            retainsTail = true
+            scheduleTailExpiry(sessionID)
+        }
     }
 
     private func completeStop(_ sessionID: String) {
         guard session?.id == sessionID, stoppingSessionID == sessionID else { return }
         forceStopWorkItem?.cancel()
         forceStopWorkItem = nil
-        session = nil
-        sessionOwnerID = nil
+        if retainsTail {
+            scheduleTailExpiry(sessionID)
+        } else {
+            session = nil
+            sessionOwnerID = nil
+        }
         stoppingSessionID = nil
         let replies = pendingStopReplies
         pendingStopReplies.removeAll()
@@ -601,6 +725,10 @@ final class TraceHelperConnection: NSObject, TraceHelperXPCProtocol, @unchecked 
         )
     }
 
+    func finishTrace(sessionID: NSString, withReply reply: @escaping (NSString) -> Void) {
+        service.finishTrace(clientID: clientID, sessionID: sessionID, withReply: reply)
+    }
+
     func stopTrace(
         sessionID: NSString,
         withReply reply: @escaping (NSString) -> Void
@@ -636,26 +764,58 @@ private final class TraceHelperListenerDelegate: NSObject, NSXPCListenerDelegate
 @main
 private enum TraceHelperMain {
     static func main() {
-        let listener = NSXPCListener(
-            machServiceName: TraceHelperProtocolConfiguration.machServiceName
-        )
-        listener.setConnectionCodeSigningRequirement(
-            TraceHelperProtocolConfiguration.appCodeSigningRequirement
-        )
+        var serviceName = TraceHelperProtocolConfiguration.machServiceName
+        var clientRequirement = TraceHelperProtocolConfiguration.appCodeSigningRequirement
+        #if DEBUG
+        var validationClientPID: pid_t?
+        #endif
+        #if DEBUG
+        if CommandLine.arguments.count > 1 {
+            let arguments = CommandLine.arguments
+            guard geteuid() == 0, arguments.count == 4,
+                  arguments[1] == "--validation-client-cdhash",
+                  arguments[2].count == 40,
+                  arguments[2].allSatisfy({ $0.isASCII && $0.isHexDigit }),
+                  let pid = pid_t(arguments[3]), pid > 1 else { exit(EX_USAGE) }
+            serviceName = "com.jianyintang.FindDiskKiller.TraceHelper.validation"
+            clientRequirement = "cdhash H\"\(arguments[2])\""
+            validationClientPID = pid
+        }
+        #endif
+        let listener = NSXPCListener(machServiceName: serviceName)
+        listener.setConnectionCodeSigningRequirement(clientRequirement)
 
         let delegate = TraceHelperListenerDelegate()
         listener.delegate = delegate
         listener.activate()
 
         signal(SIGTERM, SIG_IGN)
-        let terminationSource = DispatchSource.makeSignalSource(signal: SIGTERM)
+        let terminationSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         terminationSource.setEventHandler {
             delegate.shutdown()
             exit(EXIT_SUCCESS)
         }
         terminationSource.resume()
+        #if DEBUG
+        let validationLifetime = DispatchSource.makeTimerSource(queue: .main)
+        if let pid = validationClientPID {
+            let deadline = Date().addingTimeInterval(7_200)
+            validationLifetime.schedule(deadline: .now() + 2, repeating: 2)
+            validationLifetime.setEventHandler {
+                if kill(pid, 0) != 0 || Date() >= deadline {
+                    delegate.shutdown()
+                    exit(EXIT_SUCCESS)
+                }
+            }
+        }
+        validationLifetime.resume()
+        #endif
         withExtendedLifetime(terminationSource) {
+            #if DEBUG
+            withExtendedLifetime(validationLifetime) { RunLoop.current.run() }
+            #else
             RunLoop.current.run()
+            #endif
         }
     }
 }

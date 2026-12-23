@@ -40,7 +40,7 @@ preferences domain.
 ## Permissions and the Trace Component
 
 Basic monitoring does not request administrator approval. When you explicitly
-start a file or folder trace, FindDiskKiller may ask macOS to approve its signed
+start a file, folder, volume, or physical-disk trace, FindDiskKiller may ask macOS to approve its signed
 background trace component. That component runs with elevated privileges only
 to supervise a bounded `/usr/bin/fs_usage` session. It accepts a fixed command
 shape and duration, does not accept arbitrary shell commands, and does not
@@ -50,6 +50,30 @@ You can stop an active trace at any time. You can also disable and unregister
 the trace component in **FindDiskKiller > Settings > Data & Privacy**. macOS may
 separately require approval in Login Items or Full Disk Access for protected
 locations. FindDiskKiller cannot grant those permissions on your behalf.
+
+## Disk Trace Reports
+
+An explicit disk trace creates a private temporary SQLite database on this Mac.
+It contains captured structured events, timestamps, process identities and
+application associations, file paths, mount mappings, device-counter deltas,
+and data-quality information. Raw command output is not retained in the report.
+Each report is limited to 2 GiB, all session reports to 4 GiB; capture stops
+when storage or transport pressure prevents reliable retention. Captures last
+at most 60 minutes and are never automatically restarted.
+
+Closing the report stops capture and retains the report for the current app
+session. Unsaved reports are removed on normal exit; leftovers from abnormal
+exits are removed on the next launch. Temporary directories use owner-only
+permissions and are excluded from backups. These databases are separate from
+optional aggregate monitoring history and may contain sensitive paths.
+
+Only **Save Report** creates a persistent, reopenable .fdktrace package. A
+save during capture is a consistent point-in-time snapshot and is not updated
+by subsequent capture. Saved reports include full process names and paths.
+PDF and CSV exports hide the username in home-directory paths by default;
+users may explicitly choose full paths. CSV exports include every captured
+event matching the filters, across all pages. Saved or exported files remain
+where you choose until you remove them; they are not automatically uploaded.
 
 ## Network Access and Software Updates
 

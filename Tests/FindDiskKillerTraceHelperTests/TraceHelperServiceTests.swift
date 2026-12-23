@@ -3,11 +3,34 @@ import FindDiskKillerTraceProtocol
 import Testing
 @testable import FindDiskKillerTraceHelper
 
+@Test(arguments:[
+    "read","pread","readv","preadv","read_nocancel","pread_nocancel","readv_nocancel","preadv_nocancel",
+    "write","pwrite","writev","pwritev","write_nocancel","pwrite_nocancel","writev_nocancel","pwritev_nocancel",
+    "RdData","RdData_nocancel","WrData","WrData_nocancel","RdMeta","WrMeta","RdMetaCS","WrMetaCS",
+    "access","eaccess","faccessat","fsgetpath","getattrlist","getattrlistat","getattrlistbulk",
+    "getdirentries","getdirentries64","getxattr","listxattr","lstat","lstat64","open","open_nocancel",
+    "openat","openat_nocancel","readlink","readlinkat","searchfs","stat","stat64","statfs","close","close_nocancel",
+    "RdData[AT1]","*pread","(write)"
+])
+func diskTraceOperationSelectionRetainsAnalyzedAndDescriptorCalls(_ operation:String) {
+    #expect(DiskTraceRecordSelection.includes("12:34:56.123456 \(operation) F=4 B=0x100 /tmp/file 0.000001 sample.42"))
+}
+
+@Test func diskTraceOperationSelectionKeepsDiagnosticsWithoutSamplingAnalyzedCalls() {
+    for line in ["","fs_usage: trace buffer lost events","TIMESTAMP OPERATION PATH","12:34:56.123456 read","invalid-time pread F=4 /tmp/a 0.000001 app.42"] {
+        #expect(DiskTraceRecordSelection.includes(line))
+    }
+    for operation in ["fcntl","ioctl","select","fsync","mmap"] {
+        #expect(!DiskTraceRecordSelection.includes("12:34:56.123456 \(operation) F=4 0.000001 app.42"))
+    }
+}
+
 private final class FakeTraceSession: TraceSessionManaging, @unchecked Sendable {
     let id = UUID().uuidString
     private let lock = NSLock()
     private let onTermination: @Sendable (String) -> Void
     private var running = true
+    private var buffered: [TraceHelperRecord] = []
     private(set) var stopCount = 0
     private(set) var forceStopCount = 0
 
@@ -16,6 +39,7 @@ private final class FakeTraceSession: TraceSessionManaging, @unchecked Sendable 
     }
 
     var isRunning: Bool { lock.withLock { running } }
+    var isFinished: Bool { !isRunning }
 
     func stop() {
         lock.withLock { stopCount += 1 }
@@ -34,13 +58,12 @@ private final class FakeTraceSession: TraceSessionManaging, @unchecked Sendable 
         finish()
     }
 
+    func enqueue(_ records: [TraceHelperRecord]) { lock.withLock { buffered += records } }
     func drain(maximumRecordCount: Int) -> TraceHelperDrainPayload {
-        TraceHelperDrainPayload(
-            records: [],
-            droppedRecordCount: 0,
-            isFinished: !isRunning,
-            exitCode: isRunning ? nil : 0
-        )
+        lock.withLock {
+            let rows = Array(buffered.prefix(maximumRecordCount)); buffered.removeFirst(rows.count)
+            return TraceHelperDrainPayload(records:rows,droppedRecordCount:0,hasMoreRecords:!buffered.isEmpty,isFinished:!running && buffered.isEmpty,exitCode:running ? nil : 0)
+        }
     }
 
     func finish() {
@@ -206,4 +229,84 @@ func forceStopPrecedesReply() async throws {
     #expect(harness.session?.forceStopCount == 1)
     #expect(replies.values == ["stopped"])
     #expect(await ping(owner) == "ready")
+}
+
+@Test func finishRetainsTailUntilOwnerDrains() async throws {
+    let (service,harness) = makeService()
+    let owner = TraceHelperConnection(service:service)
+    let started = await startSystem(owner)
+    harness.session?.enqueue((0..<25).map { TraceHelperRecord(line:"tail-\($0)",process:nil) })
+    let replies = ReplyRecorder()
+    owner.finishTrace(sessionID:started.0 as NSString) { status in replies.append(status as String) }
+    try await Task.sleep(for:.milliseconds(30))
+    #expect(replies.values.isEmpty)
+    harness.session?.finish()
+    try await Task.sleep(for:.milliseconds(30))
+    #expect(replies.values == ["stopped"])
+    #expect(await ping(owner) == "busy")
+    var retained: [TraceHelperRecord] = []
+    for _ in 0..<3 {
+        let payload: TraceHelperDrainPayload = try await withCheckedThrowingContinuation { continuation in
+            owner.drainTrace(sessionID:started.0 as NSString,maximumRecordCount:10) { data,status in
+                do { continuation.resume(returning:try JSONDecoder().decode(TraceHelperDrainPayload.self,from:data as Data)) }
+                catch { continuation.resume(throwing:error) }
+            }
+        }
+        retained += payload.records
+    }
+    #expect(retained.count == 25)
+    #expect(retained.last?.line == "tail-24")
+    #expect(await ping(owner) == "ready")
+}
+
+@Test func diskTraceRealPipeRetainsFinalLineAfterEOF() async throws {
+    let session = try TraceSession(maximumDurationSeconds:60,processIdentifiers:nil,
+        executableURL:URL(fileURLWithPath:"/usr/bin/printf"),arguments:["first\nsecond\nlast-without-newline"],
+        onTermination:{ _ in })
+    defer { session.stopAndWait() }
+    let deadline = ContinuousClock.now.advanced(by:.seconds(5))
+    var lines:[String] = []
+    var finished = false
+    var drops:UInt64 = 0
+    var captureEndedAt:Date?
+    while ContinuousClock.now < deadline {
+        let payload = session.drain(maximumRecordCount:1)
+        captureEndedAt = payload.captureEndedAt ?? captureEndedAt
+        lines += payload.records.map(\.line); drops += payload.droppedRecordCount
+        if payload.isFinished { finished = true; break }
+        try await Task.sleep(for:.milliseconds(10))
+    }
+    #expect(finished)
+    #expect(lines == ["first","second","last-without-newline"])
+    #expect(drops == 0)
+    #expect(captureEndedAt != nil)
+    #expect(captureEndedAt.map { $0 <= Date() } == true)
+}
+
+@Test func diskTraceRealPipeDrainsBufferedOutputAfterStop() async throws {
+    let script = "trap 'printf final-tail; exit 0' TERM; printf 'ready\\n'; while :; do sleep 0.02; done"
+    let session = try TraceSession(maximumDurationSeconds:60,processIdentifiers:nil,
+        executableURL:URL(fileURLWithPath:"/bin/sh"),arguments:["-c",script],onTermination:{ _ in })
+    defer { session.stopAndWait() }
+    var lines:[String] = []
+    let readyDeadline = ContinuousClock.now.advanced(by:.seconds(3))
+    while !lines.contains("ready") && ContinuousClock.now < readyDeadline {
+        lines += session.drain(maximumRecordCount:10).records.map(\.line)
+        try await Task.sleep(for:.milliseconds(10))
+    }
+    #expect(lines == ["ready"])
+    session.stop()
+    let deadline = ContinuousClock.now.advanced(by:.seconds(4))
+    var finished = false
+    while ContinuousClock.now < deadline {
+        let payload = session.drain(maximumRecordCount:10)
+        lines += payload.records.map(\.line)
+        #expect(payload.droppedRecordCount == 0)
+        if payload.isFinished { finished = true; break }
+        try await Task.sleep(for:.milliseconds(10))
+    }
+    #expect(finished)
+    #expect(lines.first == "ready")
+    #expect(lines.last == "final-tail")
+    #expect(lines.filter { $0 == "final-tail" }.count == 1)
 }

@@ -65,6 +65,7 @@ private struct MonitoringCommands: Commands {
 struct FindDiskKillerApp: App {
     @NSApplicationDelegateAdaptor(FindDiskKillerApplicationDelegate.self) private var appDelegate
     @State private var runtime = AppRuntime.shared
+    @Environment(\.openWindow) private var openWindow
     @AppStorage("showRateInMenuBar") private var showRateInMenuBar = true
     @AppStorage("appLanguage") private var appLanguage = AppLanguage.system.rawValue
     @AppStorage("visualEffectLevel") private var visualEffectLevelRaw = VisualEffectLevel.balanced.rawValue
@@ -82,6 +83,14 @@ struct FindDiskKillerApp: App {
                 navigation: runtime.navigation,
                 updates: runtime.updates
             )
+                .environment(runtime.diskTrace)
+                .onOpenURL { url in
+                    Task {
+                        if let session = await runtime.diskTrace.importReport(from:url) {
+                            openWindow(id:"disk-trace-report",value:session.id)
+                        }
+                    }
+                }
                 .frame(
                     minWidth: MainWindowMetrics.minimumWidth,
                     minHeight: MainWindowMetrics.minimumHeight
@@ -122,6 +131,18 @@ struct FindDiskKillerApp: App {
             }
         }
         .defaultSize(width: 980, height: 720)
+        .windowResizability(.contentMinSize)
+
+        WindowGroup(L10n.text("磁盘追踪报告"), id: "disk-trace-report", for: UUID.self) { $sessionID in
+            if let sessionID, let session = runtime.diskTrace.session(sessionID) {
+                DiskTraceReportView(session: session, coordinator: runtime.diskTrace)
+                    .environment(\.locale, Locale(identifier: selectedLanguage.localeIdentifier))
+                    .environment(\.visualEffectLevel, visualEffectLevel)
+            } else {
+                ContentUnavailableView(L10n.text("报告不可用"), systemImage: "doc.text.magnifyingglass")
+            }
+        }
+        .defaultSize(width: 1280, height: 840)
         .windowResizability(.contentMinSize)
 
         MenuBarExtra {
@@ -397,6 +418,11 @@ final class FindDiskKillerApplicationDelegate: NSObject, NSApplicationDelegate {
         guard !isWaitingForTerminationFlush else { return .terminateLater }
         isWaitingForTerminationFlush = true
         Task { @MainActor [runtime] in
+            if !(await runtime.diskTrace.confirmTermination()) {
+                self.isWaitingForTerminationFlush = false
+                sender.reply(toApplicationShouldTerminate: false)
+                return
+            }
             _ = await runtime.prepareForTermination()
             sender.reply(toApplicationShouldTerminate: true)
         }
@@ -468,6 +494,7 @@ final class FindDiskKillerApplicationDelegate: NSObject, NSApplicationDelegate {
             navigation: runtime.navigation,
             updates: runtime.updates
         )
+        .environment(runtime.diskTrace)
         .frame(minWidth: MainWindowMetrics.minimumWidth, minHeight: MainWindowMetrics.minimumHeight)
         let controller = NSHostingController(rootView: content)
         let window = NSWindow(contentViewController: controller)

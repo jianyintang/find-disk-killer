@@ -61,6 +61,21 @@ targets:
       path: AppConfig/FindDiskKiller-Info.plist
       properties:
         CFBundleDevelopmentRegion: zh-Hans
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: FindDiskKiller Trace Report
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.jianyintang.finddiskkiller.trace-report
+            LSTypeIsPackage: true
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.jianyintang.finddiskkiller.trace-report
+            UTTypeDescription: FindDiskKiller Trace Report
+            UTTypeConformsTo:
+              - com.apple.package
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - fdktrace
         CFBundleDisplayName: FindDiskKiller
         CFBundleIconFile: FindDiskKiller
         NSHumanReadableCopyright: Copyright © 2026 Jianyin Tang

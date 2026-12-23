@@ -25,6 +25,15 @@ The component accepts bounded, structured requests and can only launch
 `/usr/bin/fs_usage` with a fixed argument shape. It does not execute a shell or
 accept an arbitrary executable, path, environment, or command line.
 
+Debug acceptance builds can use a separate, temporary validation Mach service
+without changing the installed application's registration. This mode is absent
+from Release builds. It requires an explicit validation instance, a disposable
+Debug bundle path, and an exact helper CDHash; the helper also pins the client
+CDHash. The validation runner obtains normal macOS administrator authorization,
+copies the helper into a root-owned private runtime directory, and never repairs
+or replaces the production service. The validation helper exits when its client
+exits or after two hours. Its runner removes the temporary job and runtime files.
+
 ## Optional Monitoring History
 
 Saved monitoring history is disabled by default and remains local. When the
@@ -59,4 +68,22 @@ separately shipped transition release.
 
 An update cannot begin while the privileged trace helper reports an active or
 not-yet-confirmed `fs_usage` session. A stop acknowledgement is sent only after
-the child process exits.
+the child process exits and its output pipe reaches EOF. Finishing a report
+retains buffered tail records for the owning client until drained, with a
+60-second idle expiry. Cancellation remains a separate discard operation.
+
+## Disk Trace Report Storage
+
+Disk reports use separate per-session SQLite WAL databases in a user-private
+0700 temporary root, with 0600 database files and backup exclusion. A report
+stores normalized structured evidence, not long-lived raw fs_usage lines.
+Transport pressure stops production before releasing retained tail records;
+any observed transport loss remains an explicit quality diagnostic.
+
+Manual .fdktrace saves use SQLite backup snapshots and a versioned manifest.
+Imported databases are copied to temporary storage, checked for integrity and
+expected tables, and opened read-only with trusted schema disabled. Manifest
+and database symlinks are rejected. CSV values are escaped and formula-leading
+cells are neutralized. PDF/CSV exports redact home usernames by default.
+Saved reports still contain sensitive system and process data and should be
+shared only after review.

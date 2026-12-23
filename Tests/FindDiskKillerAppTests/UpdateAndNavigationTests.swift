@@ -240,5 +240,5 @@ func completedUpdateSessionReleasesAnOrphanedInstallationLease() throws {
 
 @Test
 func traceHelperProtocolUsesExplicitSystemTraceVersion() {
-    #expect(TraceHelperProtocolConfiguration.version == 7)
+    #expect(TraceHelperProtocolConfiguration.version == 8)
 }

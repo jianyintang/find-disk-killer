@@ -12,7 +12,11 @@ struct StorageResourceTreeView: View {
     @State private var expandedIDs: Set<String>
     @State private var visibleRows: [StorageResourceTreeRow]
     @State private var didCustomizeExpansion = false
-    @State private var rowUpdateTask: Task<Void, Never>?
+    @State private var committedExpandedIDs: Set<String>
+    @State private var committedProjectionID: UUID
+    @State private var selectionCounts: [String: Int]
+    @State private var countedSelection: Set<String>
+    @State private var countedProjectionID: UUID
 
     init(
         projection: StorageResourceTreeIndex,
@@ -28,28 +32,76 @@ struct StorageResourceTreeView: View {
         _selectedIDs = selectedIDs
         _expandedIDs = State(initialValue: projection.defaultExpandedIDs)
         _visibleRows = State(initialValue: projection.defaultRows)
+        _committedExpandedIDs = State(initialValue: projection.defaultExpandedIDs)
+        _committedProjectionID = State(initialValue: projection.id)
+        _selectionCounts = State(initialValue: [:])
+        _countedSelection = State(initialValue: [])
+        _countedProjectionID = State(initialValue: projection.id)
     }
 
     var body: some View {
-        let selectionCounts = projection.selectionCounts(for: selectedIDs.subtracting(pendingSynchronizationIDs))
-        VStack(spacing: 0) {
+        LazyVStack(spacing: 0) {
             ForEach(visibleRows) { row in
-                if row.id != visibleRows.first?.id {
-                    Divider().padding(.leading, CGFloat(row.depth) * 20 + 40)
-                }
                 resourceRow(row, selectedCount: selectionCounts[row.node.id] ?? 0)
+                    .overlay(alignment: .top) {
+                        if row.id != visibleRows.first?.id {
+                            Divider().padding(.leading, CGFloat(row.depth) * 20 + 40)
+                        }
+                    }
             }
         }
         .onChange(of: projection.id) { _, _ in
-            rowUpdateTask?.cancel()
-            guard !didCustomizeExpansion else {
-                visibleRows = projection.flatten(expandedIDs: expandedIDs)
-                return
+            updateSelectionCounts()
+            if !didCustomizeExpansion {
+                expandedIDs = projection.defaultExpandedIDs
             }
-            expandedIDs = projection.defaultExpandedIDs
-            visibleRows = projection.defaultRows
         }
-        .onDisappear { rowUpdateTask?.cancel() }
+        .onChange(of: effectiveSelection, initial: true) { _, _ in updateSelectionCounts() }
+        .task(id: RowRequest(projectionID: projection.id, expandedIDs: expandedIDs)) {
+            let index = projection
+            let expansion = expandedIDs
+            let previousRows = visibleRows
+            let previousExpansion = committedExpandedIDs
+            let canReuseRows = committedProjectionID == index.id
+            let worker = Task.detached(priority: .userInitiated) {
+                let interval = UIResponsivenessTrace.signposter.beginInterval("ResourceTreeRows")
+                defer { UIResponsivenessTrace.signposter.endInterval("ResourceTreeRows", interval) }
+                if canReuseRows {
+                    return index.updating(previousRows, from: previousExpansion, to: expansion)
+                }
+                return index.flatten(expandedIDs: expansion)
+            }
+            let rows = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, projection.id == index.id, expandedIDs == expansion else { return }
+            // Disclosure animates locally; thousands of inserted rows must not animate layout.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { visibleRows = rows }
+            committedExpandedIDs = expansion
+            committedProjectionID = index.id
+        }
+    }
+
+    private struct RowRequest: Hashable {
+        let projectionID: UUID
+        let expandedIDs: Set<String>
+    }
+
+    private var effectiveSelection: Set<String> {
+        selectedIDs.subtracting(pendingSynchronizationIDs)
+    }
+
+    private func updateSelectionCounts() {
+        let selection = effectiveSelection
+        selectionCounts = countedProjectionID == projection.id
+            ? projection.updatingSelectionCounts(selectionCounts, from: countedSelection, to: selection)
+            : projection.selectionCounts(for: selection)
+        countedSelection = selection
+        countedProjectionID = projection.id
     }
 
     private func resourceRow(
@@ -148,7 +200,7 @@ struct StorageResourceTreeView: View {
         } else {
             Button {
                 onSelectionInteraction()
-                if selectedCount == requestIDs.count {
+                if requestIDs.isSubset(of: selectedIDs) {
                     selectedIDs.subtract(requestIDs)
                 } else {
                     selectedIDs.formUnion(requestIDs)
@@ -269,17 +321,7 @@ struct StorageResourceTreeView: View {
                 expandedIDs.insert(nodeID)
             }
         }
-        let requestedExpansion = expandedIDs
-        rowUpdateTask?.cancel()
-        rowUpdateTask = Task { @MainActor in
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            let rows = projection.flatten(expandedIDs: requestedExpansion)
-            guard !Task.isCancelled, requestedExpansion == expandedIDs else { return }
-            withAnimation(.snappy(duration: 0.2)) {
-                visibleRows = rows
-            }
-        }
+
     }
 }
 
@@ -300,12 +342,14 @@ struct StorageResourceTreeIndex: Identifiable, Equatable, Sendable {
     let safeRequestIDs: Set<String>
     let defaultExpandedIDs: Set<String>
     let defaultRows: [StorageResourceTreeRow]
+    let workspaceGroups: [WorkspaceRepositoryGroup]
 
     static let empty = StorageResourceTreeIndex(nodes: [])
 
     init(nodes rawNodes: [StorageResourceNode]) {
         id = UUID()
         nodes = StorageResourceTreeProjection.presentationNodes(rawNodes)
+        workspaceGroups = WorkspaceRepositoryGrouping.groups(nodes: nodes)
 
         var cleanupRequestIDsByNodeID: [String: Set<String>] = [:]
         var requestAncestorNodeIDs: [String: [String]] = [:]
@@ -367,11 +411,52 @@ struct StorageResourceTreeIndex: Identifiable, Equatable, Sendable {
         StorageResourceTreeProjection.flatten(nodes: nodes, expandedIDs: expandedIDs)
     }
 
+    /// Rebuild only the changed branch. Rapid toggles spanning several branches fall
+    /// back to the full projection, on the worker, using the latest expansion state.
+    func updating(
+        _ rows: [StorageResourceTreeRow],
+        from oldExpansion: Set<String>,
+        to newExpansion: Set<String>
+    ) -> [StorageResourceTreeRow] {
+        let changed = oldExpansion.symmetricDifference(newExpansion)
+        guard !changed.isEmpty else { return rows }
+        guard changed.count == 1, let id = changed.first else {
+            return flatten(expandedIDs: newExpansion)
+        }
+        guard let position = rows.firstIndex(where: { $0.id == id }) else { return rows }
+        let parent = rows[position]
+        var end = position + 1
+        while end < rows.count, rows[end].depth > parent.depth { end += 1 }
+        let children = newExpansion.contains(id)
+            ? StorageResourceTreeProjection.flatten(nodes: parent.node.children, expandedIDs: newExpansion)
+                .map { StorageResourceTreeRow(node: $0.node, depth: $0.depth + parent.depth + 1) }
+            : []
+        var result = rows
+        result.replaceSubrange((position + 1)..<end, with: children)
+        return result
+    }
+
     func selectionCounts(for selectedIDs: Set<String>) -> [String: Int] {
         var counts: [String: Int] = [:]
         for requestID in selectedIDs {
             guard let ancestors = requestAncestorNodeIDs[requestID] else { continue }
             for nodeID in ancestors { counts[nodeID, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    func updatingSelectionCounts(
+        _ previous: [String: Int],
+        from oldSelection: Set<String>,
+        to newSelection: Set<String>
+    ) -> [String: Int] {
+        var counts = previous
+        for id in oldSelection.symmetricDifference(newSelection) {
+            let delta = newSelection.contains(id) ? 1 : -1
+            for ancestor in requestAncestorNodeIDs[id] ?? [] {
+                let count = counts[ancestor, default: 0] + delta
+                if count > 0 { counts[ancestor] = count } else { counts.removeValue(forKey: ancestor) }
+            }
         }
         return counts
     }
@@ -622,6 +707,7 @@ enum StorageResourceTreeProjection {
         var result: [StorageResourceTreeRow] = []
         func append(_ nodes: [StorageResourceNode], depth: Int) {
             for node in nodes {
+                guard !Task.isCancelled else { return }
                 result.append(StorageResourceTreeRow(node: node, depth: depth))
                 if expandedIDs.contains(node.id) {
                     append(node.children, depth: depth + 1)

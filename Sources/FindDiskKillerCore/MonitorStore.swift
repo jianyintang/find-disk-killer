@@ -121,7 +121,7 @@ public final class MonitorStore {
         )
     }
 
-    private struct ProcessKey: Hashable {
+    private struct ProcessKey: Hashable, Sendable {
         let pid: Int32
         let startAbstime: UInt64
     }
@@ -134,7 +134,7 @@ public final class MonitorStore {
         let networkSent: UInt64?
     }
 
-    private struct CachedProcessClassification {
+    private struct CachedProcessClassification: Sendable {
         let name: String
         let path: String
         let classification: ProcessClassifier.Classification
@@ -231,6 +231,7 @@ public final class MonitorStore {
 
     private var priorProcesses: [ProcessKey: ProcessTotals] = [:]
     private var processClassifications: [ProcessKey: CachedProcessClassification] = [:]
+    private var counterBaselineGeneration = 0
     private var priorDisks: [UInt64: DiskTotals] = [:]
     private var recentDiskSamples: [UInt64: [DiskWindowSample]] = [:]
     private var priorUptime: TimeInterval?
@@ -254,6 +255,7 @@ public final class MonitorStore {
     private var processSummaryTask: Task<Void, Never>?
     private var processSummaryGeneration = 0
     private var lastHistoryTrimAt: Date?
+    public var diskTraceSnapshotHandler: (@MainActor (SystemSnapshot) -> Void)?
     private var historyRecorder: HistoryRecorder?
     private var historyRecordingTask: Task<Void, Never>?
     private let sampleProvider: @Sendable () async -> SystemSnapshot
@@ -314,13 +316,59 @@ public final class MonitorStore {
         let sampleProvider = self.sampleProvider
         samplingTask = Task { [weak self] in
             while !Task.isCancelled {
+                let baselineGeneration = self?.counterBaselineGeneration
                 let snapshot = await sampleProvider()
                 guard !Task.isCancelled else { return }
+                guard let cached = self?.processClassifications else { return }
+                let worker = Task.detached(priority: .utility) {
+                    try Self.classifications(for: snapshot.processes, cached: cached)
+                }
+                let prepared: [ProcessKey: CachedProcessClassification]
+                do {
+                    prepared = try await withTaskCancellationHandler {
+                        try await worker.value
+                    } onCancel: {
+                        worker.cancel()
+                    }
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                guard self?.counterBaselineGeneration == baselineGeneration else { continue }
+                self?.processClassifications = prepared
                 self?.ingest(snapshot)
                 let interval = self?.samplingInterval ?? Self.defaultSamplingInterval
                 try? await Task.sleep(for: .seconds(interval))
             }
         }
+    }
+
+    nonisolated private static func classifications(
+        for counters: [RawProcessCounter],
+        cached: [ProcessKey: CachedProcessClassification]
+    ) throws -> [ProcessKey: CachedProcessClassification] {
+        var resolved: [ProcessKey: CachedProcessClassification] = [:]
+        resolved.reserveCapacity(counters.count)
+        for counter in counters {
+            try Task.checkCancellation()
+            let key = ProcessKey(pid: counter.pid, startAbstime: counter.startAbstime)
+            if let existing = cached[key], existing.name == counter.name, existing.path == counter.path {
+                resolved[key] = existing
+            } else {
+                resolved[key] = classification(for: counter)
+            }
+        }
+        return resolved
+    }
+
+    nonisolated private static func classification(for counter: RawProcessCounter) -> CachedProcessClassification {
+        let classification = ProcessClassifier.classify(name: counter.name, executablePath: counter.path)
+        return CachedProcessClassification(
+            name: counter.name,
+            path: counter.path,
+            classification: classification,
+            bundleIdentifier: classification.appBundlePath.flatMap { Bundle(path: $0)?.bundleIdentifier }
+        )
     }
 
     public func stop() {
@@ -340,6 +388,7 @@ public final class MonitorStore {
     }
 
     public func resetCounterBaselines() {
+        counterBaselineGeneration &+= 1
         priorProcesses.removeAll(keepingCapacity: true)
         processClassifications.removeAll(keepingCapacity: true)
         priorDisks.removeAll(keepingCapacity: true)
@@ -410,6 +459,7 @@ public final class MonitorStore {
     }
 
     func ingest(_ snapshot: SystemSnapshot) {
+        diskTraceSnapshotHandler?(snapshot)
         let hasPriorSample = priorUptime != nil
         let duration = max(0.1, snapshot.uptime - (priorUptime ?? snapshot.uptime))
         priorUptime = snapshot.uptime
@@ -741,17 +791,7 @@ public final class MonitorStore {
                cachedClassification.path == counter.path {
                 resolvedClassification = cachedClassification
             } else {
-                let classification = ProcessClassifier.classify(
-                    name: counter.name,
-                    executablePath: counter.path
-                )
-                resolvedClassification = CachedProcessClassification(
-                    name: counter.name,
-                    path: counter.path,
-                    classification: classification,
-                    bundleIdentifier: classification.appBundlePath
-                        .flatMap { Bundle(path: $0)?.bundleIdentifier }
-                )
+                resolvedClassification = Self.classification(for: counter)
                 processClassifications[key] = resolvedClassification
             }
             let classification = resolvedClassification.classification

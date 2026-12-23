@@ -193,7 +193,7 @@ private enum AgentStorageIndexBuilder {
     }
 }
 
-enum AgentStorageChatSortField: Sendable {
+enum AgentStorageChatSortField: Hashable, Sendable {
     case title
     case updatedAt
     case subagentCount
@@ -215,7 +215,7 @@ enum AgentStorageUnattributedSortField: Sendable {
     case id
 }
 
-struct AgentStorageChatSortRule: Sendable {
+struct AgentStorageChatSortRule: Hashable, Sendable {
     let field: AgentStorageChatSortField
     let isReverse: Bool
 }
@@ -231,6 +231,7 @@ struct AgentStorageUnattributedSortRule: Sendable {
 }
 
 struct AgentStorageProjectionRequest: Sendable {
+    let snapshotRevision: Int?
     let scope: AgentStorageScope
     let dataset: AgentStorageProviderDataset
     let scannedAt: Date
@@ -266,8 +267,10 @@ struct AgentStorageProjectionRequest: Sendable {
         chatSortRules: [AgentStorageChatSortRule],
         globalSortRules: [AgentStorageGlobalSortRule],
         unattributedSortRules: [AgentStorageUnattributedSortRule],
-        usesMockTitles: Bool = false
+        usesMockTitles: Bool = false,
+        snapshotRevision: Int? = nil
     ) {
+        self.snapshotRevision = snapshotRevision
         self.scope = scope
         self.dataset = dataset
         self.scannedAt = scannedAt
@@ -302,6 +305,7 @@ enum AgentStorageProjectionContent: Sendable {
 struct AgentStorageProjectionResult: Sendable {
     let content: AgentStorageProjectionContent
     let visibleIDs: Set<String>
+    var chatQuery: AgentStorageChatQuery? = nil
 }
 
 struct AgentStorageChatPagination: Equatable, Sendable {
@@ -369,12 +373,53 @@ enum AgentStorageBatchSelectionEngine {
     }
 }
 
+/// A single revision/filter result; expansion and pagination are intentionally
+/// excluded from its key. Child presentation is bounded to the current page.
+struct AgentStorageChatQuery: Sendable {
+    struct Key: Equatable, Sendable {
+        let revision: Int?
+        let provider: AgentStorageProvider
+        let scannedAt: Date
+        let archiveFilter: AgentStorageArchiveFilter
+        let timeRange: AgentStorageTimeRange
+        let project: String?
+        let query: String
+        let hidesPrivateDetails: Bool
+        let usesMockTitles: Bool
+        let sort: [AgentStorageChatSortRule]
+        let language: String
+
+        init(_ request: AgentStorageProjectionRequest) {
+            revision = request.snapshotRevision
+            provider = request.dataset.provider
+            scannedAt = request.scannedAt
+            archiveFilter = request.archiveFilter
+            timeRange = request.timeRange
+            project = request.selectedProject
+            query = request.query
+            hidesPrivateDetails = request.hidesPrivateDetails
+            usesMockTitles = request.usesMockTitles
+            sort = request.chatSortRules
+            language = L10n.effectiveLanguage.rawValue
+        }
+    }
+
+    let key: Key
+    let families: [AgentStorageThreadFamily]
+    let summary: AgentStorageChatRangeProjection
+    let availableProjects: [String]
+    var childrenByFamilyID: [String: [AgentStorageChatRow]] = [:]
+}
+
 enum AgentStorageProjectionEngine {
-    static func project(_ request: AgentStorageProjectionRequest) throws -> AgentStorageProjectionResult {
+    static func project(
+        _ request: AgentStorageProjectionRequest,
+        cachedChatQuery: AgentStorageChatQuery? = nil
+    ) throws -> AgentStorageProjectionResult {
         try Task.checkCancellation()
         switch request.scope {
         case .chats:
-            return try projectChats(request)
+            return try projectChats(request, cachedQuery: cachedChatQuery)
         case .global:
             return try projectGlobal(request)
         case .unattributed:
@@ -382,9 +427,12 @@ enum AgentStorageProjectionEngine {
         }
     }
 
-    private static func projectChats(
-        _ request: AgentStorageProjectionRequest
-    ) throws -> AgentStorageProjectionResult {
+    private static func queryChats(
+        _ request: AgentStorageProjectionRequest,
+        key: AgentStorageChatQuery.Key
+    ) throws -> AgentStorageChatQuery {
+        let interval = UIResponsivenessTrace.signposter.beginInterval("AgentChatQuery")
+        defer { UIResponsivenessTrace.signposter.endInterval("AgentChatQuery", interval) }
         var timeFamilies: [AgentStorageThreadFamily] = []
         timeFamilies.reserveCapacity(request.dataset.families.count)
         for (index, family) in request.dataset.families.enumerated() {
@@ -412,6 +460,26 @@ enum AgentStorageProjectionEngine {
 
         let summary = AgentStorageChatRangeProjection(families: matchingFamilies)
         matchingFamilies.sort { chatFamily($0, precedes: $1, request: request) }
+        try Task.checkCancellation()
+        return AgentStorageChatQuery(
+            key: key, families: matchingFamilies, summary: summary, availableProjects: availableProjects
+        )
+    }
+
+    private static func projectChats(
+        _ request: AgentStorageProjectionRequest,
+        cachedQuery: AgentStorageChatQuery?
+    ) throws -> AgentStorageProjectionResult {
+        let key = AgentStorageChatQuery.Key(request)
+        var query: AgentStorageChatQuery
+        if request.snapshotRevision != nil, let cachedQuery, cachedQuery.key == key {
+            query = cachedQuery
+        } else {
+            query = try queryChats(request, key: key)
+        }
+        let matchingFamilies = query.families
+        let interval = UIResponsivenessTrace.signposter.beginInterval("AgentChatPageRows")
+        defer { UIResponsivenessTrace.signposter.endInterval("AgentChatPageRows", interval) }
         let pageSize = max(1, request.chatPageSize)
         let totalPages = matchingFamilies.isEmpty
             ? 0
@@ -421,7 +489,7 @@ enum AgentStorageProjectionEngine {
         let pageEnd = min(matchingFamilies.count, pageStart + pageSize)
         let pageFamilies = matchingFamilies[pageStart..<pageEnd]
         var rows: [AgentStorageChatRow] = []
-        rows.reserveCapacity(pageFamilies.count + request.expandedFamilies.count * 4)
+        rows.reserveCapacity(pageFamilies.count * 5)
         for (index, family) in pageFamilies.enumerated() {
             if index.isMultiple(of: 16) { try Task.checkCancellation() }
             let root = AgentStorageChatRow(
@@ -430,28 +498,36 @@ enum AgentStorageProjectionEngine {
                 usesMockTitles: request.usesMockTitles
             )
             rows.append(root)
-            if request.expandedFamilies.contains(root.familyID) {
-                rows.append(contentsOf: try projectedSubagents(family, request: request))
-            } else if !request.query.isEmpty,
-                      !familyTitleMatches(family, request: request) {
-                rows.append(contentsOf: try projectedSubagents(family, request: request))
+            if request.expandedFamilies.contains(root.familyID)
+                || (!request.query.isEmpty && !familyTitleMatches(family, request: request)) {
+                let children: [AgentStorageChatRow]
+                if let cached = query.childrenByFamilyID[family.id] {
+                    children = cached
+                } else {
+                    children = try projectedSubagents(family, request: request)
+                    query.childrenByFamilyID[family.id] = children
+                }
+                rows.append(contentsOf: children)
             }
         }
 
+        let pageIDs = Set(pageFamilies.map(\.id))
+        query.childrenByFamilyID = query.childrenByFamilyID.filter { pageIDs.contains($0.key) }
         var seenIDs = Set<String>()
         let uniqueRows = rows.filter { seenIDs.insert($0.id).inserted }
         return AgentStorageProjectionResult(
             content: .chats(
                 rows: uniqueRows,
-                summary: summary,
-                availableProjects: availableProjects,
+                summary: query.summary,
+                availableProjects: query.availableProjects,
                 pagination: AgentStorageChatPagination(
                     pageIndex: pageIndex,
                     pageSize: pageSize,
                     totalItems: matchingFamilies.count
                 )
             ),
-            visibleIDs: seenIDs
+            visibleIDs: seenIDs,
+            chatQuery: query
         )
     }
 
@@ -745,6 +821,7 @@ enum AgentStorageProjectionEngine {
 }
 
 struct AgentStorageView: View {
+    @Environment(\.isCachedPageActive) private var isPageActive
     let model: AgentStorageModel
     let initialProvider: AgentStorageProvider?
     let allowsAnalysisActions: Bool
@@ -793,10 +870,12 @@ struct AgentStorageView: View {
     @State private var workspaceStates: [AgentStorageProvider: AgentStorageProviderWorkspaceState] = [:]
     @State private var isRestoringWorkspace = false
     @State private var isProjecting = false
+    @State private var chatQueryCache: AgentStorageChatQuery?
     @State private var projectionGeneration = 0
     @State private var projectionTask: Task<Void, Never>?
     @State private var indexGeneration = 0
     @State private var indexTask: Task<Void, Never>?
+    @State private var needsIndexResume = false
     @State private var cleanupSelectedIDs: Set<String> = []
     @State private var pendingCleanupSynchronizationIDsByProvider: [AgentStorageProvider: Set<String>] = [:]
     @State private var cleanupReview: AgentStorageCleanupReview?
@@ -919,7 +998,16 @@ struct AgentStorageView: View {
         }
         .onChange(of: globalSortOrder) { _, _ in scheduleProjection() }
         .onChange(of: unattributedSortOrder) { _, _ in scheduleProjection() }
+        .onAppear {
+            if needsIndexResume {
+                needsIndexResume = false
+                scheduleSnapshotIndex(model.snapshot)
+            } else if isProjecting {
+                scheduleProjection()
+            }
+        }
         .onDisappear {
+            needsIndexResume = indexTask != nil
             projectionTask?.cancel()
             indexTask?.cancel()
             cleanupReviewTask?.cancel()
@@ -975,15 +1063,15 @@ struct AgentStorageView: View {
         }
         .navigationTitle(selectedProvider?.displayName ?? L10n.text("AI 空间"))
         .modifier(AgentStorageFocusedActions(
-            refresh: refreshAction,
-            back: exitAction
+            refresh: isPageActive ? refreshAction : nil,
+            back: isPageActive ? exitAction : nil
         ))
         .modifier(AgentStorageConditionalSearch(
-            isEnabled: selectedProvider != nil,
+            isEnabled: isPageActive && selectedProvider != nil,
             searchText: $searchText,
             prompt: searchPrompt
         ))
-        .toolbar { featureToolbar }
+        .toolbar { if isPageActive { featureToolbar } }
     }
 
     @ToolbarContentBuilder
@@ -2159,6 +2247,7 @@ struct AgentStorageView: View {
               let provider = selectedProvider,
               let dataset = snapshot.dataset(for: provider) else {
             isProjecting = false
+            chatQueryCache = nil
             visibleChatRows = []
             visibleGlobalItems = []
             visibleUnattributedItems = []
@@ -2187,8 +2276,10 @@ struct AgentStorageView: View {
             chatSortRules: chatSortRules,
             globalSortRules: globalSortRules,
             unattributedSortRules: unattributedSortRules,
-            usesMockTitles: usesMockTitles
+            usesMockTitles: usesMockTitles,
+            snapshotRevision: model.snapshotRevision
         )
+        let cachedQuery = chatQueryCache
         isProjecting = true
 
         projectionTask = Task { @MainActor in
@@ -2196,7 +2287,7 @@ struct AgentStorageView: View {
                 if let debounce { try await Task.sleep(for: debounce) }
                 try Task.checkCancellation()
                 let worker = Task.detached(priority: .userInitiated) {
-                    try AgentStorageProjectionEngine.project(request)
+                    try AgentStorageProjectionEngine.project(request, cachedChatQuery: cachedQuery)
                 }
                 let result = try await withTaskCancellationHandler {
                     try await worker.value
@@ -2205,6 +2296,7 @@ struct AgentStorageView: View {
                 }
                 guard !Task.isCancelled,
                       projectionGeneration == requestedGeneration,
+                      model.snapshotRevision == request.snapshotRevision,
                       selectedProvider == provider,
                       scope == request.scope else { return }
                 applyProjection(result)
@@ -2223,6 +2315,7 @@ struct AgentStorageView: View {
     }
 
     private func applyProjection(_ result: AgentStorageProjectionResult) {
+        chatQueryCache = result.chatQuery
         switch result.content {
         case .chats(let rows, let summary, let availableProjects, let pagination):
             visibleChatRows = rows
@@ -2400,6 +2493,9 @@ struct AgentStorageView: View {
     }
 
     private func scheduleSnapshotIndex(_ snapshot: AgentStorageSnapshot?) {
+        projectionTask?.cancel()
+        projectionGeneration &+= 1
+        if snapshot == nil { chatQueryCache = nil }
         indexTask?.cancel()
         indexGeneration &+= 1
         let requestedGeneration = indexGeneration
@@ -2520,6 +2616,7 @@ struct AgentStorageView: View {
     }
 
     private func leaveProvider() {
+        chatQueryCache = nil
         resetCleanupSelection()
         projectionTask?.cancel()
         projectionGeneration &+= 1
