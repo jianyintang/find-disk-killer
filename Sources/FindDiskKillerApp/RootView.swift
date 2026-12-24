@@ -56,6 +56,8 @@ struct RootView: View {
     let storageMap: StorageMapModel
     let claudeNodeRuntime: ClaudeNodeRuntimeStatusModel
     let directoryWorkspace: DirectoryWorkspaceRuntime
+    @Environment(\.instrumentReduceMotion) private var reduced
+    @Namespace private var navigationSelection
     @State private var dashboard = DashboardState()
     @State private var processSearchText = ""
     @State private var findProcessRequest = 0
@@ -100,23 +102,19 @@ struct RootView: View {
                             ForEach(AppSection.allCases) { section in
                                 if section == .overview || section == .agentStorage {
                                     Text(L10n.text(section == .overview ? "实时监测" : "存储与分析"))
-                                        .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                                        .padding(.leading, 10).padding(.top, 14).padding(.bottom, 3)
+                                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(InstrumentInk.secondary)
+                                        .padding(.leading, 12).padding(.top, 18).padding(.bottom, 4)
                                         .accessibilityAddTraits(.isHeader)
                                 }
                                 sidebarRow(title: section.title, glyph: section.navigationIcon, destination: .monitoring(section))
                             }
                         }.padding(.horizontal, 12)
                     }
+                    Divider().opacity(0.56).padding(.horizontal, 18)
                     VStack(spacing: 2) {
                         sidebarRow(title: L10n.text("设置"), glyph: .preferences, destination: .settings)
                         sidebarRow(title: L10n.text("关于"), glyph: .information, destination: .about)
                     }.padding(12)
-                    if !store.isCollecting || store.lastError != nil {
-                        Label(L10n.text(store.isCollecting ? "采集需要处理" : "采集已停止"),
-                              systemImage: store.isCollecting ? "exclamationmark.triangle" : "stop.circle")
-                            .foregroundStyle(.secondary).font(.callout).padding(.bottom, 12)
-                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -124,7 +122,7 @@ struct RootView: View {
         } detail: {
             ZStack {
                 InstrumentCanvas()
-                CachedPageHost(key: navigation.destination) {
+                CachedPageHost(key: navigation.destination, hasPlaceholder: navigation.destination.hasPagePlaceholder) {
                     destinationDetail(navigation.destination)
                 } placeholder: {
                     destinationPlaceholder(navigation.destination)
@@ -184,6 +182,15 @@ struct RootView: View {
             Text("FindDiskKiller").font(.system(size: 16, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.82)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 14)
+        .overlay(alignment: .bottomLeading) {
+            if !store.isCollecting || store.lastError != nil {
+                let label = L10n.text(store.isCollecting ? "采集需要处理" : "采集已停止")
+                Image(systemName: store.isCollecting ? "exclamationmark.circle.fill" : "stop.circle.fill")
+                    .symbolRenderingMode(.palette).foregroundStyle(.white, InstrumentInk.caution)
+                    .background(.background, in: Circle()).offset(x: 35, y: 1)
+                    .accessibilityLabel(label).help(label)
+            }
+        }
     }
 
     private func sidebarRow(
@@ -195,16 +202,25 @@ struct RootView: View {
         return Button {
             navigation.select(destination)
         } label: {
-            HStack(spacing: 11) {
-                glyph.icon(19, weight: selected ? 2 : 1.8)
-                    .frame(width: 20, height: 20)
-                    .foregroundStyle(selected ? InstrumentInk.accent : InstrumentInk.secondary)
-                Text(title).lineLimit(1).font(.system(size: 14, weight: selected ? .semibold : .regular))
+            HStack(spacing: 9) {
+                glyph.icon(18, weight: 1.9)
+                    .foregroundStyle(selected ? InstrumentInk.onPrimary : InstrumentInk.secondary)
+                    .frame(width: 26, height: 26)
+                    .background {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(LinearGradient(colors: [InstrumentInk.accent, InstrumentInk.primaryButton],
+                                                 startPoint: .top, endPoint: .bottom))
+                            .opacity(selected ? 1 : 0)
+                            .scaleEffect(selected || reduced ? 1 : 0.75)
+                    }
+                    .animation(reduced ? nil : InstrumentDesign.Motion.selection, value: selected)
+                Text(title).lineLimit(1).font(.system(size: 14, weight: selected ? .semibold : .medium))
             }
-            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-            .padding(.horizontal, 12).contentShape(Rectangle())
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .padding(.horizontal, 9).contentShape(Rectangle())
         }
-        .buttonStyle(SidebarItemStyle(selected: selected, indicator: false))
+        .buttonStyle(NavigationRowStyle(selected: selected, namespace: navigationSelection,
+                                        group: destination.navigationGroup))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(destination.id)
     }
@@ -287,6 +303,47 @@ struct RootView: View {
 
 }
 
+private extension SidebarDestination {
+    var hasPagePlaceholder: Bool {
+        if case .monitoring(let section) = self { return section.navigationPlaceholderKind != nil }
+        return true
+    }
+
+    var navigationGroup: Int {
+        switch self {
+        case .monitoring: 0
+        case .settings, .about: 1
+        }
+    }
+}
+
+private struct NavigationRowStyle: ButtonStyle {
+    let selected: Bool
+    let namespace: Namespace.ID
+    let group: Int
+    @State private var hovered = false
+    @Environment(\.instrumentReduceMotion) private var reduced
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        configuration.label
+            .foregroundStyle(InstrumentInk.strong)
+            .background {
+                if selected {
+                    shape.fill(InstrumentInk.selection.opacity(0.88))
+                        .overlay(shape.strokeBorder(InstrumentInk.accent.opacity(0.10), lineWidth: 0.75))
+                        .matchedGeometryEffect(id: group, in: namespace, properties: .position)
+                }
+                shape.fill(InstrumentInk.accent.opacity(configuration.isPressed ? 0.14 : hovered ? 0.065 : 0))
+            }
+            .scaleEffect(configuration.isPressed && !reduced ? 0.98 : 1)
+            .onHover { hovered = $0 }
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: hovered)
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: configuration.isPressed)
+            .animation(reduced ? nil : InstrumentDesign.Motion.selection, value: selected)
+    }
+}
+
 private enum AuxiliaryPage: Equatable {
     case settings
     case about
@@ -312,19 +369,8 @@ private struct AuxiliaryPagePlaceholder: View {
 private struct SettingsPagePlaceholder: View {
     var body: some View {
         VStack(spacing: 0) {
-            InstrumentPageHeader("设置") {
-                HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(.quaternary.opacity(0.7))
-                        .frame(width: 118, height: 26)
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(.quaternary)
-                        .frame(width: 118, height: 26)
-                }
-                .frame(width: 260, height: 30)
-                .accessibilityHidden(true)
-            }
-            .accessibilityElement(children: .combine)
+            SettingsPageHeader(selection: .constant(.general))
+                .allowsHitTesting(false)
 
             Form {
                 Section {
@@ -355,7 +401,7 @@ private struct SettingsPagePlaceholder: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
-            .background(InstrumentDesign.Palette.canvas)
+            .background(InstrumentCanvas())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(InstrumentCanvas())
@@ -427,76 +473,79 @@ private struct SettingsPagePlaceholder: View {
 /// everything dynamic is a neutral shape.
 private struct AboutPagePlaceholder: View {
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 20) {
-                    RoundedRectangle(cornerRadius: 18)
-                        .fill(.quaternary)
-                        .frame(width: 84, height: 84)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("FindDiskKiller")
-                            .font(.title.bold())
-                        RoundedRectangle(cornerRadius: 2.5)
-                            .fill(.quaternary.opacity(0.65))
-                            .frame(width: 120, height: 10)
-                        RoundedRectangle(cornerRadius: 2.5)
-                            .fill(.quaternary.opacity(0.5))
-                            .frame(width: 260, height: 9)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(L10n.text("软件更新"))
-                        .font(.headline)
-                    VStack(spacing: 0) {
-                        HStack(spacing: 16) {
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(.quaternary.opacity(0.7))
-                                .frame(width: 34, height: 34)
-                            VStack(alignment: .leading, spacing: 4) {
-                                RoundedRectangle(cornerRadius: 2.5)
-                                    .fill(.quaternary.opacity(0.8))
-                                    .frame(width: 72, height: 10)
-                                RoundedRectangle(cornerRadius: 2.5)
-                                    .fill(.quaternary.opacity(0.55))
-                                    .frame(width: 110, height: 8)
-                            }
-                            Spacer(minLength: 20)
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(.quaternary.opacity(0.7))
-                                .frame(width: 96, height: 28)
+        VStack(spacing: 0) {
+            InstrumentPageHeader("关于") { EmptyView() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    HStack(spacing: 20) {
+                        RoundedRectangle(cornerRadius: 18)
+                            .fill(.quaternary)
+                            .frame(width: 84, height: 84)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("FindDiskKiller")
+                                .font(.title.bold())
+                            RoundedRectangle(cornerRadius: 2.5)
+                                .fill(.quaternary.opacity(0.65))
+                                .frame(width: 120, height: 10)
+                            RoundedRectangle(cornerRadius: 2.5)
+                                .fill(.quaternary.opacity(0.5))
+                                .frame(width: 260, height: 9)
                         }
-                        .padding(16)
                     }
-                    .glassSurface(padding: 0)
-                }
+                    .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .instrumentSurface(elevated: true, tint: InstrumentInk.accent)
 
-                VStack(spacing: 0) {
-                    aboutLinkRow(title: L10n.text("官网"), descriptionWidth: 180)
-                    Divider()
-                    aboutLinkRow(title: "GitHub", descriptionWidth: 150)
-                }
-                .background(Color.secondary.opacity(0.035))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7)
-                        .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 0.5)
-                }
-                .glassSurface(padding: 0)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(L10n.text("更多信息"))
-                        .font(.headline)
-                    HStack(spacing: 18) {
-                        aboutCompactLink(title: L10n.text("隐私政策"))
-                        aboutCompactLink(title: L10n.text("获取支持"))
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(L10n.text("软件更新"))
+                            .font(.headline)
+                        VStack(spacing: 0) {
+                            HStack(spacing: 16) {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(.quaternary.opacity(0.7))
+                                    .frame(width: 34, height: 34)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    RoundedRectangle(cornerRadius: 2.5)
+                                        .fill(.quaternary.opacity(0.8))
+                                        .frame(width: 72, height: 10)
+                                    RoundedRectangle(cornerRadius: 2.5)
+                                        .fill(.quaternary.opacity(0.55))
+                                        .frame(width: 110, height: 8)
+                                }
+                                Spacer(minLength: 20)
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(.quaternary.opacity(0.7))
+                                    .frame(width: 96, height: 28)
+                            }
+                            .padding(16)
+                        }
+                        .glassSurface(padding: 0)
                     }
+
+                    VStack(spacing: 0) {
+                        aboutLinkRow(title: L10n.text("官网"), descriptionWidth: 180)
+                        Divider()
+                        aboutLinkRow(title: "GitHub", descriptionWidth: 150)
+                    }
+                    .instrumentSurface()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L10n.text("更多信息"))
+                            .font(.headline)
+                        HStack(spacing: 18) {
+                            aboutCompactLink(title: L10n.text("隐私政策"))
+                            aboutCompactLink(title: L10n.text("获取支持"))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassSurface(padding: 16)
                 }
-                .glassSurface(padding: 16)
+                .frame(maxWidth: 760, alignment: .leading)
+                .padding(.horizontal, InstrumentDesign.Spacing.page)
+                .padding(.bottom, InstrumentDesign.Spacing.page)
+                .frame(maxWidth: .infinity, alignment: .top)
             }
-            .frame(maxWidth: 760, alignment: .leading)
-            .padding(32)
-            .frame(maxWidth: .infinity, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(InstrumentCanvas())
@@ -665,11 +714,10 @@ private struct SectionNavigationPlaceholder: View {
         VStack(spacing: 0) {
             ProcessesPageHeader(selectedRange: $selectedRange, searchText: .constant(searchText))
             ProcessTable(processes: [], selectedProcessID: nil, pageSize: ProcessTable.appsPageSize,
-                         scrollAxes: [.horizontal, .vertical], hoverCoordinator: placeholderHover,
+                         hoverCoordinator: placeholderHover,
                          onSelect: { _ in }, isLoading: true, loadingCount: visibleProcessCount)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .clipShape(RoundedRectangle(cornerRadius: 12)).instrumentSurface()
-                .padding(.top, InstrumentDesign.Spacing.related)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)).instrumentSurface(elevated: true)
                 .padding(.horizontal, InstrumentDesign.Spacing.page)
                 .padding(.bottom, InstrumentDesign.Spacing.page)
         }.disabled(true).allowsHitTesting(false)
@@ -690,20 +738,13 @@ private struct SectionNavigationPlaceholder: View {
     private var resourcePlaceholder: some View {
         VStack(spacing: 0) {
             InstrumentPageHeader("磁盘") {
-                HStack(spacing: InstrumentDesign.Spacing.related) {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(.quaternary)
-                        .frame(width: 260, height: 30)
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(.quaternary.opacity(0.7))
-                        .frame(width: 30, height: 30)
-                }
-                .accessibilityHidden(true)
+                PageSegments(title: "磁盘视图", selection: .constant(.activity), values: DiskPageMode.allCases) { $0.title }
+                    .frame(width: 260)
             }
-            .accessibilityElement(children: .combine)
+            .allowsHitTesting(false)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 16) {
                         diskMetricPlaceholder("读取 · 最近 5 秒", glyph: .read)
                         Divider().frame(height: 38)
@@ -753,7 +794,7 @@ private struct SectionNavigationPlaceholder: View {
                     }
                     .glassSurface(padding: 16)
                 }
-                .padding(InstrumentDesign.Spacing.page)
+                .padding([.horizontal, .bottom], InstrumentDesign.Spacing.page)
             }
         }
         .overlay(alignment: .topTrailing) {

@@ -491,16 +491,9 @@ struct DirectoryWorkspaceView: View {
 
     private var workspace: some View {
         VStack(spacing: 0) {
-            InstrumentPageHeader(L10n.text("目录")) {
-                GlassSegmentedControl(
-                    L10n.text("目录工作区"),
-                    selection: $selectedTab
-                ) {
-                    ForEach(DirectoryWorkspaceTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
-                    }
-                }
-                .frame(width: 244)
+            InstrumentPageHeader("目录") {
+                PageSegments(title: "目录工作区", selection: $selectedTab, values: DirectoryWorkspaceTab.allCases) { $0.title }
+                    .frame(width: 244)
             }
             Divider()
 

@@ -57,7 +57,7 @@ extension EnvironmentValues {
 
 enum InstrumentDesign {
     enum Radius {
-        static let panel: CGFloat = 8
+        static let panel: CGFloat = 14
         static let control: CGFloat = 6
         static let icon: CGFloat = 7
     }
@@ -82,6 +82,7 @@ enum InstrumentDesign {
         // Keep the sweep shorter than the sampling interval while preserving
         // the instrument's physical left-to-right movement.
         static let sampleTransitionDuration = 0.36
+        static let selection = Animation.snappy(duration: 0.24, extraBounce: 0)
         static let feedback = Animation.easeOut(duration: 0.12)
         static let disclosure = Animation.snappy(duration: 0.18, extraBounce: 0)
     }
@@ -166,11 +167,11 @@ struct InstrumentCanvas: View {
     var body: some View {
         ZStack {
             InstrumentDesign.Palette.canvas
-            if visualEffectLevel.usesSurfaceMaterial {
+            if visualEffectLevel.usesSurfaceMaterial && !reduceTransparency && !isWindowLiveResizing {
                 LinearGradient(
                     colors: colorScheme == .dark
-                        ? [Color.white.opacity(0.028), .clear, Color.black.opacity(0.16)]
-                        : [Color.white.opacity(0.34), .clear, Color.black.opacity(0.035)],
+                        ? [InstrumentInk.meter.opacity(0.10), .clear, Color.black.opacity(0.12)]
+                        : [Color.white.opacity(0.60), InstrumentInk.meter.opacity(0.028), InstrumentInk.positive.opacity(0.038)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -1600,12 +1601,39 @@ struct SectionHeading<Trailing: View>: View {
 }
 
 enum InstrumentPageHeaderLayout {
-    static let minimumHeight: CGFloat = 62
+    static let titleSize: CGFloat = 24
+    static let titleLine: CGFloat = 32
+    static let minimumHeight: CGFloat = 48
+    static let titleInset = (minimumHeight - titleLine) / 2
     static let horizontalPadding = InstrumentDesign.Spacing.page
-    static let topPadding = OverviewLayoutContract.pageTopPadding
+    static let topPadding: CGFloat = 12
     static let bottomPadding: CGFloat = 10
     static let wideSpacing: CGFloat = 18
     static let compactSpacing: CGFloat = 10
+}
+
+/// Keep the first line in place even when controls wrap or a status line appears.
+struct InstrumentPageTitle: View {
+    let key: String
+    init(_ key: String) { self.key = key }
+
+    var body: some View {
+        Text(L10n.text(key))
+            .font(.system(size: InstrumentPageHeaderLayout.titleSize, weight: .semibold))
+            .foregroundStyle(InstrumentInk.strong)
+            .lineLimit(1)
+            .frame(height: InstrumentPageHeaderLayout.titleLine, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+extension View {
+    func pageHeaderInsets() -> some View {
+        frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.horizontal, InstrumentPageHeaderLayout.horizontalPadding)
+            .padding(.top, InstrumentPageHeaderLayout.topPadding)
+            .padding(.bottom, InstrumentPageHeaderLayout.bottomPadding)
+    }
 }
 
 /// A frameless page header that follows the layout rhythm of the Now page.
@@ -1632,23 +1660,13 @@ struct InstrumentPageHeader<Trailing: View>: View {
                 .fixedSize(horizontal: true, vertical: false)
             trailing()
         }
-        .frame(
-            maxWidth: .infinity,
-            minHeight: InstrumentPageHeaderLayout.minimumHeight,
-            alignment: .leading
-        )
-        .padding(.horizontal, InstrumentPageHeaderLayout.horizontalPadding)
-        .padding(.top, InstrumentPageHeaderLayout.topPadding)
-        .padding(.bottom, InstrumentPageHeaderLayout.bottomPadding)
+        .pageHeaderInsets()
         .accessibilityElement(children: .contain)
     }
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(L10n.text(title))
-                .font(.system(size: 26, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.82)
+            InstrumentPageTitle(title)
             if let subtitle {
                 Text(L10n.text(subtitle))
                     .font(.system(size: 12))
@@ -1688,66 +1706,36 @@ struct InstrumentPageHeaderResponsiveLayout: Layout {
             + cache.trailingSize.width
         let availableWidth = proposal.width ?? contentWidth
 
-        if Self.usesHorizontalLayout(
-            availableWidth: availableWidth,
-            titleWidth: cache.titleSize.width,
-            trailingWidth: cache.trailingSize.width
-        ) {
-            return CGSize(
-                width: availableWidth,
-                height: max(cache.titleSize.height, cache.trailingSize.height)
-            )
+        let layout = Self.placement(width: availableWidth, title: cache.titleSize, controls: cache.trailingSize)
+        if layout.stacked, subviews.count > 1 {
+            let fitted = subviews[1].sizeThatFits(.init(width: availableWidth, height: nil))
+            return CGSize(width: availableWidth, height: layout.controlsY + fitted.height)
         }
+        return CGSize(width: availableWidth, height: layout.height)
+    }
 
-        return CGSize(
-            width: availableWidth,
-            height: cache.titleSize.height
-                + InstrumentPageHeaderLayout.compactSpacing
-                + cache.trailingSize.height
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        guard let title = subviews.first else { return }
+        let layout = Self.placement(width: bounds.width, title: cache.titleSize, controls: cache.trailingSize)
+        title.place(at: CGPoint(x: bounds.minX, y: bounds.minY + layout.titleY),
+                    anchor: .topLeading, proposal: ProposedViewSize(cache.titleSize))
+        guard subviews.count > 1 else { return }
+        subviews[1].place(
+            at: CGPoint(x: layout.stacked ? bounds.minX : bounds.maxX, y: bounds.minY + layout.controlsY),
+            anchor: layout.stacked ? .topLeading : .topTrailing,
+            proposal: layout.stacked ? .init(width: bounds.width, height: nil) : ProposedViewSize(cache.trailingSize)
         )
     }
 
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout Cache
-    ) {
-        guard subviews.count >= 2 else { return }
-        let isHorizontal = Self.usesHorizontalLayout(
-            availableWidth: bounds.width,
-            titleWidth: cache.titleSize.width,
-            trailingWidth: cache.trailingSize.width
+    static func placement(width: CGFloat, title: CGSize, controls: CGSize)
+        -> (titleY: CGFloat, controlsY: CGFloat, height: CGFloat, stacked: Bool) {
+        let inset = InstrumentPageHeaderLayout.titleInset
+        let stacked = controls != .zero && !usesHorizontalLayout(
+            availableWidth: width, titleWidth: title.width, trailingWidth: controls.width
         )
-
-        if isHorizontal {
-            subviews[0].place(
-                at: CGPoint(x: bounds.minX, y: bounds.midY),
-                anchor: .leading,
-                proposal: ProposedViewSize(cache.titleSize)
-            )
-            subviews[1].place(
-                at: CGPoint(x: bounds.maxX, y: bounds.midY),
-                anchor: .trailing,
-                proposal: ProposedViewSize(cache.trailingSize)
-            )
-        } else {
-            subviews[0].place(
-                at: bounds.origin,
-                anchor: .topLeading,
-                proposal: ProposedViewSize(cache.titleSize)
-            )
-            subviews[1].place(
-                at: CGPoint(
-                    x: bounds.minX,
-                    y: bounds.minY
-                        + cache.titleSize.height
-                        + InstrumentPageHeaderLayout.compactSpacing
-                ),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(width: bounds.width, height: cache.trailingSize.height)
-            )
-        }
+        let y = stacked ? inset + title.height + InstrumentPageHeaderLayout.compactSpacing
+                        : max(0, (InstrumentPageHeaderLayout.minimumHeight - controls.height) / 2)
+        return (inset, y, max(InstrumentPageHeaderLayout.minimumHeight, inset + title.height, y + controls.height), stacked)
     }
 
     static func usesHorizontalLayout(
@@ -1784,13 +1772,15 @@ struct MetricValue: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            glyph.icon(18).foregroundStyle(color).frame(width: 22, height: 22)
+            glyph.icon(18, weight: 1.95).foregroundStyle(color)
+                .frame(width: 30, height: 30)
+                .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(L10n.text(title))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(L10n.text(value))
-                    .font(.system(.body, design: .monospaced, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold).monospacedDigit())
                     .contentTransition(.numericText())
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
@@ -1933,14 +1923,15 @@ private struct InstrumentSurface: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.visualEffectLevel) private var level
     @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.isWindowLiveResizing) private var resizing
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius ?? (elevated ? 16 : 12), style: .continuous)
         let accent = tint ?? .clear
         ZStack {
             shape.fill(InstrumentDesign.Palette.canvasRaised)
-                .shadow(color: .black.opacity(elevated && level.usesShadows ? (scheme == .dark ? 0.14 : 0.055) : 0), radius: 7, y: 3)
+                .shadow(color: .black.opacity(elevated && level.usesShadows && !resizing ? (scheme == .dark ? 0.22 : 0.065) : 0), radius: 9, y: 4)
             if tint != nil && !opaque && !level.disablesMotion {
-                shape.fill(LinearGradient(colors: [accent.opacity(scheme == .dark ? 0.115 : 0.065), .clear],
+                shape.fill(LinearGradient(colors: [accent.opacity(scheme == .dark ? 0.15 : 0.082), .clear],
                                           startPoint: .topLeading, endPoint: .init(x: elevated ? 0.44 : 0.86, y: 0.85)))
             }
             shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.48 : 0.085), lineWidth: 0.8)
@@ -1952,57 +1943,87 @@ private struct InstrumentSurface: View {
 /// chart domain, process table, or any of their accessibility elements.
 struct SampleRangeControl: View {
     @Binding var selection: SampleRange
+    var body: some View {
+        PageSegments(title: "时间范围", selection: $selection, values: SampleRange.allCases) { $0.localizedTitle }
+    }
+}
+
+/// Limit the animation transaction to the thumb and the segment labels. The
+/// selection binding must reach the chart or query model immediately.
+struct PageSegments<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let values: [Value]
+    let label: (Value) -> String
     @Environment(\.instrumentReduceMotion) private var reduced
     @Environment(\.isEnabled) private var enabled
     @Namespace private var group
-    @FocusState private var focus: SampleRange?
+    @FocusState private var focus: Value?
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.layoutDirection) private var direction
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(SampleRange.allCases) { range in
+            ForEach(values, id: \.self) { range in
                 let selected = range == selection
                 Button { choose(range) } label: {
-                    Text(range.localizedTitle).font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1).minimumScaleFactor(0.74)
-                        .foregroundStyle(selected ? .primary : .secondary)
+                    Text(label(range)).font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1).minimumScaleFactor(0.74).padding(.horizontal, 8)
+                        .foregroundStyle(selected ? InstrumentInk.accent : InstrumentInk.secondary)
                         .frame(maxWidth: .infinity, minHeight: 26).contentShape(Rectangle())
                         .background {
                             if selected {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(InstrumentDesign.Palette.canvasRaised)
+                                    .fill(scheme == .dark ? InstrumentInk.selection : InstrumentDesign.Palette.canvasRaised)
                                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.09), lineWidth: 0.7))
+                                    .shadow(color: .black.opacity(reduced ? 0 : 0.085), radius: 2, y: 1)
                                     .matchedGeometryEffect(id: "range", in: group)
                             }
                         }
                 }
-                .buttonStyle(.plain).focusEffectDisabled().focused($focus, equals: range)
+                .buttonStyle(SegmentPressStyle()).focusEffectDisabled().focused($focus, equals: range)
                 .overlay(alignment: .bottom) {
                     if focus == range {
                         Capsule().fill(Color.accentColor).frame(width: 14, height: 2).allowsHitTesting(false)
                     }
                 }
+                .help(label(range))
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .onKeyPress(.leftArrow) { step(from: range, by: -1) }
-                .onKeyPress(.rightArrow) { step(from: range, by: 1) }
+                .onKeyPress(.leftArrow) { step(from: range, by: direction == .leftToRight ? -1 : 1) }
+                .onKeyPress(.rightArrow) { step(from: range, by: direction == .leftToRight ? 1 : -1) }
             }
         }
-        .padding(3).background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 11))
+        .padding(3).background(InstrumentInk.meter.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
         .fixedSize(horizontal: false, vertical: true).opacity(enabled ? 1 : 0.58)
-        .animation(reduced ? nil : .easeInOut(duration: 0.17), value: selection)
-        .accessibilityElement(children: .contain).accessibilityLabel(L10n.text("时间范围"))
+        .animation(reduced ? nil : InstrumentDesign.Motion.selection, value: selection)
+        .accessibilityElement(children: .contain).accessibilityLabel(L10n.text(title))
     }
 
-    private func choose(_ value: SampleRange) {
+    private func choose(_ value: Value) {
         if selection != value { selection = value }
     }
 
-    private func step(from current: SampleRange, by delta: Int) -> KeyPress.Result {
-        let values = SampleRange.allCases
+    private func step(from current: Value, by delta: Int) -> KeyPress.Result {
         guard let i = values.firstIndex(of: current), values.indices.contains(i + delta) else { return .ignored }
         let next = values[i + delta]
         choose(next)
         focus = next
         return .handled
+    }
+}
+
+private struct SegmentPressStyle: ButtonStyle {
+    @State private var hovered = false
+    @Environment(\.instrumentReduceMotion) private var reduced
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(InstrumentInk.accent.opacity(configuration.isPressed ? 0.12 : hovered ? 0.055 : 0),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .scaleEffect(configuration.isPressed && !reduced ? 0.97 : 1)
+            .onHover { hovered = $0 }
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: hovered)
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: configuration.isPressed)
     }
 }
 

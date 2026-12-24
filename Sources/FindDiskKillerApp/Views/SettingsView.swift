@@ -2,9 +2,15 @@ import AppKit
 import FindDiskKillerCore
 import SwiftUI
 
-private enum SettingsPickerStyle {
-    case segmented
-    case menu
+struct SettingsPageHeader: View {
+    @Binding var selection: SettingsPane
+
+    var body: some View {
+        InstrumentPageHeader("设置") {
+            PageSegments(title: "设置类别", selection: $selection, values: SettingsPane.allCases) { $0.title }
+                .frame(width: 260)
+        }
+    }
 }
 
 private enum SettingsServiceRefreshRequest: Hashable {
@@ -67,16 +73,7 @@ struct SettingsPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            InstrumentPageHeader(
-                "设置"
-            ) {
-                ViewThatFits(in: .horizontal) {
-                    settingsPanePicker(style: .segmented)
-                        .fixedSize(horizontal: true, vertical: false)
-                    settingsPanePicker(style: .menu)
-                        .frame(width: 190)
-                }
-            }
+            SettingsPageHeader(selection: settingsPaneBinding)
 
             Group {
                 switch renderedPane {
@@ -242,7 +239,7 @@ struct SettingsPage: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
-            .background(InstrumentDesign.Palette.canvas)
+            .background(InstrumentCanvas())
 
                 case .dataAndPrivacy:
             Form {
@@ -545,7 +542,7 @@ struct SettingsPage: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
-            .background(InstrumentDesign.Palette.canvas)
+            .background(InstrumentCanvas())
 
                 }
             }
@@ -644,28 +641,6 @@ struct SettingsPage: View {
             return [L10n.format("无法移除追踪组件：%@", message)]
         }
         return []
-    }
-
-    @ViewBuilder
-    private func settingsPanePicker(style: SettingsPickerStyle) -> some View {
-        let picker = Picker(L10n.text("设置类别"), selection: settingsPaneBinding) {
-            ForEach(SettingsPane.allCases) { pane in
-                Text(pane.title).tag(pane)
-            }
-        }
-        switch style {
-        case .segmented:
-            GlassSegmentedControl(
-                "设置类别",
-                selection: settingsPaneBinding
-            ) {
-                ForEach(SettingsPane.allCases) { pane in
-                    Text(pane.title).tag(pane)
-                }
-            }
-        case .menu:
-            picker.pickerStyle(.menu)
-        }
     }
 
     private var settingsPaneBinding: Binding<SettingsPane> {

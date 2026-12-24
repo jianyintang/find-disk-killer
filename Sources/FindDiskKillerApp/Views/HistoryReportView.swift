@@ -42,15 +42,8 @@ struct HistoryReportView: View {
                 Text(L10n.text("分析周期"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                GlassSegmentedControl(
-                    "分析周期",
-                    selection: $range
-                ) {
-                    ForEach(HistoryRetention.allCases) { option in
-                        Text(option.localizedTitle).tag(option)
-                    }
-                }
-                .frame(width: 260)
+                PageSegments(title: "分析周期", selection: $range, values: HistoryRetention.allCases) { $0.localizedTitle }
+                    .frame(minWidth: 176, idealWidth: 260, maxWidth: 260)
 
                 reportStatus
                     .frame(width: 156, height: 30, alignment: .leading)
@@ -125,20 +118,33 @@ struct HistoryReportView: View {
     }
 
     private var emptyView: some View {
-        ContentUnavailableView {
-            InstrumentGlyph.history.label(history.configuration.isEnabled
-                ? L10n.text("正在积累历史数据")
-                : L10n.text("尚未保存监测历史"), size: 37)
-        } description: {
-            Text(history.configuration.isEnabled
-                ? L10n.text("完成第一个分钟汇总后，这里会出现趋势和应用排名。")
-                : L10n.text("在设置中开启后，聚合数据将每分钟保存一次且只留在本机。"))
-        } actions: {
+        VStack(spacing: 14) {
+            InstrumentGlyph.history.icon(34, weight: 1.65)
+                .foregroundStyle(InstrumentInk.accent)
+                .frame(width: 68, height: 68)
+                .background(InstrumentInk.selection, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            VStack(spacing: 6) {
+                Text(history.configuration.isEnabled
+                    ? L10n.text("正在积累历史数据")
+                    : L10n.text("尚未保存监测历史"))
+                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(InstrumentInk.strong)
+                Text(history.configuration.isEnabled
+                    ? L10n.text("完成第一个分钟汇总后，这里会出现趋势和应用排名。")
+                    : L10n.text("在设置中开启后，聚合数据将每分钟保存一次且只留在本机。"))
+                    .foregroundStyle(InstrumentInk.secondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button(action: openDataSettings) {
                 InstrumentGlyph.preferences.label(L10n.text("打开数据设置"))
             }
             .buttonStyle(AppActionButtonStyle(kind: .primary))
+            .padding(.top, 6)
         }
+        .padding(32)
+        .frame(maxWidth: 504)
+        .instrumentSurface(elevated: true, tint: InstrumentInk.accent)
+        .padding(.horizontal, InstrumentDesign.Spacing.page)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func reportContent(_ report: HistoryReport) -> some View {
@@ -159,7 +165,7 @@ struct HistoryReportView: View {
                 applicationSection(report)
                     .glassSurface(padding: 18)
             }
-            .padding(InstrumentDesign.Spacing.page)
+            .padding([.horizontal, .bottom], InstrumentDesign.Spacing.page)
         }
         .background(InstrumentDesign.Palette.canvas)
     }
@@ -454,19 +460,14 @@ private struct HistoryReportLoadingToolbar: View {
                 Text(L10n.text("分析周期"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                GlassSegmentedControl(
-                    "分析周期",
-                    selection: Binding.constant(HistoryRetention.sevenDays)
-                ) {
-                    ForEach(HistoryRetention.allCases) { option in
-                        Text(option.localizedTitle).tag(option)
-                    }
-                }
-                .frame(width: 260)
-                Label(L10n.text("历史保存正常"), systemImage: "checkmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                PageSegments(title: "分析周期", selection: .constant(.sevenDays), values: HistoryRetention.allCases) { $0.localizedTitle }
+                    .frame(minWidth: 176, idealWidth: 260, maxWidth: 260)
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(.quaternary).frame(width: 106, height: 12)
+                    .frame(width: 156, height: 30, alignment: .leading)
+                Color.clear.frame(width: 30, height: 30)
                 InstrumentGlyph.refresh.icon(17, weight: 1.9)
+                    .frame(width: 30, height: 30)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
@@ -494,7 +495,7 @@ private struct HistoryReportLoadingContent: View {
                 applicationSection
                     .glassSurface(padding: 18)
             }
-            .padding(InstrumentDesign.Spacing.page)
+            .padding([.horizontal, .bottom], InstrumentDesign.Spacing.page)
         }
         .redacted(reason: .placeholder)
         .background(InstrumentDesign.Palette.canvas)

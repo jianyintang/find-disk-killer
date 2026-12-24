@@ -26,8 +26,10 @@ private struct CachedPageContent: View {
         if var environment = inheritedEnvironment {
             let _ = environment.isCachedPageActive = activity.isActive
             content.environment(\.self, environment)
+                .allowsHitTesting(activity.isActive).accessibilityHidden(!activity.isActive)
         } else {
             content.environment(\.isCachedPageActive, activity.isActive)
+                .allowsHitTesting(activity.isActive).accessibilityHidden(!activity.isActive)
         }
     }
 }
@@ -36,6 +38,7 @@ private struct CachedPageContent: View {
 /// and scroll views. Only one hosting view belongs to the window at a time.
 struct CachedPageHost<Key: Hashable, Content: View, Placeholder: View>: NSViewRepresentable {
     let key: Key
+    var hasPlaceholder = true
     @ViewBuilder let content: () -> Content
     @ViewBuilder let placeholder: () -> Placeholder
     @Environment(\.self) private var environment
@@ -49,7 +52,7 @@ struct CachedPageHost<Key: Hashable, Content: View, Placeholder: View>: NSViewRe
         context.coordinator.present(
             key,
             in: container,
-            placeholder: AnyView(placeholder().environment(\.self, environment)),
+            placeholder: hasPlaceholder ? AnyView(placeholder().environment(\.self, environment)) : nil,
             environment: environment,
             content: { AnyView(content()) }
         )
@@ -75,7 +78,7 @@ final class PageHostCache<Key: Hashable> {
     func present(
         _ key: Key,
         in container: NSView,
-        placeholder: @autoclosure () -> AnyView,
+        placeholder: @autoclosure () -> AnyView?,
         environment: EnvironmentValues? = nil,
         content: @escaping @MainActor () -> AnyView
     ) {
@@ -106,11 +109,15 @@ final class PageHostCache<Key: Hashable> {
             return
         }
 
-        let fallback = placeholder()
-        let placeholderView = placeholderHost ?? makeHost(fallback)
-        placeholderHost?.rootView = fallback
-        placeholderHost = placeholderView
-        attach(placeholderView, to: container)
+        // A page that owns its loading state has no separate placeholder.
+        // Leave the inactive host in place for this turn rather than mounting
+        // an empty hosting view between two fully rendered frames.
+        if let fallback = placeholder() {
+            let placeholderView = placeholderHost ?? makeHost(fallback)
+            placeholderHost?.rootView = fallback
+            placeholderHost = placeholderView
+            attach(placeholderView, to: container)
+        }
 
         // Coalesce navigation within this event-loop turn. There is no artificial
         // 50/120 ms wait and no claim that a yield guarantees a displayed frame.

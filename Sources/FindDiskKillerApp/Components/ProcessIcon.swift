@@ -71,6 +71,8 @@ private final class ProcessIconCache {
         let brandResourceURL = process.brand.flatMap(brandResourceURL)
         return ProcessIconRequest(
             appPath: process.appBundlePath,
+            pid: process.pids.first,
+            name: process.name,
             brand: process.brand,
             brandIsVerified: process.brandIsVerified,
             brandResourceURL: brandResourceURL
@@ -88,6 +90,8 @@ private final class ProcessIconCache {
 
 private struct ProcessIconRequest: Sendable {
     let appPath: String?
+    let pid: Int32?
+    let name: String
     let brand: ProcessBrand?
     let brandIsVerified: Bool
     let brandResourceURL: URL?
@@ -101,7 +105,9 @@ private struct ProcessIconRequest: Sendable {
            ) {
             return Self.decode(data: data, isTemplate: false)
         }
-        if let appPath, let data = applicationIconData(at: appPath) {
+        // Some samples only carry a process name. Ask Launch Services for
+        // this PID on the bounded icon worker, never guess a brand from text.
+        if let path = appPath ?? runningBundlePath(), let data = applicationIconData(at: path) {
             return Self.decode(data: data, isTemplate: false)
         }
         if brandIsVerified, let brandResourceURL,
@@ -122,6 +128,13 @@ private struct ProcessIconRequest: Sendable {
             ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
         guard let image else { return nil }
         return ProcessIconPayload(image: image, isTemplate: isTemplate)
+    }
+
+    private func runningBundlePath() -> String? {
+        guard let pid, let running = NSRunningApplication(processIdentifier: pid),
+              running.localizedName == name, let bundle = running.bundleURL,
+              bundle.pathExtension == "app" else { return nil }
+        return bundle.path
     }
 
     private func applicationIconData(at appPath: String) -> Data? {
@@ -146,7 +159,13 @@ private struct ProcessIconPayload: @unchecked Sendable {
     let isTemplate: Bool
 }
 
-struct ProcessIcon: View {
+struct ProcessIcon: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.size == rhs.size && lhs.process.id == rhs.process.id
+            && lhs.process.appBundlePath == rhs.process.appBundlePath
+            && lhs.process.brand == rhs.process.brand && lhs.process.brandIsVerified == rhs.process.brandIsVerified
+    }
+
     let process: ProcessActivity
     var size: CGFloat = 28
     @State private var image: CGImage?
@@ -167,7 +186,10 @@ struct ProcessIcon: View {
                 }
             } else {
                 (process.appBundlePath != nil ? InstrumentGlyph.applications : .terminal)
-                    .icon(size * 0.72).foregroundStyle(InstrumentInk.secondary)
+                    .icon(size * 0.59).foregroundStyle(InstrumentInk.secondary)
+                    .frame(width: size * 0.83, height: size * 0.83)
+                    .background(InstrumentInk.track.opacity(0.72),
+                                in: RoundedRectangle(cornerRadius: size * 0.21, style: .continuous))
             }
         }
         .frame(width: size, height: size)

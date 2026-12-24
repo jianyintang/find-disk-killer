@@ -442,3 +442,32 @@ private func paginationRow(_ index: Int) -> ActiveAppRow {
     #expect(row.writtenBytes == 423_432)
     #expect(row.metric(for: .readCurrent) == nil)
 }
+
+@Test func pageMeterUsesLinearValuesAndNeverInventsActivity() {
+    #expect(ProcessTable.relativeLevel(4, peak: 16) == 0.25)
+    #expect(ProcessTable.relativeLevel(19, peak: 16) == 1)
+    #expect(ProcessTable.relativeLevel(0, peak: 16) == nil)
+    #expect(ProcessTable.relativeLevel(-1, peak: 16) == nil)
+    #expect(ProcessTable.relativeLevel(.infinity, peak: 16) == nil)
+    #expect(ProcessTable.relativeLevel(1, peak: .nan) == nil)
+    #expect(ProcessTable.relativeLevel(1, peak: 0) == nil)
+}
+
+@Test func compactRankingMatchesTheFullOrderAcrossLimitsAndMissingData() {
+    let input = (0..<137).map { i -> ActiveAppRow in
+        let value = i.isMultiple(of: 7) ? nil : Double((37 * i) % 11)
+        return .systemLayer(SystemLayerActivity(
+            id: "fixture-\(i)", currentCPUPercent: value, totalWriteBytes: UInt64(i),
+            currentWriteBytesPerSecond: value, peakWriteBytesPerSecond: value,
+            averageNetworkReceiveBytesPerSecond: nil, averageNetworkSendBytesPerSecond: nil))
+    }
+    for key in [ProcessSortKey.name, .cpuCurrent, .writeTotal, .writeCurrent, .networkDownload] {
+        for ascending in [true, false] {
+            let all = ProcessTable.visibleRows(input, limit: nil, sortKey: key, ascending: ascending)
+            for limit in [0, 1, 4, 12, 50, 151] {
+                let partial = ProcessTable.visibleRows(input, limit: limit, sortKey: key, ascending: ascending)
+                #expect(partial.map(\.id) == all.prefix(limit).map(\.id))
+            }
+        }
+    }
+}

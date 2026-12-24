@@ -28,7 +28,6 @@ struct ProcessesView: View {
                 hoverCoordinator: processHoverCoordinator,
                 onSelect: presentProcess
             )
-            .padding(.top, InstrumentDesign.Spacing.related)
             .padding(.horizontal, InstrumentDesign.Spacing.page)
             .padding(.bottom, InstrumentDesign.Spacing.page)
         }
@@ -64,6 +63,7 @@ struct ProcessesView: View {
 
 struct ProcessesPageHeader: View {
     @FocusState private var searching: Bool
+    @Environment(\.instrumentReduceMotion) private var reduced
     @Binding var selectedRange: SampleRange
     @Binding var searchText: String
     var findRequest = 0
@@ -71,18 +71,13 @@ struct ProcessesPageHeader: View {
 
     var body: some View {
         InstrumentPageHeader("应用") {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 rangeControl
                     .frame(minWidth: 210, idealWidth: 260, maxWidth: 260)
                     .layoutPriority(2)
                 processSearchField
                     .frame(minWidth: 170, idealWidth: 240, maxWidth: 240)
                     .layoutPriority(1)
-                EvidenceLabel(
-                    text: "I/O · CPU · 网络 · 当前用户可见",
-                    symbol: "person.crop.circle.badge.checkmark"
-                )
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -94,7 +89,7 @@ struct ProcessesPageHeader: View {
     private var processSearchField: some View {
         HStack(spacing: 7) {
             InstrumentGlyph.search.icon(15)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(searching ? InstrumentInk.accent : InstrumentInk.secondary)
                 .accessibilityHidden(true)
 
             TextField(L10n.text("搜索应用或进程"), text: $searchText)
@@ -133,10 +128,12 @@ struct ProcessesPageHeader: View {
         }
         .padding(.horizontal, 9)
         .frame(height: 32)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+        .background(InstrumentDesign.Palette.canvasRaised, in: RoundedRectangle(cornerRadius: 10))
         .overlay {
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(searching ? Color.blue : Color.primary.opacity(0.12), lineWidth: searching ? 1.5 : 1)
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(searching ? InstrumentInk.accent : InstrumentInk.meter.opacity(0.27),
+                              lineWidth: searching ? 1.4 : 0.8)
+                .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: searching)
         }
     }
 }
@@ -159,7 +156,6 @@ private struct LiveProcessesTable: View {
             selectedProcessID: selectedProcessID,
             focusTableRequest: focusTableRequest,
             pageSize: ProcessTable.appsPageSize,
-            scrollAxes: [.horizontal, .vertical],
             hoverCoordinator: hoverCoordinator,
             onSelect: onSelect,
             isLoading: store.lastUpdatedAt == nil && searchText.isEmpty,
@@ -167,6 +163,6 @@ private struct LiveProcessesTable: View {
             emptyStateSymbol: searchText.isEmpty ? "waveform.path.ecg" : "magnifyingglass"
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .clipShape(RoundedRectangle(cornerRadius: 12)).instrumentSurface()
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)).instrumentSurface(elevated: true)
     }
 }

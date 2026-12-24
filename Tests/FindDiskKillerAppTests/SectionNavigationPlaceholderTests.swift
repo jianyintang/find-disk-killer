@@ -1,4 +1,5 @@
 import FindDiskKillerCore
+import Foundation
 import Testing
 @testable import FindDiskKillerApp
 
@@ -40,15 +41,28 @@ import Testing
 }
 
 @Test func appsSkeletonUsesTheLoadedProcessTableLayoutContract() {
-    #expect(ProcessTableLayoutContract.loadingRowCount == 6)
+    #expect(ProcessTableLayoutContract.loadingRowCount(pageSize: 20, knownCount: 0) == 20)
+    #expect(ProcessTableLayoutContract.loadingRowCount(pageSize: 20, knownCount: 3) == 3)
+    #expect(ProcessTableLayoutContract.loadingRowCount(pageSize: 20, knownCount: 300) == 20)
     #expect(ProcessTableLayoutContract.headerHeight == 34)
     #expect(ProcessTableLayoutContract.rowHeight == 56)
 }
 
 @Test func secondaryPagesUseTheNowHeaderLayoutContract() {
-    #expect(InstrumentPageHeaderLayout.minimumHeight == 62)
+    #expect(InstrumentPageHeaderLayout.minimumHeight == 48)
     #expect(InstrumentPageHeaderLayout.horizontalPadding == InstrumentDesign.Spacing.page)
-    #expect(InstrumentPageHeaderLayout.topPadding == OverviewLayoutContract.pageTopPadding)
+    #expect(InstrumentPageHeaderLayout.titleSize == 24)
+    for width: CGFloat in [420, 640, 1_200] {
+        for height: CGFloat in [0, 32, 64] {
+            let title = CGSize(width: 124, height: height == 64 ? 52 : 32)
+            let controls = height == 0 ? CGSize.zero : CGSize(width: 530, height: height)
+            let layout = InstrumentPageHeaderResponsiveLayout.placement(width: width, title: title, controls: controls)
+            #expect(InstrumentPageHeaderLayout.topPadding + layout.titleY + InstrumentPageHeaderLayout.titleLine / 2 == 36)
+            #expect(layout.height >= layout.controlsY + controls.height)
+            #expect(layout.height >= layout.titleY + title.height)
+            if layout.stacked { #expect(layout.controlsY >= layout.titleY + title.height) }
+        }
+    }
     #expect(InstrumentPageHeaderLayout.wideSpacing == 18)
 }
 

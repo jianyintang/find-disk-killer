@@ -82,14 +82,17 @@ struct StorageMapDashboardView: View {
         let data = dashboardData
 
         GeometryReader { proxy in
-            let contentWidth = max(0, proxy.size.width - 40)
-            dashboardContent(data: data, availableWidth: contentWidth).padding(.horizontal, 20).padding(.vertical, 12)
-            .scrollIndicators(.automatic)
-            .onChange(of: workspace.location.scope) { _, next in scope = next; focusedSource = nil }
+            let contentWidth = max(0, proxy.size.width - 2 * InstrumentPageHeaderLayout.horizontalPadding)
+            dashboardContent(data: data, availableWidth: contentWidth)
+                .padding(.horizontal, InstrumentPageHeaderLayout.horizontalPadding)
+                .padding(.top, InstrumentPageHeaderLayout.topPadding)
+                .padding(.bottom, 12)
+                .scrollIndicators(.automatic)
+                .onChange(of: workspace.location.scope) { _, next in scope = next; focusedSource = nil }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .background(InstrumentInk.canvas)
+        .background(InstrumentCanvas())
         .tint(InstrumentInk.accent)
         .sheet(item: $panel) { tab in
             StorageInspector(model: model, agents: agentStorage, tab: tab, period: Binding(get: { period }, set: { period = $0 }))
@@ -374,7 +377,7 @@ private struct StorageMapHeaderLayout: Layout {
 
     func makeCache(subviews: Subviews) -> Cache {
         let titleWidth = ceil((L10n.text("空间地图") as NSString).size(withAttributes: [
-            .font: NSFont.systemFont(ofSize: 22, weight: .semibold)
+            .font: NSFont.systemFont(ofSize: InstrumentPageHeaderLayout.titleSize, weight: .semibold)
         ]).width) + 2
         let preferredTitleWidth = max(210, titleWidth)
         return Cache(
@@ -421,7 +424,7 @@ private struct StorageMapHeaderLayout: Layout {
         if title.width + metrics.width + actions.width + 48 <= width {
             let height = max(title.height, max(metrics.height, actions.height))
             return [
-                CGRect(x: 0, y: (height - title.height) / 2, width: title.width, height: title.height),
+                CGRect(x: 0, y: 0, width: title.width, height: title.height),
                 CGRect(x: title.width + 24, y: (height - metrics.height) / 2,
                        width: metrics.width, height: metrics.height),
                 CGRect(x: width - actions.width, y: (height - actions.height) / 2,
@@ -531,19 +534,16 @@ struct StorageMapDashboardHeader: View {
 
     var body: some View {
         StorageMapHeaderLayout {
-            titleBlock
+            titleBlock.padding(.top, InstrumentPageHeaderLayout.titleInset)
             summaryMetrics
             actionGroup
         }
-        .padding(.horizontal, 2)
-        .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: InstrumentPageHeaderLayout.minimumHeight + 16, alignment: .topLeading)
     }
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(L10n.text("空间地图"))
-                .font(.system(size: 24, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                .lineLimit(1)
+            InstrumentPageTitle("空间地图")
             HStack(spacing: 6) {
                 Circle()
                     .fill(analysisActivity == nil ? Color.secondary.opacity(0.6) : InstrumentDesign.ColorRole.diskWrite)
@@ -740,9 +740,7 @@ struct StorageSourceScopeControl: View {
     var body: some View {
         GeometryReader { proxy in
             if proxy.size.width >= 480 {
-                GlassSegmentedControl("来源分类", selection: $scope) {
-                    scopeOptions
-                }
+                PageSegments(title: "来源分类", selection: $scope, values: StorageMapScope.allCases) { $0.title }
             } else {
                 Picker(L10n.text("来源分类"), selection: $scope) {
                     scopeOptions

@@ -43,15 +43,8 @@ struct DisksView: View {
         VStack(spacing: 0) {
             InstrumentPageHeader("磁盘") {
                 HStack(spacing: InstrumentDesign.Spacing.related) {
-                    GlassSegmentedControl(
-                        "磁盘视图",
-                        selection: $selectedMode
-                    ) {
-                        ForEach(DiskPageMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .frame(width: 260)
+                    PageSegments(title: "磁盘视图", selection: $selectedMode, values: DiskPageMode.allCases) { $0.title }
+                        .frame(width: 260)
 
                     if selectedMode == .health {
                         Button(action: refreshHealth) {
@@ -84,7 +77,7 @@ struct DisksView: View {
     private var activityContent: some View {
         let topology = topology
         return ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 16) {
                     MetricValue(
                         title: "读取 · 最近 5 秒",
@@ -180,7 +173,7 @@ struct DisksView: View {
                 .help(L10n.text("显示底层 IOKit 设备节点"))
                 .glassSurface(padding: 16)
             }
-            .padding(InstrumentDesign.Spacing.page)
+            .padding([.horizontal, .bottom], InstrumentDesign.Spacing.page)
         }
     }
 
@@ -358,7 +351,7 @@ struct DisksView: View {
     }
 }
 
-private enum DiskPageMode: String, CaseIterable, Identifiable {
+enum DiskPageMode: String, CaseIterable, Identifiable {
     case activity
     case health
 

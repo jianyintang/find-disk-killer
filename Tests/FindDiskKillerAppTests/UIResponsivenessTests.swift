@@ -159,6 +159,62 @@ func resourceTreeBuildsOnlyViewportRowsInProductionComposition(count: Int, width
     print("FDK_UI_PERF production_tree nodes=\(count) width=\(width) formatted_rows=\(formattedRows.count)")
 }
 
+@MainActor
+@Test func processTableResizesInsideThePageAndKeepsBothAxesUsable() async throws {
+    // Use the real table with a fixed, scrollable set of placeholder rows. Avoid
+    // sampling the machine or requiring permission to drive the user's desktop.
+    let host = NSHostingView(rootView: ProcessTable(
+        processes: [], selectedProcessID: nil, pageSize: ProcessTable.appsPageSize,
+        hoverCoordinator: ProcessHoverCoordinator(), onSelect: { _ in }, isLoading: true
+    ))
+    host.sizingOptions = []
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1_328, height: 480),
+                          styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.contentView = nil; window.close() }
+
+    func scrollView(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        for child in view.subviews {
+            if let scroll = scrollView(in: child) { return scroll }
+        }
+        return nil
+    }
+    func resize(to width: CGFloat) async throws -> NSScrollView {
+        window.setContentSize(NSSize(width: width, height: 480))
+        for _ in 0..<8 {
+            host.layoutSubtreeIfNeeded()
+            await drainPageQueue()
+        }
+        let scroll = try #require(scrollView(in: host))
+        #expect(abs(scroll.frame.width - width) <= 1)
+        return scroll
+    }
+
+    let wide = try await resize(to: 1_328)
+    #expect(wide.documentVisibleRect.width >= 1_300)
+    let narrow = try await resize(to: 656)
+    #expect(narrow.hasHorizontalScroller)
+    #expect(narrow.hasVerticalScroller)
+    let clip = narrow.contentView
+    clip.scroll(to: NSPoint(x: 80, y: 160))
+    narrow.reflectScrolledClipView(clip)
+    await drainPageQueue()
+    #expect(clip.bounds.minX > 0)
+    let readingPosition = clip.bounds.minY
+    #expect(readingPosition > 0)
+
+    let smaller = try await resize(to: 566)
+    #expect(smaller.contentView.bounds.minX == 0)
+    #expect(abs(smaller.contentView.bounds.minY - readingPosition) <= 1)
+    #expect(smaller.hasHorizontalScroller)
+    let expanded = try await resize(to: 1_246)
+    let document = try #require(expanded.documentView)
+    #expect(document.frame.width <= expanded.contentSize.width + 1)
+    #expect(expanded.contentView.bounds.minX == 0)
+}
+
 @Test func directoryFlatRowsKeepProgramsUnderTheCorrectRuleWhenCollapsed() {
     let rule = DirectoryGuardRule(path: "/tmp/responsiveness")
     let other = DirectoryGuardRule(path: "/tmp/responsiveness-other")
@@ -232,6 +288,23 @@ private struct PageLifetimeProbe: View {
     #expect(recorder.identities["a"]?.count == 2)
     #expect(recorder.identities["a"]?.last == originalIdentity)
     #expect(recorder.departures.contains("b"))
+}
+
+@MainActor @Test func pagesWithTheirOwnLoadingStateNeverMountAnEmptyHost() async throws {
+    let container = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 650))
+    let cache = PageHostCache<Int>(capacity: 3)
+    defer { cache.removeAll() }
+    cache.present(0, in: container, placeholder: nil) { AnyView(Text("0")) }
+    await drainPageQueue()
+    let current = try #require(cache.hosts[0])
+    cache.present(1, in: container, placeholder: nil) { AnyView(Text("1")) }
+    cache.present(2, in: container, placeholder: nil) { AnyView(Text("2")) }
+    #expect(container.subviews.count == 1)
+    #expect(container.subviews.first === current)
+    await drainPageQueue()
+    #expect(cache.hosts[1] == nil)
+    #expect(container.subviews.first === cache.hosts[2])
+    #expect(container.subviews.count == 1)
 }
 
 @MainActor @Test func fourPageRotationKeepsThreeHostsAndOneMountedPage() async {

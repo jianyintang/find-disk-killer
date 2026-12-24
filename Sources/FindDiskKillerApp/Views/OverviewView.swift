@@ -113,7 +113,6 @@ enum OverviewLayoutContract {
     static let metricTileCount = 4
     static let applicationRowLimit = 12
     static let contentSpacing: CGFloat = 12
-    static let pageTopPadding: CGFloat = 14
     static let pageBottomPadding: CGFloat = 24
     static let networkMetricBarCount = 18
 }
@@ -314,6 +313,25 @@ private func dataValue(_ formatted: String?, _ size: CGFloat, color: Color = .pr
     return DataValue(value: parts.first ?? L10n.text("采样缺口"), unit: parts.count > 1 ? parts[1] : nil, size: size, color: color, weight: .semibold)
 }
 
+private struct MetricTileStyle: ButtonStyle {
+    let tint: Color
+    @State private var hover = false
+    @Environment(\.instrumentReduceMotion) private var reduced
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay {
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+                shape.fill(tint.opacity(configuration.isPressed ? 0.115 : hover ? 0.048 : 0))
+                    .overlay(shape.strokeBorder(tint.opacity(hover ? 0.32 : 0), lineWidth: 1))
+                    .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: hover)
+                    .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: configuration.isPressed)
+                    .allowsHitTesting(false)
+            }
+            .onHover { hover = $0 }
+    }
+}
+
 private struct DashboardShape: View {
     var width: CGFloat?
     var height: CGFloat = 12
@@ -342,42 +360,51 @@ struct DashboardLayout: View {
             let columns = OverviewLayoutContract.columns(width)
             let inline = short && columns == 2
             let chartHeight: CGFloat = short ? (compact ? 102 : 124) : 164
-            ScrollView {
-                VStack(spacing: inline ? 8 : OverviewLayoutContract.contentSpacing) {
-                    header(compact: compact)
-                    VStack(spacing: 0) {
-                        LiveDiskWindow(points: snapshot?.points ?? [], key: .init(sample: snapshot?.sample ?? 0, range: range)) { window in
-                            let layout = compact ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 18))
-                            layout {
-                                summary(window, width: width, compact: compact)
-                                Divider()
-                                trend(window, height: chartHeight)
+            VStack(spacing: 0) {
+                header(compact: compact).pageHeaderInsets()
+                ScrollView {
+                    VStack(spacing: inline ? 8 : OverviewLayoutContract.contentSpacing) {
+                        VStack(spacing: 0) {
+                            LiveDiskWindow(points: snapshot?.points ?? [], key: .init(sample: snapshot?.sample ?? 0, range: range)) { window in
+                                let layout = compact ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 30))
+                                layout {
+                                    summary(window, width: width, compact: compact)
+                                        .frame(maxHeight: .infinity)
+                                        .background {
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .fill(InstrumentInk.positive.opacity(0.065))
+                                                .padding(.horizontal, compact ? -6 : -10)
+                                                .padding(.vertical, short ? -4 : -8)
+                                        }
+                                    trend(window, height: chartHeight)
+                                        .padding(.top, compact ? 10 : 0)
+                                }
+                                .frame(height: chartHeight + 28 + (compact ? 92 : 0))
+                                .padding(.vertical, short ? 12 : 18).padding(.horizontal, compact ? 14 : 20)
                             }
-                            .frame(height: chartHeight + 28 + (compact ? 92 : 0))
-                            .padding(.vertical, short ? 12 : 18).padding(.horizontal, compact ? 14 : 20)
+                            Divider()
+                            writerRow(compact: compact)
                         }
-                        Divider()
-                        writerRow(compact: compact)
-                    }
-                    .instrumentSurface(elevated: true, tint: InstrumentDesign.ColorRole.diskWrite)
-                    Grid(horizontalSpacing: compact ? 8 : 12, verticalSpacing: 6) {
-                        ForEach(0..<(4 / columns), id: \.self) { row in
-                            GridRow {
-                                ForEach(0..<columns, id: \.self) { column in
-                                    metric(OverviewMetric.allCases[(row * columns + column + 1) % 4],
-                                           compact: width < 900, inline: inline, showGraph: !compact || columns == 2 && !inline)
-                                        .frame(height: inline ? 40 : short ? 66 : 80)
-                                        .instrumentSurface(tint: OverviewMetric.allCases[(row * columns + column + 1) % 4].tint)
+                        .instrumentSurface(elevated: true, tint: InstrumentDesign.ColorRole.diskWrite)
+                        Grid(horizontalSpacing: compact ? 8 : 12, verticalSpacing: 6) {
+                            ForEach(0..<(4 / columns), id: \.self) { row in
+                                GridRow {
+                                    ForEach(0..<columns, id: \.self) { column in
+                                        metric(OverviewMetric.allCases[(row * columns + column + 1) % 4],
+                                               compact: width < 900, inline: inline, showGraph: !compact || columns == 2 && !inline)
+                                            .frame(height: inline ? 40 : short ? 66 : 80)
+                                            .instrumentSurface(tint: OverviewMetric.allCases[(row * columns + column + 1) % 4].tint)
+                                    }
                                 }
                             }
                         }
+                        CompactApplications(snapshot: snapshot, paused: paused, width: width, showAll: { navigate(.processes) }, inspect: inspect)
+                            .equatable()
+                            .instrumentSurface()
                     }
-                    CompactApplications(snapshot: snapshot, paused: paused, width: width, showAll: { navigate(.processes) }, inspect: inspect)
-                        .instrumentSurface()
+                    .padding(.horizontal, InstrumentDesign.Spacing.page)
+                    .padding(.bottom, OverviewLayoutContract.pageBottomPadding)
                 }
-                .padding(.horizontal, width >= 900 ? 20 : 14)
-                .padding(.top, OverviewLayoutContract.pageTopPadding)
-                .padding(.bottom, OverviewLayoutContract.pageBottomPadding)
             }
         }
     }
@@ -385,7 +412,7 @@ struct DashboardLayout: View {
     private func header(compact: Bool) -> some View {
         InstrumentPageHeaderResponsiveLayout {
             HStack(spacing: 10) {
-                Text(L10n.text("现在")).font(.system(size: 24, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                InstrumentPageTitle("现在")
                 ZStack(alignment: .leading) {
                     // Reserve the warning's natural width even while the status is loading.
                     status(.elevated(duration: 0)).padding(.horizontal, 9).frame(height: 24).hidden().accessibilityHidden(true)
@@ -415,7 +442,7 @@ struct DashboardLayout: View {
                     .help(label).accessibilityLabel(label).accessibilityIdentifier("dashboard.follow")
                     .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: paused)
             }
-        }.frame(minHeight: 46).lineLimit(1)
+        }.lineLimit(1)
     }
 
     private func statusTint(_ health: MonitorHealth) -> Color {
@@ -471,6 +498,7 @@ struct DashboardLayout: View {
     private func trend(_ window: DiskWindow?, height: CGFloat) -> some View {
         VStack(spacing: 8) {
             HStack {
+                InstrumentGlyph.activity.icon(16, weight: 2).foregroundStyle(InstrumentInk.positive)
                 Text(L10n.text("磁盘吞吐趋势")).font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 DiskLineLegend()
@@ -489,7 +517,7 @@ struct DashboardLayout: View {
                         .foregroundStyle(InstrumentDesign.ColorRole.diskWrite)
                         .padding(.horizontal, 8).frame(height: 22)
                         .background(InstrumentDesign.ColorRole.diskWrite.opacity(0.095), in: Capsule())
-                    ProcessIcon(process: writer, size: 24)
+                    ProcessIcon(process: writer, size: 24).equatable()
                     Text(writer.localizedDisplayName).fontWeight(.semibold).truncationMode(.middle)
                     Text(ByteRateFormatter.rate(writer.currentWriteBytesPerSecond)).fontWeight(.semibold).monospacedDigit().fixedSize()
                     if !compact { Text(L10n.text("全盘 I/O 合计")).foregroundStyle(.secondary) }
@@ -538,7 +566,10 @@ struct DashboardLayout: View {
             HStack(spacing: 6) {
                 layout {
                     HStack(spacing: 5) {
-                        kind.glyph.icon(15).foregroundStyle(kind.tint).accessibilityHidden(true)
+                        kind.glyph.icon(15, weight: 1.9).foregroundStyle(kind.tint)
+                            .frame(width: inline ? 16 : 22, height: inline ? 16 : 22)
+                            .background(kind.tint.opacity(inline ? 0 : 0.095), in: RoundedRectangle(cornerRadius: 7))
+                            .accessibilityHidden(true)
                         Text(L10n.text(title)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
                     }.font(.system(size: 12, weight: .medium))
                     if inline { Spacer(minLength: 0) }
@@ -558,7 +589,7 @@ struct DashboardLayout: View {
                         .accessibilityHidden(true)
                 }
             }.padding(.horizontal, compact ? 12 : 18).frame(maxHeight: .infinity).contentShape(Rectangle())
-        }.buttonStyle(SidebarItemStyle()).accessibilityIdentifier("dashboard.\(kind.id)")
+        }.buttonStyle(MetricTileStyle(tint: kind.tint)).accessibilityIdentifier("dashboard.\(kind.id)")
             .popover(isPresented: Binding(get: { detail == kind }, set: { if !$0 { detail = nil } })) {
                 if let snapshot { DashboardMetricDetail(snapshot: snapshot, kind: kind) }
             }
@@ -655,7 +686,19 @@ private struct DashboardMetricDetail: View {
     }
 }
 
-private struct CompactApplications: View {
+private struct CompactApplications: View, Equatable {
+    // The process stream commits independently from the chart and system metrics.
+    // Preserve the list while only those other streams are changing.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.width == rhs.width && lhs.paused == rhs.paused
+            && lhs.snapshot?.processRevision == rhs.snapshot?.processRevision
+            && lhs.snapshot?.processRange == rhs.snapshot?.processRange
+            && lhs.snapshot?.coverage == rhs.snapshot?.coverage
+            && lhs.snapshot?.appCount == rhs.snapshot?.appCount
+            && lhs.snapshot?.processCount == rhs.snapshot?.processCount
+            && lhs.snapshot?.health == rhs.snapshot?.health
+    }
+
     let snapshot: DashboardSnapshot?
     let paused: Bool
     let width: CGFloat
@@ -761,7 +804,7 @@ private struct CompactApplications: View {
         } label: {
             HStack(spacing: 12) {
                 if let item {
-                    if case let .process(process) = item { ProcessIcon(process: process, size: 23) }
+                    if case let .process(process) = item { ProcessIcon(process: process, size: 23).equatable() }
                     else { InstrumentGlyph.drive.icon(18).frame(width: 23) }
                     Text(item.displayName).fontWeight(.medium).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
                     if width >= 930 {
@@ -974,7 +1017,9 @@ final class ProcessHoverCoordinator {
 enum ProcessTableLayoutContract {
     static let headerHeight: CGFloat = 34
     static let rowHeight: CGFloat = 56
-    static let loadingRowCount = 6
+    static func loadingRowCount(pageSize: Int, knownCount: Int) -> Int {
+        knownCount > 0 ? min(knownCount, pageSize) : pageSize
+    }
 }
 
 struct ProcessTableRevision: Equatable {
@@ -1042,6 +1087,7 @@ struct ProcessTable: View {
     static let defaultSortAscending = false
     static let appsPageSize = 20
     private static let topAnchorID = "process-table-top"
+    private let missingMetricLabel = L10n.text("缺口")
 
     let processes: [ProcessActivity]
     var systemLayerActivity: SystemLayerActivity?
@@ -1050,7 +1096,6 @@ struct ProcessTable: View {
     let focusTableRequest: Int
     var limit: Int? = nil
     var pageSize: Int? = nil
-    var scrollAxes: Axis.Set = .horizontal
     let hoverCoordinator: ProcessHoverCoordinator
     let onSelect: (ProcessActivity) -> Void
     var isLoading = false
@@ -1061,7 +1106,6 @@ struct ProcessTable: View {
     @State private var sortKey: ProcessSortKey = Self.defaultSortKey
     @State private var ascending = Self.defaultSortAscending
     @State private var columnWidths = ProcessColumnWidths.load()
-    @State private var availableTableWidth: CGFloat = 0
     @State private var viewport = ProcessTableViewportWidthCoalescer()
     @State private var isSystemLayerExplanationPresented = false
     @State private var cachedVisibleRows: [ProcessTableRowPresentation] = []
@@ -1072,7 +1116,8 @@ struct ProcessTable: View {
     @State private var committed: ProcessQueryKey?
     @State private var queryTask: Task<Void, Never>?
     @State private var showQueryProgress = false
-    @State private var pageWritePeak: Double = 0
+    @Environment(\.instrumentReduceMotion) private var reduced
+    @State private var pagePeak: Double = 0
     @State private var keyboardID: String?
     @FocusState private var tableFocused: Bool
     @Environment(\.isCachedPageActive) private var pageActive
@@ -1085,7 +1130,6 @@ struct ProcessTable: View {
         focusTableRequest: Int = 0,
         limit: Int? = nil,
         pageSize: Int? = nil,
-        scrollAxes: Axis.Set = .horizontal,
         hoverCoordinator: ProcessHoverCoordinator,
         onSelect: @escaping (ProcessActivity) -> Void,
         isLoading: Bool = false,
@@ -1100,7 +1144,6 @@ struct ProcessTable: View {
         self.focusTableRequest = focusTableRequest
         self.limit = limit
         self.pageSize = pageSize
-        self.scrollAxes = scrollAxes
         self.hoverCoordinator = hoverCoordinator
         self.onSelect = onSelect
         self.isLoading = isLoading
@@ -1110,18 +1153,39 @@ struct ProcessTable: View {
     }
 
     var body: some View {
-        // AppKit rounds the sizes of individual resize handles and columns to pixels.
+        // Resolve both live rows and placeholders against the page proposal. The
+        // scroll document may be wider and must never determine its own viewport.
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let style = NSScroller.preferredScrollerStyle
+            let gutter = style == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: style) : 0
+            let available = max(0, width - gutter)
+            let fitted = isWindowLiveResizing ? viewport.lastReportedWidth ?? available : available
+            table(availableTableWidth: fitted)
+                .frame(width: width, height: geometry.size.height, alignment: .topLeading)
+                .onChange(of: available, initial: true) { _, value in
+                    _ = viewport.reportableWidth(value, isWindowLiveResizing: isWindowLiveResizing)
+                }
+                .onChange(of: isWindowLiveResizing) { _, resizing in
+                    if !resizing { _ = viewport.reportableWidth(available, isWindowLiveResizing: false, force: true) }
+                }
+        }
+    }
+
+    private func table(availableTableWidth: CGFloat) -> some View {
+        // Leave room for pixel rounding of independent column and handle frames.
         let displayedColumnWidths = columnWidths.adapted(to: floor(availableTableWidth) - 1)
 
-        ScrollViewReader { proxy in
+        return ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                ScrollView(scrollAxes.contains(.vertical) && displayedColumnWidths.tableWidth <= availableTableWidth
-                           ? .vertical : scrollAxes) {
+                // Keep both axes installed across the breakpoint. Changing axes on
+                // a mounted ScrollView can leave the native scroller disabled.
+                ScrollView([.horizontal, .vertical]) {
                     VStack(spacing: 0) {
                         processColumns(widths: displayedColumnWidths, isHeader: true)
                             .padding(.horizontal, 14)
                             .frame(height: ProcessTableLayoutContract.headerHeight)
-                            .background(InstrumentDesign.ColorRole.diskRead.opacity(0.055))
+                            .background(InstrumentInk.meter.opacity(0.065))
                             .id(Self.topAnchorID)
                         Divider()
 
@@ -1135,17 +1199,21 @@ struct ProcessTable: View {
                                 .frame(width: displayedColumnWidths.tableWidth)
                                 .frame(minHeight: 180)
                         } else {
-                            VStack(spacing: 0) {
+                            LazyVStack(spacing: 0) {
                                 ForEach(cachedVisibleRows) { row in
                                     activeRow(row, widths: displayedColumnWidths).id(row.id)
-                                    Divider().opacity(0.42).padding(.leading, 54)
+                                    Divider().opacity(0.48).padding(.leading, 54).padding(.trailing, 14)
                                 }
                             }
                         }
                     }
                     .frame(width: displayedColumnWidths.tableWidth, alignment: .leading)
                     .background {
-                        ProcessTableScrollObserver(onStart: hoverCoordinator.scrollingStarted, onEnd: finishScrolling)
+                        ProcessTableScrollObserver(
+                            onStart: hoverCoordinator.scrollingStarted,
+                            onEnd: finishScrolling,
+                            viewportWidth: availableTableWidth
+                        )
                     }
                 }
                 .frame(
@@ -1153,26 +1221,16 @@ struct ProcessTable: View {
                     maxHeight: pageSize == nil ? nil : .infinity,
                     alignment: .leading
                 )
-                .scrollIndicators(.automatic)
+                .scrollIndicators(displayedColumnWidths.tableWidth > availableTableWidth ? .automatic : .hidden,
+                                  axes: .horizontal)
                 .defaultScrollAnchor(.topLeading)
 
                 if pageSize != nil {
-                    if !cachedVisibleRows.isEmpty { pagination(proxy: proxy) }
+                    if !cachedVisibleRows.isEmpty { pagination(proxy: proxy, availableTableWidth: availableTableWidth) }
                     else if isLoading || committed == nil {
                         DashboardShape(width: 108, height: 14).frame(maxWidth: .infinity).frame(height: 42)
                             .background(.bar).overlay(alignment: .top) { Divider() }
                     }
-                }
-            }
-            .background {
-                // The clip view can be narrower than the table itself. Feeding its
-                // width back into column sizing causes a shrink loop with legacy scrollers.
-                GeometryReader { container in
-                    Color.clear
-                        .onChange(of: container.size.width, initial: true) { _, value in updateAvailableTableWidth(value) }
-                        .onChange(of: isWindowLiveResizing) { _, resizing in
-                            if !resizing { updateAvailableTableWidth(container.size.width, force: true) }
-                        }
                 }
             }
             .onHover { isHovered in
@@ -1215,6 +1273,9 @@ struct ProcessTable: View {
                           hoverCoordinator.frozenProcesses != nil || keyboardID != nil {
                     Label(L10n.text("有更新"), systemImage: "arrow.clockwise")
                         .font(.caption).foregroundStyle(InstrumentDesign.ColorRole.diskRead).padding(14)
+                } else if pageSize != nil && !cachedVisibleRows.isEmpty {
+                    Text(L10n.format("%d 项", sortedRows.count))
+                        .font(.caption.monospacedDigit()).foregroundStyle(InstrumentInk.secondary).padding(14)
                 }
             }
             .task(id: submitted != committed && pageActive) {
@@ -1262,31 +1323,34 @@ struct ProcessTable: View {
         oldRevision.query != newRevision.query || !isScrolling
     }
 
-    private func pagination(proxy: ScrollViewProxy) -> some View {
+    private func pagination(proxy: ScrollViewProxy, availableTableWidth: CGFloat) -> some View {
         HStack(spacing: 10) {
             Spacer()
             Button {
                 showPage(pageIndex - 1, proxy: proxy)
             } label: {
                 Image(systemName: "chevron.left")
-                    .frame(width: 18, height: 18)
+                    .font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 26).contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(PageStepStyle())
             .disabled(pageIndex == 0)
             .help(L10n.text("上一页"))
             .accessibilityLabel(L10n.text("上一页"))
 
             Text(L10n.format("第 %d / %d 页", pageIndex + 1, totalPages))
                 .font(.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(InstrumentInk.strong)
                 .frame(minWidth: 72)
+                .contentTransition(reduced ? .identity : .numericText())
+                .animation(reduced ? nil : InstrumentDesign.Motion.disclosure, value: pageIndex)
 
             Button {
                 showPage(pageIndex + 1, proxy: proxy)
             } label: {
                 Image(systemName: "chevron.right")
-                    .frame(width: 18, height: 18)
+                    .font(.system(size: 11, weight: .semibold)).frame(width: 26, height: 26).contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(PageStepStyle())
             .disabled(pageIndex + 1 >= totalPages)
             .help(L10n.text("下一页"))
             .accessibilityLabel(L10n.text("下一页"))
@@ -1296,8 +1360,15 @@ struct ProcessTable: View {
         .frame(height: 42)
         .background(InstrumentDesign.ColorRole.diskRead.opacity(0.028))
         .overlay(alignment: .leading) {
-            InstrumentGlyph.drive.label(L10n.text("全盘 I/O 合计"))
-                .font(.caption).foregroundStyle(.secondary).padding(.leading, 16)
+            HStack(spacing: 12) {
+                InstrumentGlyph.drive.label(L10n.text("全盘 I/O 合计"))
+                if availableTableWidth > 880 {
+                    Divider().frame(height: 13)
+                    EvidenceLabel(text: "I/O · CPU · 网络 · 当前用户可见", symbol: "person.crop.circle.badge.checkmark")
+                }
+            }
+            .font(.caption).foregroundStyle(InstrumentInk.secondary).padding(.leading, 16)
+            .help(L10n.text("I/O · CPU · 网络 · 当前用户可见"))
         }
         .overlay(alignment: .top) { Divider().opacity(0.65) }
     }
@@ -1321,15 +1392,6 @@ struct ProcessTable: View {
             guard !Task.isCancelled, !hoverCoordinator.isScrolling, keyboardID == nil else { return }
             refreshCachedRows()
         }
-    }
-
-    private func updateAvailableTableWidth(_ width: CGFloat, force: Bool = false) {
-        let style = NSScroller.preferredScrollerStyle
-        let gutter = scrollAxes.contains(.vertical) && style == .legacy
-            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: style) : 0
-        guard let next = viewport.reportableWidth(width - gutter, isWindowLiveResizing: isWindowLiveResizing,
-                                                   force: force) else { return }
-        availableTableWidth = next
     }
 
     @ViewBuilder
@@ -1416,7 +1478,7 @@ struct ProcessTable: View {
     ) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 9) {
-                ProcessIcon(process: presentation.process, size: 29)
+                ProcessIcon(process: presentation.process, size: 29).equatable()
                 VStack(alignment: .leading, spacing: 3) {
                     Text(presentation.displayName).font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.primary).lineLimit(1).truncationMode(.middle)
@@ -1430,26 +1492,17 @@ struct ProcessTable: View {
             .help(presentation.process.executablePath)
 
             columnGap()
-            metricText(presentation.cpu, width: widths[.cpu])
+            processMetric(presentation.cpu, key: .cpuCurrent, row: presentation, width: widths[.cpu])
             columnGap()
-            metricText(presentation.totalWrite, width: widths[.writeTotal])
+            processMetric(presentation.totalWrite, key: .writeTotal, row: presentation, width: widths[.writeTotal])
             columnGap()
-            metricText(presentation.currentWrite, width: widths[.writeCurrent])
-                .fontWeight(.medium)
-                .background(alignment: .trailing) {
-                    let rate = presentation.process.currentWriteBytesPerSecond
-                    if pageWritePeak > 0, rate > 0, !presentation.process.currentUnavailableMetrics.contains(.write) {
-                        RoundedRectangle(cornerRadius: 5).fill(InstrumentDesign.ColorRole.diskWrite.opacity(0.115))
-                            .frame(width: widths[.writeCurrent] * min(1, rate / pageWritePeak), height: 24)
-                            .offset(x: 4).accessibilityHidden(true).allowsHitTesting(false)
-                    }
-                }
+            processMetric(presentation.currentWrite, key: .writeCurrent, row: presentation, width: widths[.writeCurrent])
             columnGap()
-            metricText(presentation.peakWrite, width: widths[.writePeak])
+            processMetric(presentation.peakWrite, key: .writePeak, row: presentation, width: widths[.writePeak])
             columnGap()
-            metricText(presentation.networkDownload, width: widths[.networkDownload])
+            processMetric(presentation.networkDownload, key: .networkDownload, row: presentation, width: widths[.networkDownload])
             columnGap()
-            metricText(presentation.networkUpload, width: widths[.networkUpload])
+            processMetric(presentation.networkUpload, key: .networkUpload, row: presentation, width: widths[.networkUpload])
             columnGap()
         }
         .font(.callout)
@@ -1499,12 +1552,14 @@ struct ProcessTable: View {
     }
 
     private func loadingRows(widths: ProcessColumnWidths) -> some View {
-        VStack(spacing: 0) {
-            ForEach(0..<min(pageSize ?? Self.appsPageSize, loadingCount > 0 ? loadingCount : ProcessTableLayoutContract.loadingRowCount), id: \.self) { _ in
+        let count = ProcessTableLayoutContract.loadingRowCount(pageSize: pageSize ?? Self.appsPageSize,
+                                                              knownCount: loadingCount > 0 ? loadingCount : processes.count)
+        return LazyVStack(spacing: 0) {
+            ForEach(0..<count, id: \.self) { _ in
                 loadingProcessColumns(widths: widths)
                     .padding(.horizontal, 14)
                     .frame(height: ProcessTableLayoutContract.rowHeight)
-                Divider().padding(.leading, 8)
+                Divider().opacity(0.48).padding(.leading, 54).padding(.trailing, 14)
             }
         }
         .redacted(reason: .placeholder)
@@ -1517,9 +1572,9 @@ struct ProcessTable: View {
             HStack(spacing: 9) {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(.quaternary)
-                    .frame(width: 26, height: 26)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(L10n.text("应用")).lineLimit(1)
+                    .frame(width: 29, height: 29)
+                VStack(alignment: .leading, spacing: 3) {
+                    RoundedRectangle(cornerRadius: 3).fill(.quaternary).frame(width: 82, height: 12)
                     Text(L10n.text("全盘 I/O 合计"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -1545,8 +1600,33 @@ struct ProcessTable: View {
         .font(.callout)
     }
 
+    /// Compare only the committed metric, using a single scale for this page.
+    /// A new sort can be pending while the old page is still interactive.
+    private func processMetric(_ text: String, key: ProcessSortKey, row: ProcessRowPresentation, width: CGFloat) -> some View {
+        let active = committed?.sort.key == key
+        return metricText(text, width: width)
+            .fontWeight(active ? .semibold : .regular)
+            .overlay(alignment: .bottomTrailing) {
+                if active, let value = ActiveAppRow.process(row.process).metric(for: key),
+                   let fraction = Self.relativeLevel(value, peak: pagePeak) {
+                    let span = min(width - 8, 94)
+                    Capsule().fill(InstrumentInk.track)
+                        .frame(width: span, height: 3)
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(InstrumentInk.meter).frame(width: span * fraction)
+                        }
+                        .offset(y: 7).accessibilityHidden(true).allowsHitTesting(false)
+                }
+            }
+    }
+
+    nonisolated static func relativeLevel(_ value: Double, peak: Double) -> CGFloat? {
+        guard value.isFinite, value > 0, peak.isFinite, peak > 0 else { return nil }
+        return min(1, value / peak)
+    }
+
     private func metricText(_ text: String, width: CGFloat) -> some View {
-        let missing = text == L10n.text("缺口")
+        let missing = text == missingMetricLabel
         return Text(verbatim: missing ? "—" : text)
             .foregroundStyle(missing ? .tertiary : .primary)
             .accessibilityLabel(text)
@@ -1589,12 +1669,18 @@ struct ProcessTable: View {
                 if key != .name {
                     Spacer(minLength: 0)
                 }
-                Text(L10n.text(title))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        key.glyph.icon(14, weight: 1.9)
+                        Text(L10n.text(title))
+                    }.fixedSize()
+                    Text(L10n.text(title)).lineLimit(1).minimumScaleFactor(0.72)
+                }
                 if sortKey == key {
-                    Image(systemName: ascending ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .rotationEffect(.degrees(ascending ? 180 : 0))
+                        .animation(reduced ? nil : InstrumentDesign.Motion.selection, value: ascending)
                 }
                 if key == .name {
                     Spacer(minLength: 0)
@@ -1611,8 +1697,9 @@ struct ProcessTable: View {
                 }
             }
             .contentShape(Rectangle())
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: sortKey)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SidebarItemStyle(indicator: false))
         .help(L10n.format("按%@排序", L10n.text(title)))
         .accessibilityLabel(L10n.format("按%@排序", L10n.text(title)))
     }
@@ -1650,7 +1737,11 @@ struct ProcessTable: View {
 
     private func projectPage(_ requestedPage: Int) {
         let projection = Self.page(sortedRows, pageSize: pageSize, requestedPage: requestedPage)
-        pageWritePeak = projection.rows.compactMap { $0.metric(for: .writeCurrent) }.max() ?? 0
+        let metric = committed?.sort.key ?? sortKey
+        pagePeak = projection.rows.reduce(0.0) { peak, row in
+            guard let value = row.metric(for: metric), value.isFinite else { return peak }
+            return max(peak, value)
+        }
         cachedVisibleRows = projection.rows.map(Self.presentation)
         pageIndex = projection.pageIndex
         totalPages = projection.totalPages
@@ -1743,49 +1834,63 @@ struct ProcessTable: View {
         sortKey: ProcessSortKey,
         ascending: Bool
     ) -> [ActiveAppRow] {
-        let keyedRows = rows.map { row in
-            (
-                row: row,
-                displayName: row.displayName,
-                metric: row.metric(for: sortKey)
-            )
+        if limit == 0 { return [] }
+        // Sort small keys, not ProcessActivity values carrying full sample histories.
+        // Localize the system row once even if a fixture supplies several aggregates.
+        let systemName = L10n.text("macOS 与存储层")
+        let keys = rows.map { row -> (name: String, metric: Double?, id: String) in
+            let name: String
+            switch row {
+            case .process(let process): name = process.localizedDisplayName
+            case .systemLayer: name = systemName
+            }
+            return (name, row.metric(for: sortKey), row.id)
         }
-        let sorted = keyedRows.sorted { lhs, rhs in
-            if sortKey == .name {
-                let comparison = lhs.displayName.localizedStandardCompare(rhs.displayName)
-                if comparison != .orderedSame {
-                    return ascending
-                        ? comparison == .orderedAscending
-                        : comparison == .orderedDescending
+        func precedes(_ left: Int, _ right: Int) -> Bool {
+            let lhs = keys[left], rhs = keys[right]
+            if sortKey != .name {
+                switch (lhs.metric, rhs.metric) {
+                case let (a?, b?) where a != b: return ascending ? a < b : a > b
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: break
                 }
-                return lhs.row.id < rhs.row.id
             }
-
-            switch (lhs.metric, rhs.metric) {
-            case let (left?, right?) where left != right:
-                return ascending ? left < right : left > right
-            case (_?, nil):
-                return true
-            case (nil, _?):
-                return false
-            default:
-                let comparison = lhs.displayName.localizedStandardCompare(rhs.displayName)
-                if comparison != .orderedSame { return comparison == .orderedAscending }
-                return lhs.row.id < rhs.row.id
+            if lhs.name != rhs.name {
+                let comparison = lhs.name.localizedStandardCompare(rhs.name)
+                if comparison != .orderedSame {
+                    return sortKey == .name && !ascending ? comparison == .orderedDescending : comparison == .orderedAscending
+                }
             }
+            return lhs.id < rhs.id
         }
-        .map(\.row)
 
-        guard let limit, limit >= 0, sorted.count > limit else { return sorted }
-        guard limit > 0, let systemLayer = sorted.first(where: \.isSystemLayer) else {
-            return Array(sorted.prefix(limit))
+        guard let limit, limit > 0, rows.count > limit else {
+            return keys.indices.sorted(by: precedes).map { rows[$0] }
         }
-        var selected = Array(sorted.prefix(limit))
-        if !selected.contains(where: \.isSystemLayer) {
-            selected.removeLast()
-            selected.append(systemLayer)
+        var indices: [Int]
+        if limit <= OverviewLayoutContract.applicationRowLimit {
+            // A full sort spends most of its time comparing names of idle apps
+            // that cannot enter the overview. Keep a stable, bounded prefix.
+            indices = []
+            indices.reserveCapacity(limit)
+            for index in keys.indices {
+                if indices.count == limit, let last = indices.last, !precedes(index, last) { continue }
+                var low = 0, high = indices.count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if precedes(index, indices[middle]) { high = middle } else { low = middle + 1 }
+                }
+                if indices.count == limit { indices.removeLast() }
+                indices.insert(index, at: low)
+            }
+        } else {
+            indices = Array(keys.indices.sorted(by: precedes).prefix(limit))
         }
-        return selected
+        if !indices.contains(where: { rows[$0].isSystemLayer }), let system = rows.firstIndex(where: \.isSystemLayer) {
+            indices[limit - 1] = system
+        }
+        return indices.map { rows[$0] }
     }
 
     nonisolated static func page(
@@ -1869,17 +1974,20 @@ struct ProcessTableViewportWidthCoalescer {
 private struct ProcessTableScrollObserver: NSViewRepresentable {
     let onStart: @MainActor () -> Void
     let onEnd: @MainActor () -> Void
+    let viewportWidth: CGFloat
 
     func makeNSView(context: Context) -> Observer { Observer() }
     func updateNSView(_ view: Observer, context: Context) {
         view.onStart = onStart
         view.onEnd = onEnd
         view.attach()
+        view.updateViewportWidth(viewportWidth)
     }
 
     final class Observer: NSView {
         var onStart: (() -> Void)?
         var onEnd: (() -> Void)?
+        private var lastWidth: CGFloat?
         private weak var observed: NSScrollView?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -1895,6 +2003,17 @@ private struct ProcessTableScrollObserver: NSViewRepresentable {
                 center.addObserver(self, selector: #selector(started), name: NSScrollView.willStartLiveScrollNotification, object: scroll)
                 center.addObserver(self, selector: #selector(ended), name: NSScrollView.didEndLiveScrollNotification, object: scroll)
             }
+        }
+        func updateViewportWidth(_ width: CGFloat) {
+            guard width > 0, width != lastWidth else { return }
+            defer { lastWidth = width }
+            // Width can also change through the sidebar, window tiling or a
+            // cached page's reattachment, without a live-resize notification.
+            guard lastWidth != nil, let scroll = observed else { return }
+            let clip = scroll.contentView
+            guard clip.bounds.minX > 0 else { return }
+            clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY))
+            scroll.reflectScrolledClipView(clip)
         }
         @objc private func started() { onStart?() }
         @objc private func ended() { onEnd?() }
@@ -1967,28 +2086,42 @@ private struct SystemLayerExplanationView: View {
     }
 }
 
+private struct PageStepStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.instrumentReduceMotion) private var reduced
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(InstrumentInk.accent.opacity(enabled ? 1 : 0.35))
+            .background(InstrumentInk.accent.opacity(enabled && hovered ? 0.12 : 0),
+                        in: RoundedRectangle(cornerRadius: 7))
+            .scaleEffect(configuration.isPressed && !reduced ? 0.86 : 1)
+            .onHover { hovered = $0 }
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: hovered)
+            .animation(reduced ? nil : InstrumentDesign.Motion.disclosure, value: configuration.isPressed)
+    }
+}
+
 private struct ProcessRowButtonStyle: ButtonStyle {
     let isSelected: Bool
     let isHovered: Bool
 
+    @Environment(\.instrumentReduceMotion) private var reduced
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(backgroundColor(isPressed: configuration.isPressed))
-            .overlay(alignment: .leading) {
-                if isSelected {
-                    Rectangle()
-                        .fill(Color.accentColor)
-                        .frame(width: 3)
-                }
+            .background {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(InstrumentInk.accent.opacity(configuration.isPressed ? 0.19 : isSelected ? 0.12 : isHovered ? 0.055 : 0))
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(InstrumentInk.accent).frame(width: 3, height: isSelected ? 22 : 0).padding(.leading, 6)
+                    }
+                    .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: isHovered)
+                    .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: configuration.isPressed)
+                    .animation(reduced ? nil : InstrumentDesign.Motion.selection, value: isSelected)
             }
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
-    }
-
-    private func backgroundColor(isPressed: Bool) -> Color {
-        if isPressed { return Color.accentColor.opacity(0.20) }
-        if isSelected { return Color.accentColor.opacity(0.12) }
-        if isHovered { return Color.accentColor.opacity(0.052) }
-        return .clear
     }
 }
 
@@ -2168,6 +2301,18 @@ enum ProcessSortKey: Equatable, Sendable {
     case writePeak
     case networkDownload
     case networkUpload
+
+    var glyph: InstrumentGlyph {
+        switch self {
+        case .name: .applications
+        case .cpuCurrent: .chip
+        case .writeCurrent: .activity
+        case .writeTotal: .drive
+        case .writePeak: .history
+        case .readCurrent, .networkDownload: .write
+        case .networkUpload: .read
+        }
+    }
 }
 
 struct ProcessDetailSheet: View {
@@ -2231,7 +2376,7 @@ struct ProcessDetailSheet: View {
     private var detailHeader: some View {
         HStack(spacing: 18) {
             HStack(spacing: 13) {
-                ProcessIcon(process: process, size: 54)
+                ProcessIcon(process: process, size: 54).equatable()
                 VStack(alignment: .leading, spacing: 3) {
                     Text(process.localizedDisplayName)
                         .font(.system(size: 25, weight: .semibold))
