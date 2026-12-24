@@ -25,7 +25,7 @@ if [[ -n "$template_dmg" && ! -f "$template_dmg" ]]; then
     exit 1
 fi
 
-for command_name in ditto du hdiutil osascript xcrun; do
+for command_name in ditto du hdiutil osascript plutil xcrun; do
     command -v "$command_name" >/dev/null || {
         echo "Required command is unavailable: $command_name" >&2
         exit 1
@@ -55,9 +55,14 @@ if [[ -n "$template_dmg" ]]; then
     app_size_kib=$(du -sk "$app_path" | awk '{print $1}')
     minimum_image_mib=$(((app_size_kib + 1023) / 1024 + 64))
     minimum_image_bytes=$((minimum_image_mib * 1024 * 1024))
-    current_image_bytes=$(hdiutil imageinfo "$read_write_dmg" \
-        | awk -F': ' '/^Total Bytes:/ {print $2; exit}')
-    if [[ "$current_image_bytes" =~ ^[0-9]+$ ]] && (( current_image_bytes < minimum_image_bytes )); then
+    # The human-readable imageinfo output indents and localizes field names.
+    current_image_bytes=$(hdiutil imageinfo -plist "$read_write_dmg" \
+        | plutil -extract 'Size Information.Total Bytes' raw -expect integer -)
+    [[ "$current_image_bytes" =~ ^[0-9]+$ ]] || {
+        echo "Cannot determine the capacity of the DMG template." >&2
+        exit 1
+    }
+    if (( current_image_bytes < minimum_image_bytes )); then
         hdiutil resize \
             -size "${minimum_image_mib}m" \
             "$read_write_dmg" >/dev/null
