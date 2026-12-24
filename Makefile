@@ -22,8 +22,9 @@ test-privileged:
 
 lint:
 	plutil -lint Sources/FindDiskKillerApp/Resources/PrivacyInfo.xcprivacy
-	@for file in Sources/FindDiskKillerApp/Resources/*.lproj/Localizable.strings; do plutil -lint "$$file"; done
-	bash -n scripts/create-dmg.sh scripts/prepare-claude-cleanup-runtime.sh scripts/release.sh scripts/verify-release.sh scripts/verify-installed-trace-helper.sh
+	@for file in Sources/FindDiskKillerApp/Resources/*.lproj/Localizable.strings; do plutil -lint "$$file" || exit 1; done
+	@for file in .githooks/pre-push scripts/create-dmg.sh scripts/release.sh scripts/verify-release.sh scripts/verify-installed-trace-helper.sh; do bash -n "$$file" || exit 1; done
+	@for file in scripts/prepare-claude-cleanup-runtime.sh scripts/review-ui.command scripts/verify-agent-cleanup-fixtures.sh; do zsh -n "$$file" || exit 1; done
 	xcrun swiftc -typecheck scripts/generate-app-icon.swift
 	xcrun swiftc -typecheck scripts/render-dmg-background.swift
 

@@ -4,7 +4,7 @@ set -euo pipefail
 sdk_version="0.3.220"
 sdk_sha256="6e631effbd48827bb09d8e07a7c715fd8059bccdaaa553635794be1c663bc7a9"
 
-cache_root="$(getconf DARWIN_USER_CACHE_DIR)/com.jianyintang.FindDiskKiller/AgentCleanup"
+cache_root="${FDK_SDK_CACHE_DIR:-$(getconf DARWIN_USER_CACHE_DIR)/com.jianyintang.FindDiskKiller/AgentCleanup}"
 resource_root="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/AgentCleanup"
 sdk_archive="${cache_root}/claude-agent-sdk-${sdk_version}.tgz"
 mkdir -p "${cache_root}" "${resource_root}/claude-agent-sdk"

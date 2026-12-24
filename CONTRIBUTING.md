@@ -47,3 +47,12 @@ For bug reports, include the FindDiskKiller version, macOS version, Mac model,
 expected behavior, and reproduction steps. Remove usernames, private paths,
 disk serial numbers, and other machine-specific information before attaching
 screenshots or logs.
+
+## Local push checks
+
+Enable the repository hooks with `git config --local core.hooksPath .githooks`.
+Push the checked-out commit from a clean working tree. The pre-push hook verifies
+XcodeGen output, runs both Swift test configurations including the release
+rendering and scale checks, and builds the universal macOS application and
+helpers. GitHub Actions runs the quick lint checks. Set `FLOEGENCE_TEST_RUN_DIR`
+to place disposable build products under an existing local test run.

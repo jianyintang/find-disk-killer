@@ -302,7 +302,6 @@
 		3BDED8FB2CC79A69D2E701EF /* TraceActivityRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraceActivityRegistry.swift; sourceTree = "<group>"; };
 		3C5B6D633FF601F496BFED97 /* ProcessHoverCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessHoverCard.swift; sourceTree = "<group>"; };
 		3CF7A4DADA55C0E028716EA2 /* android-studio.svg */ = {isa = PBXFileReference; path = "android-studio.svg"; sourceTree = "<group>"; };
-		F0158A1AD1320B490CC04EBD /* find-disk-killer */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "find-disk-killer"; path = .; sourceTree = SOURCE_ROOT; };
 		3E2CE88FCDF074ED2A74C15A /* chrome.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = chrome.png; sourceTree = "<group>"; };
 		40F6F2C4267CAE28386F74D2 /* opencode.svg */ = {isa = PBXFileReference; path = opencode.svg; sourceTree = "<group>"; };
 		421561DDE0D631F811076282 /* safari.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = safari.png; sourceTree = "<group>"; };
@@ -426,6 +425,7 @@
 		E3BED265DCF26099E08A9A24 /* cursor.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = cursor.png; sourceTree = "<group>"; };
 		E9794FCFB026E6809A3B345D /* turborepo.svg */ = {isa = PBXFileReference; path = turborepo.svg; sourceTree = "<group>"; };
 		EBD7ADBDD3E4B1BCD596754D /* brave-browser.svg */ = {isa = PBXFileReference; path = "brave-browser.svg"; sourceTree = "<group>"; };
+		F0158A1AD1320B490CC04EBD /* find-disk-killer */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "find-disk-killer"; path = .; sourceTree = SOURCE_ROOT; };
 		F233B95DF10CF40F0DE7228B /* AppRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRuntime.swift; sourceTree = "<group>"; };
 		F2755AE6D41471231FE4B089 /* cmake.svg */ = {isa = PBXFileReference; path = cmake.svg; sourceTree = "<group>"; };
 		F2F2E33199EAF1470BBCA080 /* wechat.svg */ = {isa = PBXFileReference; path = wechat.svg; sourceTree = "<group>"; };

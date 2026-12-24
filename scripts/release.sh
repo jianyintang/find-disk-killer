@@ -73,9 +73,16 @@ archive_path="$release_directory/FindDiskKiller.xcarchive"
 dmg_path="$release_directory/FindDiskKiller-$version.dmg"
 
 cd "$root_directory"
-swift test --no-parallel
+swiftpm_directory="${FDK_SWIFTPM_SCRATCH_PATH:-$root_directory/.build}"
+(
+    if [[ -n "${FDK_TEST_HOME:-}" ]]; then
+        mkdir -p "$FDK_TEST_HOME"
+        export HOME="$FDK_TEST_HOME" CFFIXED_USER_HOME="$FDK_TEST_HOME" XDG_CACHE_HOME="$FDK_TEST_HOME/.cache"
+    fi
+    swift test --scratch-path "$swiftpm_directory" --no-parallel
+)
 
-sparkle_bin_directory=${SPARKLE_BIN_DIR:-$root_directory/.build/artifacts/sparkle/Sparkle/bin}
+sparkle_bin_directory=${SPARKLE_BIN_DIR:-$swiftpm_directory/artifacts/sparkle/Sparkle/bin}
 generate_appcast="$sparkle_bin_directory/generate_appcast"
 generate_keys="$sparkle_bin_directory/generate_keys"
 sign_update="$sparkle_bin_directory/sign_update"
