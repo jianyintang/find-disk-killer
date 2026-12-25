@@ -387,6 +387,9 @@ struct StorageMapAnalysisActivity: Equatable {
         let title: String
         let phaseTitle: String
         let detail: String
+        var sourceID: StorageSourceID?
+        var provider: AgentStorageProvider?
+        var directory = false
     }
 
     let title: String
@@ -429,7 +432,8 @@ struct StorageMapAnalysisActivity: Equatable {
                         activity.workDetail,
                         activity.supportingDetail
                     ]
-                        .compactMap { $0 }.joined(separator: " · ")
+                        .compactMap { $0 }.joined(separator: " · "),
+                    sourceID: candidate.id
                 ))
             }
         }
@@ -449,7 +453,8 @@ struct StorageMapAnalysisActivity: Equatable {
                     detail: [
                         StorageSourceActivityPresentation.agentPhaseTitle(progress),
                         StorageSourceActivityPresentation.agentWorkDetail(progress)
-                    ].joined(separator: " · ")
+                    ].joined(separator: " · "),
+                    provider: provider
                 ))
             }
             if !rows.contains(where: { $0.id.hasPrefix("agent-") }) {

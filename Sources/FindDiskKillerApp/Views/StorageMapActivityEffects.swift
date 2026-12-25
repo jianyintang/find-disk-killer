@@ -1,54 +1,43 @@
 import SwiftUI
 import FindDiskKillerCore
 
-/// A local light pass. It never changes layout or implies a completion percentage.
-struct StorageMapLightSweep: View {
-    var strength: Double = 1
-
+/// The sheet moves behind the folder lip while a directory is being traversed.
+/// The foreground and background remain fixed, including in reduced-motion mode.
+struct ReadingFolder: View {
+    @Environment(\.instrumentReduceMotion) private var reduced
     var body: some View {
-        GeometryReader { proxy in
-            let width = max(36, min(140, proxy.size.width * 0.55))
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: Color.primary.opacity(0.18 * strength), location: 0.25),
-                    .init(color: Color.primary.opacity(strength), location: 0.52),
-                    .init(color: .clear, location: 1)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(width: width, height: proxy.size.height + width)
-            .rotationEffect(.degrees(12))
-            .offset(y: -width / 2)
-            .phaseAnimator([false, true]) { light, moving in
-                light.offset(x: moving ? proxy.size.width + width : -width)
-            } animation: { moving in
-                moving ? .linear(duration: 2.6) : .linear(duration: 0)
+        ZStack {
+            InstrumentArtwork("inbox-back", width: 32, height: 32)
+            let paper = InstrumentArtwork("inbox-page", width: 32, height: 32)
+            if reduced {
+                paper.offset(y: -2)
+            } else {
+                paper.phaseAnimator([false, true]) { image, lifted in
+                    image.rotationEffect(.degrees(lifted ? -6 : 1)).offset(y: lifted ? -4 : 2)
+                } animation: { _ in .easeInOut(duration: 1.08) }
             }
-        }
-        .clipped()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+            InstrumentArtwork("inbox-front", width: 32, height: 32)
+        }.accessibilityHidden(true)
     }
 }
 
-struct StorageMapTextShimmer: ViewModifier {
-    let isActive: Bool
+/// Both layers share the same artboard. Only the lens moves while measuring.
+struct ScanArtwork: View {
+    let active: Bool
+    @Environment(\.instrumentReduceMotion) private var reduced
 
-    @Environment(\.visualEffectLevel) private var level
-    @Environment(\.instrumentReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        content.overlay {
-            if isActive, !reduceMotion, level == .full {
-                StorageMapLightSweep(strength: colorScheme == .dark ? 1 : 0.8)
-                    .mask(content)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
+    var body: some View {
+        InstrumentArtwork("search-drive", width: 56, height: 52)
+            .overlay {
+                let lens = InstrumentArtwork("lens", width: 56, height: 52)
+                if active && !reduced {
+                    lens.phaseAnimator([false, true]) { image, left in
+                        image.offset(x: left ? -11 : 0, y: left ? -4 : 0)
+                    } animation: { _ in .easeInOut(duration: 1.15) }
+                } else {
+                    lens
+                }
+            }.accessibilityHidden(true)
     }
 }
 
@@ -75,7 +64,7 @@ struct StorageMapNumberText: View {
             .lineLimit(1)
             .minimumScaleFactor(0.64)
             .contentTransition(reduceMotion ? .identity : .numericText(countsDown: false))
-            .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: value)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: value)
     }
 }
 
@@ -99,13 +88,18 @@ struct AgentScanBadge: View {
         let phase = progress.map(StorageSourceActivityPresentation.agentPhaseTitle) ?? L10n.text("正在定位数据位置")
         let detail = progress.map(StorageSourceActivityPresentation.agentWorkDetail) ?? ""
         HStack(spacing: detailed ? 10 : 5) {
-            if paused || reduced {
-                Image(systemName: paused ? "pause.circle.fill" : "waveform").accessibilityHidden(true)
+            if paused {
+                InstrumentGlyph.pause.icon(detailed ? 18 : 13).accessibilityHidden(true)
             } else {
-                Image(systemName: "waveform")
-                    .font(.system(size: detailed ? 20 : 13, weight: .semibold))
-                    .symbolEffect(.variableColor.iterative, options: .repeating.speed(1.3))
-                    .accessibilityHidden(true)
+                let size: CGFloat = detailed ? 28 : 17
+                let chat = InstrumentGlyph.conversations.illustration(size)
+                if reduced || !detailed {
+                    chat
+                } else {
+                    chat.phaseAnimator([false, true]) { image, lifted in
+                        image.offset(y: lifted ? -1.5 : 1)
+                    } animation: { _ in .easeInOut(duration: 1.05) }
+                }
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(prefix + title + (detailed && !paused ? "  ·  " + phase : ""))
@@ -114,15 +108,9 @@ struct AgentScanBadge: View {
                     Text(detail).font(.caption.monospacedDigit()).foregroundStyle(InstrumentInk.secondary)
                 }
             }
-        }.lineLimit(1).truncationMode(.tail).foregroundStyle(paused ? InstrumentInk.secondary : InstrumentInk.accent)
-            .padding(.horizontal, detailed ? 13 : 7).frame(height: detailed ? 46 : 21)
-            .background(InstrumentInk.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: detailed ? 10 : 6))
-            .overlay(alignment: .bottom) {
-                if detailed && !paused && !reduced {
-                    StorageMapLightSweep(strength: 0.85).frame(height: 3).foregroundStyle(InstrumentInk.accent)
-                        .padding(.horizontal, 8)
-                }
-            }
+        }.lineLimit(1).truncationMode(.tail).foregroundStyle(paused ? InstrumentInk.secondary : InstrumentInk.strong)
+            .padding(.horizontal, detailed ? 12 : 0).frame(height: detailed ? 46 : 21)
+            .background(detailed ? InstrumentInk.alloy : Color.clear, in: RoundedRectangle(cornerRadius: 10))
             .animation(reduced ? nil : .easeInOut(duration: 0.15), value: paused)
             .help([provider.displayName, title, phase, detail].joined(separator: " · "))
             .accessibilityElement(children: .combine)

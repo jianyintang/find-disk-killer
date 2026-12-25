@@ -64,6 +64,7 @@ final class StorageMapModel {
         startAnalysis()
     }
 
+    private(set) var scanInterrupted = false
     private(set) var progress: StorageScanProgress?
     private(set) var progressBySource: [StorageSourceID: StorageScanProgress] = [:]
     private(set) var reanalyzingSourceIDs: Set<StorageSourceID> = []
@@ -431,6 +432,7 @@ final class StorageMapModel {
         let requestedGeneration = generation
         hasStartedUnifiedAnalysis = true
         scanTask?.cancel()
+        scanInterrupted = false
         phase = .scanning
         progress = StorageScanProgress(
             phase: .discovering,
@@ -606,6 +608,7 @@ final class StorageMapModel {
         guard phase == .scanning else { return }
         generation &+= 1
         let stoppingGeneration = generation
+        scanInterrupted = true
         phase = .stopping
         let stoppingTask = scanTask
         stoppingTask?.cancel()

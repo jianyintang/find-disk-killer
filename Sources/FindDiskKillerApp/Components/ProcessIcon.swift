@@ -186,10 +186,7 @@ struct ProcessIcon: View, Equatable {
                 }
             } else {
                 (process.appBundlePath != nil ? InstrumentGlyph.applications : .terminal)
-                    .icon(size * 0.59).foregroundStyle(InstrumentInk.secondary)
-                    .frame(width: size * 0.83, height: size * 0.83)
-                    .background(InstrumentInk.track.opacity(0.72),
-                                in: RoundedRectangle(cornerRadius: size * 0.21, style: .continuous))
+                    .illustration(size * 0.91)
             }
         }
         .frame(width: size, height: size)

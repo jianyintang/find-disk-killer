@@ -25,7 +25,7 @@ struct AboutPage: View {
                     brandHeader
                         .padding(18)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .instrumentSurface(elevated: true, tint: InstrumentInk.accent)
+                        .instrumentSurface(elevated: true)
                     AboutUpdateSection(updates: updates)
                     VStack(spacing: 0) {
                         ExternalBrandLinkRow(

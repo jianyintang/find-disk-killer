@@ -7,6 +7,7 @@ struct DiskTraceReportView: View {
     let session: DiskTraceSession
     let coordinator: DiskTraceCoordinator
     @State private var model = DiskTraceReportModel()
+    @Environment(\.locale) private var locale
     @Environment(\.openWindow) private var openWindow
     @State private var exportsFullPaths = false
     @State private var showingTimeRange = false
@@ -65,6 +66,8 @@ struct DiskTraceReportView: View {
                 footer
             }
         }
+        // Refresh localized controls without restarting the session or resetting its query.
+        .id(locale.identifier)
         .frame(minWidth:960,minHeight:680)
         .background(InstrumentCanvas())
         .navigationTitle(session.name + " · " + L10n.text("磁盘追踪报告"))
@@ -307,10 +310,10 @@ struct DiskTraceReportView: View {
     }
     private var metrics: some View {
         LazyVGrid(columns:Array(repeating:GridItem(.flexible(),alignment:.leading),count:3),alignment:.leading,spacing:InstrumentDesign.Spacing.section) {
-            metric(model.query.layer == "request" ? "请求读取" : "底层读取",value:ByteRateFormatter.bytes(model.totals.readBytes),glyph:.read,color:InstrumentDesign.ColorRole.diskRead)
-            metric(model.query.layer == "request" ? "请求写入" : "底层写入",value:ByteRateFormatter.bytes(model.totals.writeBytes),glyph:.write,color:InstrumentDesign.ColorRole.diskWrite)
-            metric("活跃进程 / 文件",value:L10n.number(Int(model.totals.processCount)) + " / " + L10n.number(Int(model.totals.fileCount)),glyph:.layers,color:.secondary)
-            metric("平均读取 / 写入",value:averageText,glyph:.overview,color:.secondary)
+            metric(model.query.layer == "request" ? "请求读取" : "底层读取",value:ByteRateFormatter.bytes(model.totals.readBytes),glyph:.read)
+            metric(model.query.layer == "request" ? "请求写入" : "底层写入",value:ByteRateFormatter.bytes(model.totals.writeBytes),glyph:.write)
+            metric("活跃进程 / 文件",value:L10n.number(Int(model.totals.processCount)) + " / " + L10n.number(Int(model.totals.fileCount)),glyph:.layers)
+            metric("平均读取 / 写入",value:averageText,glyph:.overview)
             HStack(spacing:InstrumentDesign.Spacing.related) {
                 Image(systemName:"waveform.path").font(.system(size:13,weight:.semibold))
                     .foregroundStyle(.secondary).frame(width:22,height:22)
@@ -325,7 +328,7 @@ struct DiskTraceReportView: View {
                 }
                 .frame(maxWidth:.infinity,alignment:.leading)
             }
-            metric("元数据事件 / 字节未知事件",value:L10n.number(Int(model.totals.metadataEvents)) + " / " + L10n.number(Int(model.totals.unknownBytes)),glyph:.document,color:.secondary)
+            metric("元数据事件 / 字节未知事件",value:L10n.number(Int(model.totals.metadataEvents)) + " / " + L10n.number(Int(model.totals.unknownBytes)),glyph:.document)
         }
         .glassSurface()
         .redacted(reason:model.loading ? .placeholder : [])
@@ -347,8 +350,8 @@ struct DiskTraceReportView: View {
         }
             .buttonStyle(.plain).disabled(peak == nil).help(L10n.text("查看峰值时间段"))
     }
-    private func metric(_ key:String,value:String,glyph:InstrumentGlyph,color:Color) -> some View {
-        MetricValue(title:key,value:value,glyph:glyph,color:color)
+    private func metric(_ key:String,value:String,glyph:InstrumentGlyph) -> some View {
+        MetricValue(title:key,value:value,glyph:glyph)
     }
     private func topList(_ key:String,items:[DiskTraceRank],dimension:DiskTraceQuery.Dimension,read:Bool) -> some View {
         VStack(alignment:.leading,spacing:InstrumentDesign.Spacing.related) {
@@ -670,9 +673,9 @@ struct DiskTraceReportView: View {
                     Text(L10n.date(selected.first,date:.omitted,time:.standard) + " – " + L10n.date(selected.last,date:.omitted,time:.standard))
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
-                        metric("读取",value:ByteRateFormatter.bytes(model.detailLoading ? selected.readBytes : model.detailTotals.readBytes),glyph:.read,color:InstrumentDesign.ColorRole.diskRead)
+                        metric("读取",value:ByteRateFormatter.bytes(model.detailLoading ? selected.readBytes : model.detailTotals.readBytes),glyph:.read)
                         Spacer()
-                        metric("写入",value:ByteRateFormatter.bytes(model.detailLoading ? selected.writeBytes : model.detailTotals.writeBytes),glyph:.write,color:InstrumentDesign.ColorRole.diskWrite)
+                        metric("写入",value:ByteRateFormatter.bytes(model.detailLoading ? selected.writeBytes : model.detailTotals.writeBytes),glyph:.write)
                     }
                     chart(model.detailPoints).frame(height:100)
                         .overlay { if model.detailLoading { ProgressView().controlSize(.small) } }

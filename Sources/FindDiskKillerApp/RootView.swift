@@ -203,18 +203,11 @@ struct RootView: View {
             navigation.select(destination)
         } label: {
             HStack(spacing: 9) {
-                glyph.icon(18, weight: 1.9)
-                    .foregroundStyle(selected ? InstrumentInk.onPrimary : InstrumentInk.secondary)
-                    .frame(width: 26, height: 26)
-                    .background {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(LinearGradient(colors: [InstrumentInk.accent, InstrumentInk.primaryButton],
-                                                 startPoint: .top, endPoint: .bottom))
-                            .opacity(selected ? 1 : 0)
-                            .scaleEffect(selected || reduced ? 1 : 0.75)
-                    }
+                glyph.illustration(25)
+                    .scaleEffect(selected && !reduced ? 1.04 : 1)
                     .animation(reduced ? nil : InstrumentDesign.Motion.selection, value: selected)
-                Text(title).lineLimit(1).font(.system(size: 14, weight: selected ? .semibold : .medium))
+                Text(title).lineLimit(1).minimumScaleFactor(0.8)
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
             }
             .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
             .padding(.horizontal, 9).contentShape(Rectangle())
@@ -330,7 +323,7 @@ private struct NavigationRowStyle: ButtonStyle {
             .foregroundStyle(InstrumentInk.strong)
             .background {
                 if selected {
-                    shape.fill(InstrumentInk.selection.opacity(0.88))
+                    shape.fill(InstrumentInk.strong.opacity(0.073))
                         .overlay(shape.strokeBorder(InstrumentInk.accent.opacity(0.10), lineWidth: 0.75))
                         .matchedGeometryEffect(id: group, in: namespace, properties: .position)
                 }
@@ -495,7 +488,7 @@ private struct AboutPagePlaceholder: View {
                     }
                     .padding(18)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .instrumentSurface(elevated: true, tint: InstrumentInk.accent)
+                    .instrumentSurface(elevated: true)
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text(L10n.text("软件更新"))

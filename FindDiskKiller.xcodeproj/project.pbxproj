@@ -9,10 +9,13 @@
 /* Begin PBXBuildFile section */
 		00C1D5E27BB022A10F70DEBE /* orbstack.png in Resources */ = {isa = PBXBuildFile; fileRef = BA039CEDA83F9EC8D7B6A627 /* orbstack.png */; };
 		00DB70BFE84CE7FAD112B3EE /* flutter.png in Resources */ = {isa = PBXBuildFile; fileRef = BD70110116C4082DD9AD9BBC /* flutter.png */; };
+		0290C6FD286EA2FF04C1CC80 /* fdk-stop.svg in Resources */ = {isa = PBXBuildFile; fileRef = 1B9C0E230D95EF5594039FDE /* fdk-stop.svg */; };
 		0295A5385D56C6171809EC3E /* wechat.png in Resources */ = {isa = PBXBuildFile; fileRef = 5F74D2AF49B2D5AF899D2326 /* wechat.png */; };
+		07A2A4C539D64221618B6B25 /* fdk-guard.svg in Resources */ = {isa = PBXBuildFile; fileRef = 96757583A694EE8CDC692868 /* fdk-guard.svg */; };
 		083B5AB87DE7A92DA127BBC6 /* cursor.png in Resources */ = {isa = PBXBuildFile; fileRef = E3BED265DCF26099E08A9A24 /* cursor.png */; };
 		08EC8E6CD62A8E5E0A03E617 /* StorageMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A31940C062C714728E9ACF6 /* StorageMapView.swift */; };
 		0979572E0A5DF2D9EC840C36 /* AgentStorageQualityViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2848171CEE38313F3FC594EC /* AgentStorageQualityViews.swift */; };
+		0B8C3060D80437D33B1C73A3 /* fdk-package.svg in Resources */ = {isa = PBXBuildFile; fileRef = BF22EDA29A88BAA0588444A3 /* fdk-package.svg */; };
 		0BF72A97E14D560899446FE7 /* hugging-face.svg in Resources */ = {isa = PBXBuildFile; fileRef = E2CF09B58954D3BD9B37DEF3 /* hugging-face.svg */; };
 		0D038FBBFAB840CA5B700A07 /* android-studio.png in Resources */ = {isa = PBXBuildFile; fileRef = A1D7364ADF2C7292F450C2D2 /* android-studio.png */; };
 		0EC58EBC8A4E8023630787D3 /* ProcessDetailOverview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9079EFE2C4AFE05113320F7 /* ProcessDetailOverview.swift */; };
@@ -25,18 +28,22 @@
 		149AD03F0F95F5953BC2472D /* THIRD_PARTY_ASSETS.md in Resources */ = {isa = PBXBuildFile; fileRef = DEAF50A4052D9A28723D4E58 /* THIRD_PARTY_ASSETS.md */; };
 		1588B1797D686E5BB19F201C /* DiskTraceReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6690AF05570023983EEEC03 /* DiskTraceReportView.swift */; };
 		16018BAD5CCCDC7D193BA0FF /* AppActivationPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 256499511F300BBD1F551B1C /* AppActivationPolicy.swift */; };
+		185BBA7DE4A6B61EBB7752EB /* fdk-timeline.svg in Resources */ = {isa = PBXBuildFile; fileRef = 3D829F77D10B6C6BEDC069C7 /* fdk-timeline.svg */; };
 		186B2845B43A160E1BB8DCA7 /* UIResponsivenessTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13D63D1D69FE5624ED5B0049 /* UIResponsivenessTrace.swift */; };
 		19F62AA80D76842B4D140EE5 /* StorageCompositionLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B2A22723073382BB474C869 /* StorageCompositionLayout.swift */; };
 		19FCDDB2AA637CDD52DA6F32 /* cursor.svg in Resources */ = {isa = PBXBuildFile; fileRef = 263006ED04FEF0DAF44F59D8 /* cursor.svg */; };
 		1B0A7FAD87280D6DC50EC2E1 /* homebrew.svg in Resources */ = {isa = PBXBuildFile; fileRef = 4609A99BC7410C2E40E36477 /* homebrew.svg */; };
+		1BE094C7C2462EEC843878E7 /* fdk-lens.svg in Resources */ = {isa = PBXBuildFile; fileRef = 2DB397DAAF01ACB6DFBB1D2F /* fdk-lens.svg */; };
 		1BFD6A0C548294189B5161F1 /* FindDiskKillerCore in Frameworks */ = {isa = PBXBuildFile; productRef = DF40BF11AB711252275ECD86 /* FindDiskKillerCore */; };
 		1CC53FECBD70635FF55D7C52 /* lm-studio.png in Resources */ = {isa = PBXBuildFile; fileRef = 88DD0C8C3A00DC7D1E877A1A /* lm-studio.png */; };
 		1CF94FEA1AAD695571D07FC2 /* AgentStorageBatchCleanupSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43B4192B923BB2DCC2EDE4B6 /* AgentStorageBatchCleanupSheet.swift */; };
 		1E2FA69EBE3D6F52D819A016 /* docker.png in Resources */ = {isa = PBXBuildFile; fileRef = F7EDED53B2EF91B59253BF61 /* docker.png */; };
 		20DE10DF67C9B9AF86A4F08A /* ProcessKnowledge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03A020A758E12C4DAB2BFC75 /* ProcessKnowledge.swift */; };
 		219EF59AC00AE7C2C2120ECF /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9C6395DD47BA997FEC4C203 /* main.swift */; };
+		22377468FE7CB5FE2F682489 /* fdk-watch.svg in Resources */ = {isa = PBXBuildFile; fileRef = F4101066DF03A9451441F757 /* fdk-watch.svg */; };
 		22B2BF217CFE624A427D1B66 /* StorageInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FCBCAA5D4CF552922BE333E /* StorageInspector.swift */; };
 		24785A3A48032270D42A5699 /* AgentStorageOfficialCleanupAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4818B06BC95ADCCD74173C94 /* AgentStorageOfficialCleanupAdapters.swift */; };
+		248F78560E15277A04567ADF /* fdk-scan.svg in Resources */ = {isa = PBXBuildFile; fileRef = 3858F500CEE0B4524E35315F /* fdk-scan.svg */; };
 		24D4368BD68F8C55E3C018DC /* jetbrains.svg in Resources */ = {isa = PBXBuildFile; fileRef = 61E8F85F3D9BF1E38DC25445 /* jetbrains.svg */; };
 		257865D344146051C9293ADA /* DiskTraceExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8357C11916C8FFFD0B8C2AA4 /* DiskTraceExporter.swift */; };
 		25F5F0D9B0CF83F5DF35FAB8 /* OverviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B45AA78FCDDF1D3E2E56551 /* OverviewView.swift */; };
@@ -56,18 +63,24 @@
 		3A0561811B6D242B8FDAC73C /* MonitorChart.swift in Sources */ = {isa = PBXBuildFile; fileRef = 095D33516AF500CF80F1DB90 /* MonitorChart.swift */; };
 		3A9F507E693C8BAE6490EB0E /* cocoapods.png in Resources */ = {isa = PBXBuildFile; fileRef = 058244E842029E4145FBC9BF /* cocoapods.png */; };
 		3AB42A16B49F82400C7FF300 /* AgentStorageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B6407D04086DD337BBFE898 /* AgentStorageView.swift */; };
+		3BFDECB62001E00B67E45883 /* fdk-branch.svg in Resources */ = {isa = PBXBuildFile; fileRef = 4C181CD21F0A716CE7163187 /* fdk-branch.svg */; };
 		3F002AD4B37A468C2B7BB4C6 /* bun.png in Resources */ = {isa = PBXBuildFile; fileRef = FB7411C79DAE72E455833BE9 /* bun.png */; };
+		4029C0C8288DDA7621E36DAA /* fdk-memory.svg in Resources */ = {isa = PBXBuildFile; fileRef = CD846A58A1817A4FAF89C31A /* fdk-memory.svg */; };
 		4069BD1E72DDE99FFE0AA115 /* StorageSourceExperience.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB7197A34B2272E898203959 /* StorageSourceExperience.swift */; };
+		40A9FCCA6CF0D35443D286BA /* fdk-transfer.svg in Resources */ = {isa = PBXBuildFile; fileRef = 676600D84BBE6DC7CBF5ED75 /* fdk-transfer.svg */; };
 		410E72B6FCD9EE1B23D7B8A7 /* gradle.svg in Resources */ = {isa = PBXBuildFile; fileRef = 52E9471E51D75149501B374F /* gradle.svg */; };
+		41C724F3BC93ACA7C26D032D /* fdk-folder.svg in Resources */ = {isa = PBXBuildFile; fileRef = 1791BD6842C189875027D845 /* fdk-folder.svg */; };
 		425B2A63CA5AC79EF260C25C /* WorkspaceRepositoriesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B538047244D296088473758E /* WorkspaceRepositoriesView.swift */; };
 		470283ADBDA4D924EF6182CF /* colima.png in Resources */ = {isa = PBXBuildFile; fileRef = ABCA3D125193E7159390D038 /* colima.png */; };
 		48B736043651BC14C0444EDC /* swift.png in Resources */ = {isa = PBXBuildFile; fileRef = 0A391DBFEEAA549FF5CF6BC1 /* swift.png */; };
 		48BB3BA5EE8214B73A06CE55 /* RepositoryAccessAuthorization.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5469758F79679C8385146301 /* RepositoryAccessAuthorization.swift */; };
+		48DA7EBF04313059B70274DA /* fdk-write.svg in Resources */ = {isa = PBXBuildFile; fileRef = 6C56B9C0212437DBEE9D22EA /* fdk-write.svg */; };
 		49A3C31BC73263EBCCD5F5F7 /* FindDiskKillerNodeRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 0259DB70CBFEB5BF4CC58FFA /* FindDiskKillerNodeRuntime */; };
 		4C0DE85EF0F1D2DBE1BCE566 /* xcode.png in Resources */ = {isa = PBXBuildFile; fileRef = 23796DF1553F0D104683CE6B /* xcode.png */; };
 		4DC9698BA70097105ED29FBC /* python.svg in Resources */ = {isa = PBXBuildFile; fileRef = 022649D5F4C40685AF327583 /* python.svg */; };
 		4E5B5EE5D03E588C2834CF89 /* xcode.svg in Resources */ = {isa = PBXBuildFile; fileRef = B3439FC452E8B3EA0BA1AF82 /* xcode.svg */; };
 		4F55C539B0DCFB72B948CB3D /* UpdaterSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE55FF164FA95751B15D33DF /* UpdaterSettingsSection.swift */; };
+		4FD51E7CDF1D6F7B36793B00 /* fdk-chip.svg in Resources */ = {isa = PBXBuildFile; fileRef = 6799E40919334B1EE284A2DB /* fdk-chip.svg */; };
 		51F0F97867C0B604F0FDCD71 /* ToolBrand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 393BB705BF3C65729C897458 /* ToolBrand.swift */; };
 		53876D451A4594C01FB8550C /* FindDiskKillerTraceProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = C4C6752601A90F75FCAC330C /* FindDiskKillerTraceProtocol */; };
 		54D0F008039F54C3663432B9 /* StorageExplorerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73C9C81D1E99E9C2FCE72500 /* StorageExplorerModel.swift */; };
@@ -81,12 +94,15 @@
 		5EC6BA25BB3F0285FB8C356E /* qq.svg in Resources */ = {isa = PBXBuildFile; fileRef = 18EDAC3D0A93DA4E2DD62A23 /* qq.svg */; };
 		5F965753DF164C8EB99A3290 /* brave-browser.svg in Resources */ = {isa = PBXBuildFile; fileRef = EBD7ADBDD3E4B1BCD596754D /* brave-browser.svg */; };
 		6044072B4F0C0F6CEE03030C /* pi.png in Resources */ = {isa = PBXBuildFile; fileRef = 51BC5E4EAF598937447B810F /* pi.png */; };
+		60943A66D2C45B0BEA2D17DD /* fdk-scope.svg in Resources */ = {isa = PBXBuildFile; fileRef = AF69D5095A5BAE7643EBC6E2 /* fdk-scope.svg */; };
 		60FBDF8CE690926784724D9B /* codex-openai.png in Resources */ = {isa = PBXBuildFile; fileRef = D8EBB20F5BF3CF0CE623067C /* codex-openai.png */; };
 		61564FA8A1037BE920518107 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 195FD2EA225982A5C2A7D542 /* RootView.swift */; };
 		61C51F635F2288A47E2B3CB8 /* FileAccessTraceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F0023EE9E80BF9FD710B334 /* FileAccessTraceStore.swift */; };
+		62E00264B9F4C4F3C26FA543 /* fdk-adjust.svg in Resources */ = {isa = PBXBuildFile; fileRef = 35EF53D9BCA1F0F41FCC66C1 /* fdk-adjust.svg */; };
 		637D211852418B91C1401A64 /* firefox-browser.png in Resources */ = {isa = PBXBuildFile; fileRef = B1B0E4370043386BC8804808 /* firefox-browser.png */; };
 		63A8B39EC43A36746881B3D5 /* StorageMapActivityEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5254BC486071EDA7094E8E7 /* StorageMapActivityEffects.swift */; };
 		63EED12F3B54FC0864C59DD7 /* pnpm-light.png in Resources */ = {isa = PBXBuildFile; fileRef = 2F28B4027BA09B233B062E37 /* pnpm-light.png */; };
+		65474086A3897D5D5B52E7ED /* fdk-inbox-page.svg in Resources */ = {isa = PBXBuildFile; fileRef = 9F48B56295C208884532F83A /* fdk-inbox-page.svg */; };
 		67B4F1DFD79969033006C3EB /* chrome.png in Resources */ = {isa = PBXBuildFile; fileRef = 3E2CE88FCDF074ED2A74C15A /* chrome.png */; };
 		6856961C6AD87CA6359CBCA8 /* npm.svg in Resources */ = {isa = PBXBuildFile; fileRef = CACA7EF9AC852657B16B3DA6 /* npm.svg */; };
 		69BF51EA97AD722934283F03 /* HistoryTrendChart.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10C6565E5CC5D4A39D52770 /* HistoryTrendChart.swift */; };
@@ -94,16 +110,22 @@
 		69DE15BFFFE9A65BE01AC913 /* javascript.svg in Resources */ = {isa = PBXBuildFile; fileRef = 02283EDE000ED486F8DBA1A2 /* javascript.svg */; };
 		6BDE5C9BC75A644419D3406E /* StorageMapFirstRunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66EE63E6F7899F3E16018B73 /* StorageMapFirstRunView.swift */; };
 		6F0819E5AB8F3C3F1DAAA753 /* pnpm.png in Resources */ = {isa = PBXBuildFile; fileRef = 869F31AD6F7AED0595FCC3C5 /* pnpm.png */; };
+		6F30D1A8502B7891923D23DC /* fdk-archive.svg in Resources */ = {isa = PBXBuildFile; fileRef = 926DFEF58AEB8D57F408E0C4 /* fdk-archive.svg */; };
 		6F9B10E4EC015711CB129786 /* rust.svg in Resources */ = {isa = PBXBuildFile; fileRef = C495EABAFF224220AB8FB2AF /* rust.svg */; };
 		6FAA25ADF161FF87512D5E0D /* cocoapods.svg in Resources */ = {isa = PBXBuildFile; fileRef = CC46870FAD953D9ECD802A09 /* cocoapods.svg */; };
 		6FD59787974F95069F701653 /* HistoryReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4555CB0F323A2704AA5AC37B /* HistoryReportView.swift */; };
+		70FE3EC3A7440BEED538A3F2 /* fdk-history.svg in Resources */ = {isa = PBXBuildFile; fileRef = 65DCA36CAED6A893EEC57ADC /* fdk-history.svg */; };
 		719DFE8A7DDB440E9EB95BC4 /* microsoft-edge.png in Resources */ = {isa = PBXBuildFile; fileRef = CD0087B50D7FDEB4A39473C7 /* microsoft-edge.png */; };
+		71A2165378B9C95FB3A657AC /* fdk-terminal.svg in Resources */ = {isa = PBXBuildFile; fileRef = C4783C9177918262BF73B437 /* fdk-terminal.svg */; };
 		73B601FE31DD568185F3CC2A /* StorageResourceCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9EFE154D0FA5B35DA20055B /* StorageResourceCleanup.swift */; };
 		748FE6B961DAC2B345019017 /* wechat.svg in Resources */ = {isa = PBXBuildFile; fileRef = F2F2E33199EAF1470BBCA080 /* wechat.svg */; };
 		74DB83B6B7129EE97C114666 /* HistoryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EF3EB111170248B28B520DE /* HistoryModel.swift */; };
 		759D9FE427AD87D4F6A89A31 /* uv.svg in Resources */ = {isa = PBXBuildFile; fileRef = 38D7358F97FCEFBADD36DD84 /* uv.svg */; };
+		76F3E881744DDB5455D19853 /* fdk-read.svg in Resources */ = {isa = PBXBuildFile; fileRef = 7F4FEA05C9524E2A0F3A328E /* fdk-read.svg */; };
 		780A5E1EC904EA5BFF7138E3 /* claude-code.svg in Resources */ = {isa = PBXBuildFile; fileRef = 19522173F0ADEF7848BBB1F9 /* claude-code.svg */; };
 		7A7774EA60797A2624C986C7 /* ClaudeNodeRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05253D9B2F9FCF32F7C0961D /* ClaudeNodeRuntime.swift */; };
+		834FED8C139A4991205905F5 /* fdk-storage.svg in Resources */ = {isa = PBXBuildFile; fileRef = 046F88BA77B6BED2A4A53062 /* fdk-storage.svg */; };
+		857454AD6405628D635714B9 /* fdk-search-drive.svg in Resources */ = {isa = PBXBuildFile; fileRef = AB7370FB392EE4B5B5CED089 /* fdk-search-drive.svg */; };
 		85D2BDA3102CAF467C9F77BA /* Localization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8784670E78734B9A225A4E8 /* Localization.swift */; };
 		88A07FA7D55A25EE84B1E769 /* DirectoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 013B91EA6CB6A6235798F5F7 /* DirectoryView.swift */; };
 		88E0F284202D12A814C27170 /* StorageExplorerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1F70F84C6B8F475996842D0 /* StorageExplorerView.swift */; };
@@ -114,28 +136,35 @@
 		8E41D0C7545253171C96A23B /* UpdateCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8691F9AB17FBDB37EFD2B719 /* UpdateCoordinator.swift */; };
 		8F8B649AC987F0A2AADB68FD /* pnpm.svg in Resources */ = {isa = PBXBuildFile; fileRef = 8EBE7E01BFA1582619CCC542 /* pnpm.svg */; };
 		902357DD1DE479915EBABC8E /* pi.svg in Resources */ = {isa = PBXBuildFile; fileRef = B0D482B2698EA41AA7727CA0 /* pi.svg */; };
+		9188400AC70D57644E409FFA /* fdk-apps.svg in Resources */ = {isa = PBXBuildFile; fileRef = BA26DC07797D775456B01A2A /* fdk-apps.svg */; };
 		91CDE89EC1FDB4909FD6CF46 /* apache-maven.svg in Resources */ = {isa = PBXBuildFile; fileRef = 92227AD464410BDC9BD99E18 /* apache-maven.svg */; };
 		92423EFDA7C7F70DB26643E1 /* cmake.svg in Resources */ = {isa = PBXBuildFile; fileRef = F2755AE6D41471231FE4B089 /* cmake.svg */; };
 		94D25E6150FA69C66FED90CE /* flutter.svg in Resources */ = {isa = PBXBuildFile; fileRef = 0EEA395265754C4C1B036557 /* flutter.svg */; };
+		9817D97C2480FC457685CB22 /* fdk-cleanup.svg in Resources */ = {isa = PBXBuildFile; fileRef = A3950654555A2D605E1AEEA0 /* fdk-cleanup.svg */; };
 		99192C06F8FEEAE121E9322F /* claude-code.png in Resources */ = {isa = PBXBuildFile; fileRef = 68194E3D67F4FC76209C94C2 /* claude-code.png */; };
 		9ADFF4F9F52CAAF7A2DD1DBD /* jetbrains.png in Resources */ = {isa = PBXBuildFile; fileRef = 97110E1233FD77C0EDCBAE2C /* jetbrains.png */; };
 		9B106657CDFEE2530452FBA3 /* apache-maven.png in Resources */ = {isa = PBXBuildFile; fileRef = 045370F7AF09859905AB6034 /* apache-maven.png */; };
 		9DA65F4A10AA2A81637FBC85 /* BrandLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE77A398DCA93D9D1D69BAF1 /* BrandLinks.swift */; };
 		9DBFA880E876DCE18A951185 /* gemini-cli.png in Resources */ = {isa = PBXBuildFile; fileRef = B7ABB0228599A51126EE77C5 /* gemini-cli.png */; };
 		9E3B6D513AAF6D1ECFA54F73 /* FindDiskKillerTraceHelper in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = 129601FEC7DAF3B684090C81 /* FindDiskKillerTraceHelper */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		9E48DD12C6FEC16D6C273E79 /* fdk-document.svg in Resources */ = {isa = PBXBuildFile; fileRef = BFB7781A32846F93E3365F3E /* fdk-document.svg */; };
 		A1A5A345383AD5797E0A9A9D /* FindDiskKillerTraceProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = F12401CDA817FB03FD601CF3 /* FindDiskKillerTraceProtocol */; };
 		A1C3FDAD34E0FB3C685644E4 /* rust.png in Resources */ = {isa = PBXBuildFile; fileRef = A4EF9C93E6D03ECAC78C47B0 /* rust.png */; };
 		A1E5A3106589D01C5AA7F3AF /* turborepo-light.svg in Resources */ = {isa = PBXBuildFile; fileRef = AE299890DC83B59BB70D6AD9 /* turborepo-light.svg */; };
+		A342B5F251C0AC35B7DB8DB2 /* fdk-info.svg in Resources */ = {isa = PBXBuildFile; fileRef = 3AED64323242950C09A153AC /* fdk-info.svg */; };
+		A34777C1D2B0B00C3A4720A2 /* fdk-chat.svg in Resources */ = {isa = PBXBuildFile; fileRef = AF06D2330A0A06E33F54DA56 /* fdk-chat.svg */; };
 		A7122AAFB1F2B47B7CE1E65E /* VolumeAccessTraceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CDA16413AFB50D100FEED41 /* VolumeAccessTraceStore.swift */; };
 		A99E669A9A4E30AC2221D516 /* nodedotjs.png in Resources */ = {isa = PBXBuildFile; fileRef = 542E13541E65A26A41CDA898 /* nodedotjs.png */; };
 		AA71A24339B7FC3D577C0C5A /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 12DB0A40C0A9F3B41FEE5274 /* PrivacyInfo.xcprivacy */; };
 		AB6B15ACF97D052FEB560E14 /* cmake.png in Resources */ = {isa = PBXBuildFile; fileRef = 7BF1812224A2B9C420189384 /* cmake.png */; };
 		AC570A6D98C5B284E6082F2D /* StorageModelLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 767749AF01DE102727274DE7 /* StorageModelLibraryView.swift */; };
+		AC9856F2073DB2D845766FDF /* fdk-inbox-front.svg in Resources */ = {isa = PBXBuildFile; fileRef = 0728D18D1C38B1CD5DD117CB /* fdk-inbox-front.svg */; };
 		AD2D93837D3F22D35029747C /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = 8F5A2845DA87F6AFE0572292 /* THIRD_PARTY_NOTICES.md */; };
 		B04737BEAFB04210869827F1 /* gemini-cli.svg in Resources */ = {isa = PBXBuildFile; fileRef = 30D912A1D8086EC1FAA80DAD /* gemini-cli.svg */; };
 		B35C077A3C88C058FA42D8E8 /* DiskTraceReportModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FBF50EA9E8E8129F53AC00A /* DiskTraceReportModel.swift */; };
 		B4132D24B1D12AD584538C19 /* DiskTraceSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1261AF6DD8255349218C4A9E /* DiskTraceSession.swift */; };
 		B7BB4FE35F49F812C3175D94 /* ollama.png in Resources */ = {isa = PBXBuildFile; fileRef = 5AE7E0C3D51F90F1CA56C235 /* ollama.png */; };
+		B7C92137456FFC5C9C06BDEB /* fdk-disc.svg in Resources */ = {isa = PBXBuildFile; fileRef = D3E5F030125AF19D1318D231 /* fdk-disc.svg */; };
 		B7E58B2C6BF309B832A86AA9 /* nodedotjs.svg in Resources */ = {isa = PBXBuildFile; fileRef = 1079ED35D78F72CD5172A5EA /* nodedotjs.svg */; };
 		B878AAEF8FDB35BB9B078B31 /* FileAccessTraceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A3C91E9D097BF60792BFA1D /* FileAccessTraceView.swift */; };
 		B974532CF7564AA95797FE6C /* LoginItemSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01B15E8F0C14456E698603B /* LoginItemSettingsModel.swift */; };
@@ -150,16 +179,19 @@
 		BED81DF72719B8136B7FB922 /* FindDiskKiller.icns in Resources */ = {isa = PBXBuildFile; fileRef = 73D1E9A8CB4ED5D09C2B90D7 /* FindDiskKiller.icns */; };
 		BF7CD4A0BAF9744617F23DAF /* playwright.png in Resources */ = {isa = PBXBuildFile; fileRef = 85F39AFB02629F50349B8199 /* playwright.png */; };
 		C17D460138BAAD4608FB55FC /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 397BF22044FB3F231AE3EF11 /* SettingsView.swift */; };
+		C17FB6946D704DDAE25B667B /* fdk-external.svg in Resources */ = {isa = PBXBuildFile; fileRef = 1ACD6645C00C2640492F7E03 /* fdk-external.svg */; };
 		C2548A5C5174C095831750DF /* ollama.svg in Resources */ = {isa = PBXBuildFile; fileRef = 5A2D6E96C93C4B75ECB3F97E /* ollama.svg */; };
 		C4820E5A1783ACFEC535D048 /* turborepo.png in Resources */ = {isa = PBXBuildFile; fileRef = E2FBF6D2061649AD34D7DE99 /* turborepo.png */; };
 		C51E33E97B8C49192E2349BC /* com.jianyintang.FindDiskKiller.TraceHelper.v2.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = 9C7843C051E1DAA0FFE4379D /* com.jianyintang.FindDiskKiller.TraceHelper.v2.plist */; };
 		C58B53F593260693F3CBADD7 /* ProcessHoverCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C5B6D633FF601F496BFED97 /* ProcessHoverCard.swift */; };
 		C772EC62D6B01DB70ADAD2B1 /* yarn.svg in Resources */ = {isa = PBXBuildFile; fileRef = 23EB880B45D2DDB7CEDDD1A1 /* yarn.svg */; };
 		C7E862A10ACA9CC08395235D /* podman.svg in Resources */ = {isa = PBXBuildFile; fileRef = 200053F2C1C0330D1C8DE08B /* podman.svg */; };
+		C91A218F7F33B25850908C00 /* fdk-media.svg in Resources */ = {isa = PBXBuildFile; fileRef = EA452743828A2083257C79FD /* fdk-media.svg */; };
 		C99D4A2498F9CBD92C5F689B /* pnpm-light.svg in Resources */ = {isa = PBXBuildFile; fileRef = 77094F32AFE82C8CBC1118D0 /* pnpm-light.svg */; };
 		CB385437F19C8B95DB52B8A0 /* FindDiskKillerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B5425128EC43659859EFFB0 /* FindDiskKillerApp.swift */; };
 		D0A8D71D76378EF81F9CC8B2 /* microsoft-edge.svg in Resources */ = {isa = PBXBuildFile; fileRef = 9FF21D948283C6A796CB638D /* microsoft-edge.svg */; };
 		D13AE54F2957B4238E2008D4 /* com.jianyintang.FindDiskKiller.TraceHelper.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = 0EC9EF0D9A07E6D818C8D2BF /* com.jianyintang.FindDiskKiller.TraceHelper.plist */; };
+		D203FEBD233C84ABA91B14C1 /* fdk-inbox-back.svg in Resources */ = {isa = PBXBuildFile; fileRef = 681634054090B60B9F0700D6 /* fdk-inbox-back.svg */; };
 		D4144CB3FD93B60EF73AD0F0 /* homebrew.png in Resources */ = {isa = PBXBuildFile; fileRef = 22D35B1C6679AEC7445BD023 /* homebrew.png */; };
 		D6D57F64F9DC58CE58EE77EE /* turborepo-light.png in Resources */ = {isa = PBXBuildFile; fileRef = 2F8F0650ACBA50DD3046650F /* turborepo-light.png */; };
 		D8E39C8B0F6523922443851B /* MenuBarPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5CA4BCE3E2500A9F4B1027 /* MenuBarPanel.swift */; };
@@ -172,10 +204,14 @@
 		E406CB64D2EFDD6A2EC41CB4 /* playwright.svg in Resources */ = {isa = PBXBuildFile; fileRef = 28DA063FBFACF5CBA94D282F /* playwright.svg */; };
 		E59CA58612FC6FBA781EA7A4 /* AgentStorageCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2B7CDE4FFBC48FA99A96EE0 /* AgentStorageCleanup.swift */; };
 		E5BD6E0513E34D1391173CCC /* docker.svg in Resources */ = {isa = PBXBuildFile; fileRef = 631471341300812FE3FB2BAC /* docker.svg */; };
+		E6129ABCCBD0958BA754BBFC /* fdk-shield.svg in Resources */ = {isa = PBXBuildFile; fileRef = 152B1E4AD6C1FFB7B01FA9E1 /* fdk-shield.svg */; };
+		E6BA9B574856C65473F9B9C4 /* fdk-layers.svg in Resources */ = {isa = PBXBuildFile; fileRef = 1A1FB2BC18608820FDBC4779 /* fdk-layers.svg */; };
 		E6FCA09BE8C3053E7B217F7B /* nuxt.svg in Resources */ = {isa = PBXBuildFile; fileRef = 9DFA3C21BAD092DC76B9EA28 /* nuxt.svg */; };
+		E7D5F6FA0FA235D971562515 /* fdk-projects.svg in Resources */ = {isa = PBXBuildFile; fileRef = 1AFAE13BC7109F1E7106F63B /* fdk-projects.svg */; };
 		E8238B6BCE66A83337E61072 /* uv.png in Resources */ = {isa = PBXBuildFile; fileRef = FC8C4F6EDD8720EEC345024D /* uv.png */; };
 		EC249E190109F76E7790D340 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 710BED35EF73FDAAD7FBB024 /* Localizable.strings */; };
 		EC72CA4E6E3B8222A0BBB747 /* SnapshotCacheWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06CF61D4CBEE3ACB29380FA1 /* SnapshotCacheWriter.swift */; };
+		ECA3A89E49AE30BB023792AF /* fdk-monitor.svg in Resources */ = {isa = PBXBuildFile; fileRef = 2BDEA6718DA259225DEDB0AC /* fdk-monitor.svg */; };
 		ED209ED3CF45CF9917F29283 /* python.png in Resources */ = {isa = PBXBuildFile; fileRef = 4C2759D16DC408C86467A71D /* python.png */; };
 		EF6DAE39F8F645F6BAFD409D /* visual-studio-code.svg in Resources */ = {isa = PBXBuildFile; fileRef = 9CCF4C4802F98049BEF44A66 /* visual-studio-code.svg */; };
 		F0648B4B7F83BCD309BF5AAC /* StorageInsights.swift in Sources */ = {isa = PBXBuildFile; fileRef = 703D7CDE24B9E1B6E250567E /* StorageInsights.swift */; };
@@ -186,7 +222,9 @@
 		F5E7955B1A19F150460C4A82 /* SharedComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B41A166BB33A1EC2CC01A3B7 /* SharedComponents.swift */; };
 		F5E8B4AA33295C07BCE0F750 /* AboutPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4774912235CC4A05F06D35F7 /* AboutPage.swift */; };
 		F7658E946A5B496036ED45DA /* AgentStorageModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4553CEB12FD65DB0D81627E2 /* AgentStorageModel.swift */; };
+		F932FA1313718E4E8B51DD69 /* fdk-clock.svg in Resources */ = {isa = PBXBuildFile; fileRef = 8E8A779FF9AC194953DB1EEB /* fdk-clock.svg */; };
 		F9330F09999DF74A07CFD4C2 /* AppRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = F233B95DF10CF40F0DE7228B /* AppRuntime.swift */; };
+		F9D3A3490C762B22B33CBFC7 /* fdk-model.svg in Resources */ = {isa = PBXBuildFile; fileRef = D2F9321727F3BB4CD0EB783B /* fdk-model.svg */; };
 		FA64CAF12CFFF37C9F591513 /* TraceHelperController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51F7C0EAECA734CA262A07EC /* TraceHelperController.swift */; };
 		FF27C42E9D138EB43C94AE62 /* safari.png in Resources */ = {isa = PBXBuildFile; fileRef = 421561DDE0D631F811076282 /* safari.png */; };
 		FFA5101FFDDD2BC817A0C4FE /* visual-studio-code.png in Resources */ = {isa = PBXBuildFile; fileRef = 06827602E4C91388AFA9C8C1 /* visual-studio-code.png */; };
@@ -251,12 +289,14 @@
 		02283EDE000ED486F8DBA1A2 /* javascript.svg */ = {isa = PBXFileReference; path = javascript.svg; sourceTree = "<group>"; };
 		03A020A758E12C4DAB2BFC75 /* ProcessKnowledge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessKnowledge.swift; sourceTree = "<group>"; };
 		045370F7AF09859905AB6034 /* apache-maven.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "apache-maven.png"; sourceTree = "<group>"; };
+		046F88BA77B6BED2A4A53062 /* fdk-storage.svg */ = {isa = PBXFileReference; path = "fdk-storage.svg"; sourceTree = "<group>"; };
 		0498F8A849C9CC809CFD1580 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		04A7966706E952F64F3F123A /* go.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = go.png; sourceTree = "<group>"; };
 		05253D9B2F9FCF32F7C0961D /* ClaudeNodeRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeNodeRuntime.swift; sourceTree = "<group>"; };
 		058244E842029E4145FBC9BF /* cocoapods.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = cocoapods.png; sourceTree = "<group>"; };
 		06827602E4C91388AFA9C8C1 /* visual-studio-code.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "visual-studio-code.png"; sourceTree = "<group>"; };
 		06CF61D4CBEE3ACB29380FA1 /* SnapshotCacheWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotCacheWriter.swift; sourceTree = "<group>"; };
+		0728D18D1C38B1CD5DD117CB /* fdk-inbox-front.svg */ = {isa = PBXFileReference; path = "fdk-inbox-front.svg"; sourceTree = "<group>"; };
 		095D33516AF500CF80F1DB90 /* MonitorChart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorChart.swift; sourceTree = "<group>"; };
 		0A391DBFEEAA549FF5CF6BC1 /* swift.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = swift.png; sourceTree = "<group>"; };
 		0EC9EF0D9A07E6D818C8D2BF /* com.jianyintang.FindDiskKiller.TraceHelper.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = com.jianyintang.FindDiskKiller.TraceHelper.plist; sourceTree = "<group>"; };
@@ -267,9 +307,15 @@
 		129601FEC7DAF3B684090C81 /* FindDiskKillerTraceHelper */ = {isa = PBXFileReference; includeInIndex = 0; path = FindDiskKillerTraceHelper; sourceTree = BUILT_PRODUCTS_DIR; };
 		12DB0A40C0A9F3B41FEE5274 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		13D63D1D69FE5624ED5B0049 /* UIResponsivenessTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIResponsivenessTrace.swift; sourceTree = "<group>"; };
+		152B1E4AD6C1FFB7B01FA9E1 /* fdk-shield.svg */ = {isa = PBXFileReference; path = "fdk-shield.svg"; sourceTree = "<group>"; };
+		1791BD6842C189875027D845 /* fdk-folder.svg */ = {isa = PBXFileReference; path = "fdk-folder.svg"; sourceTree = "<group>"; };
 		18EDAC3D0A93DA4E2DD62A23 /* qq.svg */ = {isa = PBXFileReference; path = qq.svg; sourceTree = "<group>"; };
 		19522173F0ADEF7848BBB1F9 /* claude-code.svg */ = {isa = PBXFileReference; path = "claude-code.svg"; sourceTree = "<group>"; };
 		195FD2EA225982A5C2A7D542 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		1A1FB2BC18608820FDBC4779 /* fdk-layers.svg */ = {isa = PBXFileReference; path = "fdk-layers.svg"; sourceTree = "<group>"; };
+		1ACD6645C00C2640492F7E03 /* fdk-external.svg */ = {isa = PBXFileReference; path = "fdk-external.svg"; sourceTree = "<group>"; };
+		1AFAE13BC7109F1E7106F63B /* fdk-projects.svg */ = {isa = PBXFileReference; path = "fdk-projects.svg"; sourceTree = "<group>"; };
+		1B9C0E230D95EF5594039FDE /* fdk-stop.svg */ = {isa = PBXFileReference; path = "fdk-stop.svg"; sourceTree = "<group>"; };
 		1CDA16413AFB50D100FEED41 /* VolumeAccessTraceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeAccessTraceStore.swift; sourceTree = "<group>"; };
 		1F0023EE9E80BF9FD710B334 /* FileAccessTraceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileAccessTraceStore.swift; sourceTree = "<group>"; };
 		1FBF50EA9E8E8129F53AC00A /* DiskTraceReportModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskTraceReportModel.swift; sourceTree = "<group>"; };
@@ -287,21 +333,27 @@
 		2AE2C72C29AC873DFFB8D4F2 /* firefox-browser.svg */ = {isa = PBXFileReference; path = "firefox-browser.svg"; sourceTree = "<group>"; };
 		2B2A22723073382BB474C869 /* StorageCompositionLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageCompositionLayout.swift; sourceTree = "<group>"; };
 		2B6407D04086DD337BBFE898 /* AgentStorageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStorageView.swift; sourceTree = "<group>"; };
+		2BDEA6718DA259225DEDB0AC /* fdk-monitor.svg */ = {isa = PBXFileReference; path = "fdk-monitor.svg"; sourceTree = "<group>"; };
 		2CD437307D2C3FFC14DBC510 /* AppNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppNavigation.swift; sourceTree = "<group>"; };
 		2D04D65D8C56156D6E94D63A /* gradle.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = gradle.png; sourceTree = "<group>"; };
+		2DB397DAAF01ACB6DFBB1D2F /* fdk-lens.svg */ = {isa = PBXFileReference; path = "fdk-lens.svg"; sourceTree = "<group>"; };
 		2E4F31444D331C3EA7FFE338 /* HistoryReportExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryReportExporter.swift; sourceTree = "<group>"; };
 		2F28B4027BA09B233B062E37 /* pnpm-light.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "pnpm-light.png"; sourceTree = "<group>"; };
 		2F8F0650ACBA50DD3046650F /* turborepo-light.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "turborepo-light.png"; sourceTree = "<group>"; };
 		2FCBCAA5D4CF552922BE333E /* StorageInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageInspector.swift; sourceTree = "<group>"; };
 		30D912A1D8086EC1FAA80DAD /* gemini-cli.svg */ = {isa = PBXFileReference; path = "gemini-cli.svg"; sourceTree = "<group>"; };
 		320FC381850566C463D53793 /* StorageExplorerPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageExplorerPresentation.swift; sourceTree = "<group>"; };
+		35EF53D9BCA1F0F41FCC66C1 /* fdk-adjust.svg */ = {isa = PBXFileReference; path = "fdk-adjust.svg"; sourceTree = "<group>"; };
+		3858F500CEE0B4524E35315F /* fdk-scan.svg */ = {isa = PBXFileReference; path = "fdk-scan.svg"; sourceTree = "<group>"; };
 		38D7358F97FCEFBADD36DD84 /* uv.svg */ = {isa = PBXFileReference; path = uv.svg; sourceTree = "<group>"; };
 		393BB705BF3C65729C897458 /* ToolBrand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolBrand.swift; sourceTree = "<group>"; };
 		397BF22044FB3F231AE3EF11 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		3AED64323242950C09A153AC /* fdk-info.svg */ = {isa = PBXFileReference; path = "fdk-info.svg"; sourceTree = "<group>"; };
 		3BC22ADE865D24FD91FDA1CF /* brave-browser.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "brave-browser.png"; sourceTree = "<group>"; };
 		3BDED8FB2CC79A69D2E701EF /* TraceActivityRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraceActivityRegistry.swift; sourceTree = "<group>"; };
 		3C5B6D633FF601F496BFED97 /* ProcessHoverCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessHoverCard.swift; sourceTree = "<group>"; };
 		3CF7A4DADA55C0E028716EA2 /* android-studio.svg */ = {isa = PBXFileReference; path = "android-studio.svg"; sourceTree = "<group>"; };
+		3D829F77D10B6C6BEDC069C7 /* fdk-timeline.svg */ = {isa = PBXFileReference; path = "fdk-timeline.svg"; sourceTree = "<group>"; };
 		3E2CE88FCDF074ED2A74C15A /* chrome.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = chrome.png; sourceTree = "<group>"; };
 		40F6F2C4267CAE28386F74D2 /* opencode.svg */ = {isa = PBXFileReference; path = opencode.svg; sourceTree = "<group>"; };
 		421561DDE0D631F811076282 /* safari.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = safari.png; sourceTree = "<group>"; };
@@ -313,6 +365,7 @@
 		4774912235CC4A05F06D35F7 /* AboutPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutPage.swift; sourceTree = "<group>"; };
 		4818B06BC95ADCCD74173C94 /* AgentStorageOfficialCleanupAdapters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStorageOfficialCleanupAdapters.swift; sourceTree = "<group>"; };
 		4B5425128EC43659859EFFB0 /* FindDiskKillerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FindDiskKillerApp.swift; sourceTree = "<group>"; };
+		4C181CD21F0A716CE7163187 /* fdk-branch.svg */ = {isa = PBXFileReference; path = "fdk-branch.svg"; sourceTree = "<group>"; };
 		4C2759D16DC408C86467A71D /* python.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = python.png; sourceTree = "<group>"; };
 		4FF7F400F82AF20E6EF00FD4 /* CachedPageHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CachedPageHost.swift; sourceTree = "<group>"; };
 		5047013E4C8F400C85C7575B /* git.svg */ = {isa = PBXFileReference; path = git.svg; sourceTree = "<group>"; };
@@ -333,11 +386,16 @@
 		627F14972104E18E2602514D /* safari.svg */ = {isa = PBXFileReference; path = safari.svg; sourceTree = "<group>"; };
 		631471341300812FE3FB2BAC /* docker.svg */ = {isa = PBXFileReference; path = docker.svg; sourceTree = "<group>"; };
 		6568E687FF296CBF043BF903 /* FindDiskKillerClaudeCleanupHelper */ = {isa = PBXFileReference; includeInIndex = 0; path = FindDiskKillerClaudeCleanupHelper; sourceTree = BUILT_PRODUCTS_DIR; };
+		65DCA36CAED6A893EEC57ADC /* fdk-history.svg */ = {isa = PBXFileReference; path = "fdk-history.svg"; sourceTree = "<group>"; };
 		66EE63E6F7899F3E16018B73 /* StorageMapFirstRunView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageMapFirstRunView.swift; sourceTree = "<group>"; };
+		676600D84BBE6DC7CBF5ED75 /* fdk-transfer.svg */ = {isa = PBXFileReference; path = "fdk-transfer.svg"; sourceTree = "<group>"; };
 		678C6B2169C910B6593B55BE /* lm-studio.svg */ = {isa = PBXFileReference; path = "lm-studio.svg"; sourceTree = "<group>"; };
+		6799E40919334B1EE284A2DB /* fdk-chip.svg */ = {isa = PBXFileReference; path = "fdk-chip.svg"; sourceTree = "<group>"; };
+		681634054090B60B9F0700D6 /* fdk-inbox-back.svg */ = {isa = PBXFileReference; path = "fdk-inbox-back.svg"; sourceTree = "<group>"; };
 		68194E3D67F4FC76209C94C2 /* claude-code.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "claude-code.png"; sourceTree = "<group>"; };
 		68DFA5BDF0E5FF90D61B09DD /* javascript.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = javascript.png; sourceTree = "<group>"; };
 		6BFF6BA2FE9F33860EE4B101 /* yarn.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = yarn.png; sourceTree = "<group>"; };
+		6C56B9C0212437DBEE9D22EA /* fdk-write.svg */ = {isa = PBXFileReference; path = "fdk-write.svg"; sourceTree = "<group>"; };
 		6E35F5D951DD72C76FB62E50 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		703D7CDE24B9E1B6E250567E /* StorageInsights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageInsights.swift; sourceTree = "<group>"; };
 		73A1B95E2CC7DE4E5687DCDC /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -353,6 +411,7 @@
 		7BB11F2EFC76CFC186F5A935 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		7BF1812224A2B9C420189384 /* cmake.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = cmake.png; sourceTree = "<group>"; };
 		7F13AE24E17E72270635D523 /* DisksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisksView.swift; sourceTree = "<group>"; };
+		7F4FEA05C9524E2A0F3A328E /* fdk-read.svg */ = {isa = PBXFileReference; path = "fdk-read.svg"; sourceTree = "<group>"; };
 		8357C11916C8FFFD0B8C2AA4 /* DiskTraceExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskTraceExporter.swift; sourceTree = "<group>"; };
 		84723991947A93C2FE45DDB0 /* ContainerEngineDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContainerEngineDetailView.swift; sourceTree = "<group>"; };
 		85F39AFB02629F50349B8199 /* playwright.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = playwright.png; sourceTree = "<group>"; };
@@ -361,22 +420,27 @@
 		88DD0C8C3A00DC7D1E877A1A /* lm-studio.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "lm-studio.png"; sourceTree = "<group>"; };
 		8CD4EDA5A198075F4BCF66E3 /* DiskTraceCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskTraceCapture.swift; sourceTree = "<group>"; };
 		8D63E57ABC1F5B2A5BF06B17 /* AgentDataLocationRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentDataLocationRepository.swift; sourceTree = "<group>"; };
+		8E8A779FF9AC194953DB1EEB /* fdk-clock.svg */ = {isa = PBXFileReference; path = "fdk-clock.svg"; sourceTree = "<group>"; };
 		8EBE7E01BFA1582619CCC542 /* pnpm.svg */ = {isa = PBXFileReference; path = pnpm.svg; sourceTree = "<group>"; };
 		8F5A2845DA87F6AFE0572292 /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_NOTICES.md; sourceTree = "<group>"; };
 		912FEFE88A3F7975470E570A /* hugging-face.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "hugging-face.png"; sourceTree = "<group>"; };
 		91713EB1006CCA8A48334DBB /* swift.svg */ = {isa = PBXFileReference; path = swift.svg; sourceTree = "<group>"; };
 		92227AD464410BDC9BD99E18 /* apache-maven.svg */ = {isa = PBXFileReference; path = "apache-maven.svg"; sourceTree = "<group>"; };
+		926DFEF58AEB8D57F408E0C4 /* fdk-archive.svg */ = {isa = PBXFileReference; path = "fdk-archive.svg"; sourceTree = "<group>"; };
 		93D6C6544A9D9D681166D184 /* qq.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = qq.png; sourceTree = "<group>"; };
+		96757583A694EE8CDC692868 /* fdk-guard.svg */ = {isa = PBXFileReference; path = "fdk-guard.svg"; sourceTree = "<group>"; };
 		97110E1233FD77C0EDCBAE2C /* jetbrains.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = jetbrains.png; sourceTree = "<group>"; };
 		9B2FFAE12EBD34FAA643FFD4 /* nextdotjs.svg */ = {isa = PBXFileReference; path = nextdotjs.svg; sourceTree = "<group>"; };
 		9C7843C051E1DAA0FFE4379D /* com.jianyintang.FindDiskKiller.TraceHelper.v2.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = com.jianyintang.FindDiskKiller.TraceHelper.v2.plist; sourceTree = "<group>"; };
 		9CCF4C4802F98049BEF44A66 /* visual-studio-code.svg */ = {isa = PBXFileReference; path = "visual-studio-code.svg"; sourceTree = "<group>"; };
 		9DFA3C21BAD092DC76B9EA28 /* nuxt.svg */ = {isa = PBXFileReference; path = nuxt.svg; sourceTree = "<group>"; };
 		9EF3EB111170248B28B520DE /* HistoryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryModel.swift; sourceTree = "<group>"; };
+		9F48B56295C208884532F83A /* fdk-inbox-page.svg */ = {isa = PBXFileReference; path = "fdk-inbox-page.svg"; sourceTree = "<group>"; };
 		9FC40456C0032BBAB5FA87E3 /* ClaudeNodeRuntimeStatusModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeNodeRuntimeStatusModel.swift; sourceTree = "<group>"; };
 		9FF21D948283C6A796CB638D /* microsoft-edge.svg */ = {isa = PBXFileReference; path = "microsoft-edge.svg"; sourceTree = "<group>"; };
 		A1D7364ADF2C7292F450C2D2 /* android-studio.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "android-studio.png"; sourceTree = "<group>"; };
 		A2D149CD762D0BFD8DD8359E /* de */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = de; path = de.lproj/Localizable.strings; sourceTree = "<group>"; };
+		A3950654555A2D605E1AEEA0 /* fdk-cleanup.svg */ = {isa = PBXFileReference; path = "fdk-cleanup.svg"; sourceTree = "<group>"; };
 		A4EF9C93E6D03ECAC78C47B0 /* rust.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = rust.png; sourceTree = "<group>"; };
 		A5254BC486071EDA7094E8E7 /* StorageMapActivityEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageMapActivityEffects.swift; sourceTree = "<group>"; };
 		A53F0E89B523716633119DE0 /* FindDiskKillerApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FindDiskKillerApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -384,9 +448,12 @@
 		A8784670E78734B9A225A4E8 /* Localization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Localization.swift; sourceTree = "<group>"; };
 		A9079EFE2C4AFE05113320F7 /* ProcessDetailOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessDetailOverview.swift; sourceTree = "<group>"; };
 		A9EFE154D0FA5B35DA20055B /* StorageResourceCleanup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageResourceCleanup.swift; sourceTree = "<group>"; };
+		AB7370FB392EE4B5B5CED089 /* fdk-search-drive.svg */ = {isa = PBXFileReference; path = "fdk-search-drive.svg"; sourceTree = "<group>"; };
 		ABCA3D125193E7159390D038 /* colima.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = colima.png; sourceTree = "<group>"; };
 		AE299890DC83B59BB70D6AD9 /* turborepo-light.svg */ = {isa = PBXFileReference; path = "turborepo-light.svg"; sourceTree = "<group>"; };
 		AE77A398DCA93D9D1D69BAF1 /* BrandLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrandLinks.swift; sourceTree = "<group>"; };
+		AF06D2330A0A06E33F54DA56 /* fdk-chat.svg */ = {isa = PBXFileReference; path = "fdk-chat.svg"; sourceTree = "<group>"; };
+		AF69D5095A5BAE7643EBC6E2 /* fdk-scope.svg */ = {isa = PBXFileReference; path = "fdk-scope.svg"; sourceTree = "<group>"; };
 		B0D482B2698EA41AA7727CA0 /* pi.svg */ = {isa = PBXFileReference; path = pi.svg; sourceTree = "<group>"; };
 		B1B0E4370043386BC8804808 /* firefox-browser.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "firefox-browser.png"; sourceTree = "<group>"; };
 		B2AC3BDB45CF49DAF90CDD96 /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -397,16 +464,23 @@
 		B7ABB0228599A51126EE77C5 /* gemini-cli.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "gemini-cli.png"; sourceTree = "<group>"; };
 		B8D62FD3A68552EA093C7827 /* InstrumentGlyph.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstrumentGlyph.swift; sourceTree = "<group>"; };
 		BA039CEDA83F9EC8D7B6A627 /* orbstack.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = orbstack.png; sourceTree = "<group>"; };
+		BA26DC07797D775456B01A2A /* fdk-apps.svg */ = {isa = PBXFileReference; path = "fdk-apps.svg"; sourceTree = "<group>"; };
 		BD70110116C4082DD9AD9BBC /* flutter.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = flutter.png; sourceTree = "<group>"; };
+		BF22EDA29A88BAA0588444A3 /* fdk-package.svg */ = {isa = PBXFileReference; path = "fdk-package.svg"; sourceTree = "<group>"; };
+		BFB7781A32846F93E3365F3E /* fdk-document.svg */ = {isa = PBXFileReference; path = "fdk-document.svg"; sourceTree = "<group>"; };
 		C10C6565E5CC5D4A39D52770 /* HistoryTrendChart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryTrendChart.swift; sourceTree = "<group>"; };
+		C4783C9177918262BF73B437 /* fdk-terminal.svg */ = {isa = PBXFileReference; path = "fdk-terminal.svg"; sourceTree = "<group>"; };
 		C495EABAFF224220AB8FB2AF /* rust.svg */ = {isa = PBXFileReference; path = rust.svg; sourceTree = "<group>"; };
 		C7F04CF503EF4C19FA578DA5 /* TraceHelperMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TraceHelperMain.swift; sourceTree = "<group>"; };
 		CACA7EF9AC852657B16B3DA6 /* npm.svg */ = {isa = PBXFileReference; path = npm.svg; sourceTree = "<group>"; };
 		CACD199CD7651747F61EBE06 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
 		CC46870FAD953D9ECD802A09 /* cocoapods.svg */ = {isa = PBXFileReference; path = cocoapods.svg; sourceTree = "<group>"; };
 		CD0087B50D7FDEB4A39473C7 /* microsoft-edge.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "microsoft-edge.png"; sourceTree = "<group>"; };
+		CD846A58A1817A4FAF89C31A /* fdk-memory.svg */ = {isa = PBXFileReference; path = "fdk-memory.svg"; sourceTree = "<group>"; };
 		CE55FF164FA95751B15D33DF /* UpdaterSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdaterSettingsSection.swift; sourceTree = "<group>"; };
 		D1C625637CCA25345124CE92 /* pt-BR */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "pt-BR"; path = "pt-BR.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		D2F9321727F3BB4CD0EB783B /* fdk-model.svg */ = {isa = PBXFileReference; path = "fdk-model.svg"; sourceTree = "<group>"; };
+		D3E5F030125AF19D1318D231 /* fdk-disc.svg */ = {isa = PBXFileReference; path = "fdk-disc.svg"; sourceTree = "<group>"; };
 		D6690AF05570023983EEEC03 /* DiskTraceReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskTraceReportView.swift; sourceTree = "<group>"; };
 		D8EBB20F5BF3CF0CE623067C /* codex-openai.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "codex-openai.png"; sourceTree = "<group>"; };
 		D9C47FDB065E7C4161197A8B /* fr */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = fr; path = fr.lproj/Localizable.strings; sourceTree = "<group>"; };
@@ -424,11 +498,13 @@
 		E2FBF6D2061649AD34D7DE99 /* turborepo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = turborepo.png; sourceTree = "<group>"; };
 		E3BED265DCF26099E08A9A24 /* cursor.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = cursor.png; sourceTree = "<group>"; };
 		E9794FCFB026E6809A3B345D /* turborepo.svg */ = {isa = PBXFileReference; path = turborepo.svg; sourceTree = "<group>"; };
+		EA452743828A2083257C79FD /* fdk-media.svg */ = {isa = PBXFileReference; path = "fdk-media.svg"; sourceTree = "<group>"; };
 		EBD7ADBDD3E4B1BCD596754D /* brave-browser.svg */ = {isa = PBXFileReference; path = "brave-browser.svg"; sourceTree = "<group>"; };
 		F0158A1AD1320B490CC04EBD /* find-disk-killer */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "find-disk-killer"; path = .; sourceTree = SOURCE_ROOT; };
 		F233B95DF10CF40F0DE7228B /* AppRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRuntime.swift; sourceTree = "<group>"; };
 		F2755AE6D41471231FE4B089 /* cmake.svg */ = {isa = PBXFileReference; path = cmake.svg; sourceTree = "<group>"; };
 		F2F2E33199EAF1470BBCA080 /* wechat.svg */ = {isa = PBXFileReference; path = wechat.svg; sourceTree = "<group>"; };
+		F4101066DF03A9451441F757 /* fdk-watch.svg */ = {isa = PBXFileReference; path = "fdk-watch.svg"; sourceTree = "<group>"; };
 		F7EDED53B2EF91B59253BF61 /* docker.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = docker.png; sourceTree = "<group>"; };
 		FB7197A34B2272E898203959 /* StorageSourceExperience.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageSourceExperience.swift; sourceTree = "<group>"; };
 		FB7411C79DAE72E455833BE9 /* bun.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = bun.png; sourceTree = "<group>"; };
@@ -493,6 +569,44 @@
 				263006ED04FEF0DAF44F59D8 /* cursor.svg */,
 				F7EDED53B2EF91B59253BF61 /* docker.png */,
 				631471341300812FE3FB2BAC /* docker.svg */,
+				35EF53D9BCA1F0F41FCC66C1 /* fdk-adjust.svg */,
+				BA26DC07797D775456B01A2A /* fdk-apps.svg */,
+				926DFEF58AEB8D57F408E0C4 /* fdk-archive.svg */,
+				4C181CD21F0A716CE7163187 /* fdk-branch.svg */,
+				AF06D2330A0A06E33F54DA56 /* fdk-chat.svg */,
+				6799E40919334B1EE284A2DB /* fdk-chip.svg */,
+				A3950654555A2D605E1AEEA0 /* fdk-cleanup.svg */,
+				8E8A779FF9AC194953DB1EEB /* fdk-clock.svg */,
+				D3E5F030125AF19D1318D231 /* fdk-disc.svg */,
+				BFB7781A32846F93E3365F3E /* fdk-document.svg */,
+				1ACD6645C00C2640492F7E03 /* fdk-external.svg */,
+				1791BD6842C189875027D845 /* fdk-folder.svg */,
+				96757583A694EE8CDC692868 /* fdk-guard.svg */,
+				65DCA36CAED6A893EEC57ADC /* fdk-history.svg */,
+				681634054090B60B9F0700D6 /* fdk-inbox-back.svg */,
+				0728D18D1C38B1CD5DD117CB /* fdk-inbox-front.svg */,
+				9F48B56295C208884532F83A /* fdk-inbox-page.svg */,
+				3AED64323242950C09A153AC /* fdk-info.svg */,
+				1A1FB2BC18608820FDBC4779 /* fdk-layers.svg */,
+				2DB397DAAF01ACB6DFBB1D2F /* fdk-lens.svg */,
+				EA452743828A2083257C79FD /* fdk-media.svg */,
+				CD846A58A1817A4FAF89C31A /* fdk-memory.svg */,
+				D2F9321727F3BB4CD0EB783B /* fdk-model.svg */,
+				2BDEA6718DA259225DEDB0AC /* fdk-monitor.svg */,
+				BF22EDA29A88BAA0588444A3 /* fdk-package.svg */,
+				1AFAE13BC7109F1E7106F63B /* fdk-projects.svg */,
+				7F4FEA05C9524E2A0F3A328E /* fdk-read.svg */,
+				3858F500CEE0B4524E35315F /* fdk-scan.svg */,
+				AF69D5095A5BAE7643EBC6E2 /* fdk-scope.svg */,
+				AB7370FB392EE4B5B5CED089 /* fdk-search-drive.svg */,
+				152B1E4AD6C1FFB7B01FA9E1 /* fdk-shield.svg */,
+				1B9C0E230D95EF5594039FDE /* fdk-stop.svg */,
+				046F88BA77B6BED2A4A53062 /* fdk-storage.svg */,
+				C4783C9177918262BF73B437 /* fdk-terminal.svg */,
+				3D829F77D10B6C6BEDC069C7 /* fdk-timeline.svg */,
+				676600D84BBE6DC7CBF5ED75 /* fdk-transfer.svg */,
+				F4101066DF03A9451441F757 /* fdk-watch.svg */,
+				6C56B9C0212437DBEE9D22EA /* fdk-write.svg */,
 				73D1E9A8CB4ED5D09C2B90D7 /* FindDiskKiller.icns */,
 				B1B0E4370043386BC8804808 /* firefox-browser.png */,
 				2AE2C72C29AC873DFFB8D4F2 /* firefox-browser.svg */,
@@ -890,6 +1004,44 @@
 				19FCDDB2AA637CDD52DA6F32 /* cursor.svg in Resources */,
 				1E2FA69EBE3D6F52D819A016 /* docker.png in Resources */,
 				E5BD6E0513E34D1391173CCC /* docker.svg in Resources */,
+				62E00264B9F4C4F3C26FA543 /* fdk-adjust.svg in Resources */,
+				9188400AC70D57644E409FFA /* fdk-apps.svg in Resources */,
+				6F30D1A8502B7891923D23DC /* fdk-archive.svg in Resources */,
+				3BFDECB62001E00B67E45883 /* fdk-branch.svg in Resources */,
+				A34777C1D2B0B00C3A4720A2 /* fdk-chat.svg in Resources */,
+				4FD51E7CDF1D6F7B36793B00 /* fdk-chip.svg in Resources */,
+				9817D97C2480FC457685CB22 /* fdk-cleanup.svg in Resources */,
+				F932FA1313718E4E8B51DD69 /* fdk-clock.svg in Resources */,
+				B7C92137456FFC5C9C06BDEB /* fdk-disc.svg in Resources */,
+				9E48DD12C6FEC16D6C273E79 /* fdk-document.svg in Resources */,
+				C17FB6946D704DDAE25B667B /* fdk-external.svg in Resources */,
+				41C724F3BC93ACA7C26D032D /* fdk-folder.svg in Resources */,
+				07A2A4C539D64221618B6B25 /* fdk-guard.svg in Resources */,
+				70FE3EC3A7440BEED538A3F2 /* fdk-history.svg in Resources */,
+				D203FEBD233C84ABA91B14C1 /* fdk-inbox-back.svg in Resources */,
+				AC9856F2073DB2D845766FDF /* fdk-inbox-front.svg in Resources */,
+				65474086A3897D5D5B52E7ED /* fdk-inbox-page.svg in Resources */,
+				A342B5F251C0AC35B7DB8DB2 /* fdk-info.svg in Resources */,
+				E6BA9B574856C65473F9B9C4 /* fdk-layers.svg in Resources */,
+				1BE094C7C2462EEC843878E7 /* fdk-lens.svg in Resources */,
+				C91A218F7F33B25850908C00 /* fdk-media.svg in Resources */,
+				4029C0C8288DDA7621E36DAA /* fdk-memory.svg in Resources */,
+				F9D3A3490C762B22B33CBFC7 /* fdk-model.svg in Resources */,
+				ECA3A89E49AE30BB023792AF /* fdk-monitor.svg in Resources */,
+				0B8C3060D80437D33B1C73A3 /* fdk-package.svg in Resources */,
+				E7D5F6FA0FA235D971562515 /* fdk-projects.svg in Resources */,
+				76F3E881744DDB5455D19853 /* fdk-read.svg in Resources */,
+				248F78560E15277A04567ADF /* fdk-scan.svg in Resources */,
+				60943A66D2C45B0BEA2D17DD /* fdk-scope.svg in Resources */,
+				857454AD6405628D635714B9 /* fdk-search-drive.svg in Resources */,
+				E6129ABCCBD0958BA754BBFC /* fdk-shield.svg in Resources */,
+				0290C6FD286EA2FF04C1CC80 /* fdk-stop.svg in Resources */,
+				834FED8C139A4991205905F5 /* fdk-storage.svg in Resources */,
+				71A2165378B9C95FB3A657AC /* fdk-terminal.svg in Resources */,
+				185BBA7DE4A6B61EBB7752EB /* fdk-timeline.svg in Resources */,
+				40A9FCCA6CF0D35443D286BA /* fdk-transfer.svg in Resources */,
+				22377468FE7CB5FE2F682489 /* fdk-watch.svg in Resources */,
+				48DA7EBF04313059B70274DA /* fdk-write.svg in Resources */,
 				637D211852418B91C1401A64 /* firefox-browser.png in Resources */,
 				F1FD191AAA8F83E434945371 /* firefox-browser.svg in Resources */,
 				00DB70BFE84CE7FAD112B3EE /* flutter.png in Resources */,

@@ -160,7 +160,7 @@ private struct LiveProcessesTable: View {
             onSelect: onSelect,
             isLoading: store.lastUpdatedAt == nil && searchText.isEmpty,
             emptyStateTitle: searchText.isEmpty ? nil : L10n.text("未找到匹配的应用"),
-            emptyStateSymbol: searchText.isEmpty ? "waveform.path.ecg" : "magnifyingglass"
+            emptyStateGlyph: searchText.isEmpty ? .applications : .map
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)).instrumentSurface(elevated: true)

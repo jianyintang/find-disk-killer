@@ -94,9 +94,9 @@ private enum OverviewMetric: String, CaseIterable, Identifiable {
     var tint: Color {
         switch self {
         case .cpu: InstrumentInk.accent
-        case .network: InstrumentDesign.ColorRole.diskWrite
+        case .network: InstrumentInk.jade
         case .memory: InstrumentDesign.ColorRole.memory
-        case .disk: InstrumentInk.secondary
+        case .disk: InstrumentInk.copper
         }
     }
 }
@@ -372,7 +372,7 @@ struct DashboardLayout: View {
                                         .frame(maxHeight: .infinity)
                                         .background {
                                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .fill(InstrumentInk.positive.opacity(0.065))
+                                                .fill(InstrumentInk.strong.opacity(0.032))
                                                 .padding(.horizontal, compact ? -6 : -10)
                                                 .padding(.vertical, short ? -4 : -8)
                                         }
@@ -385,7 +385,7 @@ struct DashboardLayout: View {
                             Divider()
                             writerRow(compact: compact)
                         }
-                        .instrumentSurface(elevated: true, tint: InstrumentDesign.ColorRole.diskWrite)
+                        .instrumentSurface(elevated: true)
                         Grid(horizontalSpacing: compact ? 8 : 12, verticalSpacing: 6) {
                             ForEach(0..<(4 / columns), id: \.self) { row in
                                 GridRow {
@@ -393,7 +393,7 @@ struct DashboardLayout: View {
                                         metric(OverviewMetric.allCases[(row * columns + column + 1) % 4],
                                                compact: width < 900, inline: inline, showGraph: !compact || columns == 2 && !inline)
                                             .frame(height: inline ? 40 : short ? 66 : 80)
-                                            .instrumentSurface(tint: OverviewMetric.allCases[(row * columns + column + 1) % 4].tint)
+                                            .instrumentSurface()
                                     }
                                 }
                             }
@@ -566,9 +566,7 @@ struct DashboardLayout: View {
             HStack(spacing: 6) {
                 layout {
                     HStack(spacing: 5) {
-                        kind.glyph.icon(15, weight: 1.9).foregroundStyle(kind.tint)
-                            .frame(width: inline ? 16 : 22, height: inline ? 16 : 22)
-                            .background(kind.tint.opacity(inline ? 0 : 0.095), in: RoundedRectangle(cornerRadius: 7))
+                        kind.glyph.illustration(inline ? 17 : 22)
                             .accessibilityHidden(true)
                         Text(L10n.text(title)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
                     }.font(.system(size: 12, weight: .medium))
@@ -805,7 +803,7 @@ private struct CompactApplications: View, Equatable {
             HStack(spacing: 12) {
                 if let item {
                     if case let .process(process) = item { ProcessIcon(process: process, size: 23).equatable() }
-                    else { InstrumentGlyph.drive.icon(18).frame(width: 23) }
+                    else { InstrumentGlyph.drive.illustration(23) }
                     Text(item.displayName).fontWeight(.medium).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
                     if width >= 930 {
                         GeometryReader { proxy in
@@ -1101,7 +1099,7 @@ struct ProcessTable: View {
     var isLoading = false
     let loadingCount: Int
     var emptyStateTitle: String?
-    var emptyStateSymbol = "waveform.path.ecg"
+    var emptyStateGlyph: InstrumentGlyph = .applications
     @Environment(\.isWindowLiveResizing) private var isWindowLiveResizing
     @State private var sortKey: ProcessSortKey = Self.defaultSortKey
     @State private var ascending = Self.defaultSortAscending
@@ -1135,7 +1133,7 @@ struct ProcessTable: View {
         isLoading: Bool = false,
         loadingCount: Int = 0,
         emptyStateTitle: String? = nil,
-        emptyStateSymbol: String = "waveform.path.ecg"
+        emptyStateGlyph: InstrumentGlyph = .applications
     ) {
         self.processes = processes
         self.systemLayerActivity = systemLayerActivity
@@ -1149,7 +1147,7 @@ struct ProcessTable: View {
         self.isLoading = isLoading
         self.loadingCount = loadingCount
         self.emptyStateTitle = emptyStateTitle
-        self.emptyStateSymbol = emptyStateSymbol
+        self.emptyStateGlyph = emptyStateGlyph
     }
 
     var body: some View {
@@ -1192,10 +1190,8 @@ struct ProcessTable: View {
                         if isLoading || committed == nil, cachedVisibleRows.isEmpty {
                             loadingRows(widths: displayedColumnWidths)
                         } else if cachedVisibleRows.isEmpty {
-                            ContentUnavailableView(
-                                emptyStateTitle ?? L10n.text("正在建立应用基线"),
-                                systemImage: emptyStateSymbol
-                            )
+                            InstrumentEmptyResult(glyph: emptyStateGlyph,
+                                                  title: emptyStateTitle ?? L10n.text("正在建立应用基线"))
                                 .frame(width: displayedColumnWidths.tableWidth)
                                 .frame(minHeight: 180)
                         } else {
@@ -1514,9 +1510,7 @@ struct ProcessTable: View {
     ) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 9) {
-                InstrumentGlyph.drive.icon(19)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 26)
+                InstrumentGlyph.drive.illustration(26)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(presentation.displayName)
                         .foregroundStyle(.primary)

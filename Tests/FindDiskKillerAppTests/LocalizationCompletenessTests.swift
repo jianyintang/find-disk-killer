@@ -179,14 +179,24 @@ import Testing
         at: resources,
         includingPropertiesForKeys: [.isDirectoryKey]
     ).filter { $0.pathExtension == "lproj" }
+    let supported = Set(AppLanguage.allCases.filter { $0 != .system }.map(\.rawValue))
+    #expect(Set(catalogs.map { $0.deletingPathExtension().lastPathComponent }) == supported)
     let simplifiedChinese = resources
         .appendingPathComponent("zh-Hans.lproj/Localizable.strings")
-    let expected = try localizationKeys(in: simplifiedChinese)
+    let originals = try localizationValues(in: simplifiedChinese)
+    let expected = Set(originals.keys)
     var mismatches: [String] = []
 
     for catalog in catalogs {
         let file = catalog.appendingPathComponent("Localizable.strings")
-        let keys = try localizationKeys(in: file)
+        let translations = try localizationValues(in: file)
+        let keys = Set(translations.keys)
+        for (key, value) in translations {
+            if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || formatSignature(key) != formatSignature(value) {
+                mismatches.append("\(catalog.lastPathComponent) invalid translation for \(key): \(value)")
+            }
+        }
         let missing = expected.subtracting(keys)
         let unexpected = keys.subtracting(expected)
         if !missing.isEmpty || !unexpected.isEmpty {
@@ -225,14 +235,67 @@ private func relativePath(_ file: URL) -> String {
     file.path.replacingOccurrences(of: repositoryRoot.path + "/", with: "")
 }
 
-private func localizationKeys(in file: URL) throws -> Set<String> {
+private func localizationValues(in file: URL) throws -> [String: String] {
     let source = try String(contentsOf: file, encoding: .utf8)
-    let expression = try NSRegularExpression(pattern: #"(?m)^\"((?:\\.|[^\"\\])*)\"\s*="#)
+    let expression = try NSRegularExpression(pattern: #"(?m)^\s*\"((?:\\.|[^\"\\])*)\"\s*="#)
     let range = NSRange(source.startIndex..., in: source)
-    return Set(expression.matches(in: source, range: range).compactMap { match in
-        guard let capture = Range(match.range(at: 1), in: source) else { return nil }
-        return String(source[capture])
-    })
+    let entries = expression.numberOfMatches(in: source, range: range)
+    let values = try #require((source as NSString).propertyListFromStringsFileFormat() as? [String: String])
+    #expect(entries == values.count, "Duplicate keys in \(file.path)")
+    return values
+}
+
+// A translator can reorder arguments with positional specifiers, but cannot change their types.
+private let formatToken = try! NSRegularExpression(pattern: #"%(?:(\d+)\$)?(\.0f|llu|@|d|%|[A-Za-z])"#)
+
+private func formatSignature(_ string: String) -> [String] {
+    guard string.contains("%") else { return [] }
+    let value = string as NSString
+    var index = 0
+    return formatToken.matches(in: string, range: NSRange(location: 0, length: value.length)).map { token in
+        let type = value.substring(with: token.range(at: 2))
+        if type == "%" { return "%%" }
+        index += 1
+        let position = token.range(at: 1)
+        let argument = position.location == NSNotFound ? String(index) : value.substring(with: position)
+        return argument + type
+    }.sorted()
+}
+
+@Test func localizedBundleNamesRetainScriptCaseAndIdenticalValues() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    for (name, label) in [("zh-Hans", "应用"), ("zh-hant", "應用程式"), ("pt_BR", "Aplicativos"), ("en", "Apps")] {
+        let url = root.appendingPathComponent(name + ".lproj", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var strings = "\"应用\" = \"\(label)\";"
+        if name == "en" { strings += "\n\"磁盘\" = \"Disks\";" }
+        try strings.write(to: url.appendingPathComponent("Localizable.strings"), atomically: true, encoding: .utf8)
+    }
+    let localized = LocalizationCatalogs(resources: root)
+    #expect(localized.translation("应用", language: .simplifiedChinese) == "应用")
+    #expect(localized.text("应用", language: .traditionalChinese) == "應用程式")
+    #expect(localized.text("应用", language: .brazilianPortuguese) == "Aplicativos")
+    #expect(localized.text("磁盘", language: .german) == "Disks")
+    #expect(localized.text("磁盘", language: .traditionalChinese) == "Disks")
+    #expect(L10n.preferredLanguage(from: ["zh-MO"]) == .traditionalChinese)
+    #expect(L10n.preferredLanguage(from: ["zh-Hans-HK"]) == .simplifiedChinese)
+    #expect(L10n.preferredLanguage(from: ["it-IT", "de_AT"]) == .german)
+    #expect(L10n.preferredLanguage(from: ["pt-PT"]) == .brazilianPortuguese)
+    #expect(L10n.preferredLanguage(from: ["it-IT"]) == .english)
+}
+
+@Test func mapTitlesLoadFromTheSelectedBundleForEveryLanguage() {
+    let titles: [AppLanguage: String] = [
+        .simplifiedChinese: "空间地图", .traditionalChinese: "空間地圖", .english: "Storage Map",
+        .brazilianPortuguese: "Mapa de espaço", .french: "Carte du stockage", .german: "Speicherübersicht",
+        .spanish: "Mapa de espacio", .japanese: "ストレージマップ", .korean: "저장 공간 지도", .russian: "Карта диска"
+    ]
+    let catalogs = LocalizationCatalogs(resources: AppResourceBundle.value.resourceURL)
+    for (language, title) in titles {
+        #expect(catalogs.translation("空间地图", language: language) == title)
+        #expect(L10n.text("空间地图", language: language) == title)
+    }
 }
 
 private func swiftStringLiterals(in source: String) -> [String] {

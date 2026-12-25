@@ -84,8 +84,7 @@ struct DisksView: View {
                         value: store.isDiskAvailable
                             ? ByteRateFormatter.rate(store.currentReadRate)
                             : "采样缺口",
-                        glyph: .read,
-                        color: InstrumentDesign.ColorRole.diskRead
+                        glyph: .read
                     )
                     Divider().frame(height: 38)
                     MetricValue(
@@ -93,15 +92,13 @@ struct DisksView: View {
                         value: store.isDiskAvailable
                             ? ByteRateFormatter.rate(store.currentWriteRate)
                             : "采样缺口",
-                        glyph: .write,
-                        color: InstrumentDesign.ColorRole.diskWrite
+                        glyph: .write
                     )
                     Divider().frame(height: 38)
                     MetricValue(
                         title: "已挂载卷",
                         value: L10n.number(store.volumes.count),
-                        glyph: .portable,
-                        color: InstrumentInk.secondary
+                        glyph: .portable
                     )
                 }
                 .glassSurface(padding: 16)
@@ -372,10 +369,7 @@ private struct DiskHealthDeviceRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "internaldrive")
-                .font(.title3)
-                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                .frame(width: 30)
+            InstrumentGlyph.drive.illustration(30)
             VStack(alignment: .leading, spacing: 3) {
                 Text(disk.name)
                     .font(.body.weight(.medium))
@@ -463,11 +457,7 @@ private struct DiskHealthDetail: View {
 
     private var header: some View {
         HStack(spacing: 14) {
-            Image(systemName: "internaldrive.fill")
-                .font(.system(size: 26))
-                .foregroundStyle(.secondary)
-                .frame(width: 42, height: 42)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+            InstrumentGlyph.drive.illustration(42)
             VStack(alignment: .leading, spacing: 3) {
                 Text(state.snapshot?.model ?? diskName)
                     .font(.title2.weight(.semibold))
@@ -899,10 +889,7 @@ private struct DiskRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "internaldrive")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .frame(width: 30)
+            InstrumentGlyph.drive.illustration(30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(disk.name)
                     .font(.body.weight(.medium))
@@ -973,9 +960,7 @@ private struct VolumeRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            (volume.isRemovable ? InstrumentGlyph.portable : .drive).icon(20)
-                .foregroundStyle(.secondary)
-                .frame(width: 30)
+            (volume.isRemovable ? InstrumentGlyph.portable : .drive).illustration(30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(volume.name)
                     .font(.body.weight(.medium))

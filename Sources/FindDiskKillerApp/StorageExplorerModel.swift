@@ -166,16 +166,32 @@ private struct StorageDirectoryCache: Codable, Sendable {
     let reports: [StorageDirectoryReport]
 }
 
+/// Directory workers publish cumulative readings. A late reading from one
+/// device must never replay a previous increment or regress the other device.
+struct DirectoryScanMeter {
+    private var roots: [String: (Int, UInt64)] = [:]
+    private(set) var entries = 0
+    private(set) var bytes: UInt64 = 0
+
+    mutating func record(_ root: String, entries: Int, bytes: UInt64) {
+        let old = roots[root] ?? (0, 0)
+        guard entries >= old.0, bytes >= old.1 else { return }
+        roots[root] = (entries, bytes)
+        self.entries += entries - old.0
+        self.bytes += bytes - old.1
+    }
+}
+
 @MainActor @Observable final class StorageExplorerModel {
     let workspace = SpaceWorkspace()
     private(set) var pending: [StorageDirectoryReport] = []
     private(set) var reports: [StorageDirectoryReport] = []
     private(set) var batch: UUID?
     private(set) var currentRoot: String?
-    private(set) var entries = 0
+    private(set) var meter = DirectoryScanMeter()
+    var entries: Int { meter.entries }
     private(set) var failures = 0
     private(set) var measuring = Set<String>()
-    @ObservationIgnored private var activeCounts: [String: Int] = [:]
     @ObservationIgnored private var finished = Set<String>()
     private(set) var running = false
     private(set) var interrupted = false
@@ -204,10 +220,10 @@ private struct StorageDirectoryCache: Codable, Sendable {
         let token = generation + 1
         generation = token
         running = true
-        entries = 0
+        meter = DirectoryScanMeter()
+        for report in baseline { meter.record(report.root, entries: report.count, bytes: report.bytes) }
         currentRoot = volume.name
         finished = []
-        activeCounts = [:]
         worker = Task.detached(priority: .utility) { [weak self] in
             guard let owner = self else { return }
             do {
@@ -242,9 +258,10 @@ private struct StorageDirectoryCache: Codable, Sendable {
                     guard let folder = StorageFolder(root), folder.path == root.standardizedFileURL.path,
                           let safeRoot = folder.validatedURL else { missing += 1; continue }
                     await owner.advance(token, root.path, 0)
-                    if let report = try index.scan(root: safeRoot, volumeID: volume.id, purpose: purpose, progress: { n in
-                        Task { await owner.advance(token, root.path, n) }
+                    if let report = try index.scan(root: safeRoot, volumeID: volume.id, purpose: purpose, progress: { n, bytes in
+                        Task { await owner.advance(token, root.path, n, bytes) }
                     }) {
+                        await owner.advance(token, root.path, report.count, report.bytes)
                         additions.append((folder, purpose))
                         results.append(report)
                     }
@@ -345,7 +362,6 @@ private struct StorageDirectoryCache: Codable, Sendable {
         worker?.cancel()
         worker = nil
         if running { interrupted = true }
-        activeCounts = [:]
         finished = []
         currentRoot = nil
         running = false
@@ -364,7 +380,7 @@ private struct StorageDirectoryCache: Codable, Sendable {
         forceNext = false
         interrupted = false
         running = true
-        entries = 0
+        meter = DirectoryScanMeter()
         failures = 0
         worker = Task.detached(priority: .userInitiated) { [weak self] in
             guard let owner = self else { return }
@@ -429,8 +445,8 @@ private struct StorageDirectoryCache: Codable, Sendable {
                                 try Task.checkCancellation()
                                 await owner.advance(token, root.path, 0)
                                 let old = prior.first { $0.root == root.path }
-                                let result = try index.scan(root: root, volumeID: volumeID, previous: old, purpose: purpose, progress: { n in
-                                    Task { await owner.advance(token, root.path, n) }
+                                let result = try index.scan(root: root, volumeID: volumeID, previous: old, purpose: purpose, progress: { n, bytes in
+                                    Task { await owner.advance(token, root.path, n, bytes) }
                                 }, partial: { value in
                                     Task { await owner.publish(token, root.path, value, complete: false) }
                                 })
@@ -468,15 +484,15 @@ private struct StorageDirectoryCache: Codable, Sendable {
         return true
     }
 
-    private func advance(_ token: Int, _ root: String, _ count: Int) {
-        guard token == generation, running, !finished.contains(root), count >= activeCounts[root, default: 0] else { return }
-        entries += count - activeCounts[root, default: 0]
-        activeCounts[root] = count
+    private func advance(_ token: Int, _ root: String, _ count: Int, _ bytes: UInt64 = 0) {
+        guard token == generation, running, !finished.contains(root) else { return }
+        meter.record(root, entries: count, bytes: bytes)
         currentRoot = (root as NSString).lastPathComponent
     }
 
     private func publish(_ token: Int, _ root: String, _ value: StorageDirectoryReport?, complete: Bool) {
         guard token == generation, running, !finished.contains(root) else { return }
+        if let value { meter.record(root, entries: value.count, bytes: value.bytes) }
         if complete {
             finished.insert(root)
             measuring.remove(root)

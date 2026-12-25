@@ -12,9 +12,6 @@ struct StorageMapDashboardView: View {
         get { workspace.location.volume }
         nonmutating set { workspace.location.volume = newValue }
     }
-    private var currentReports: [StorageDirectoryReport] {
-        model.explorer.batch == model.snapshot?.id ? model.explorer.reports : []
-    }
     private var period: StoragePeriod {
         get { workspace.page.period }
         nonmutating set { workspace.page.period = newValue }
@@ -40,12 +37,9 @@ struct StorageMapDashboardView: View {
 
     let items: [StorageMapDashboardItem]
     let volumes: [StorageVolumeSnapshot]
-    let analyzedBytes: UInt64?
-    let entryCount: Int?
     let scannedAt: Date?
     let analysisActivity: StorageMapAnalysisActivity?
     let safeCleanupBytes: UInt64?
-    let isPresentingLiveResults: Bool
     let errorMessage: String?
     let skippedEntryCount: Int
     let conflictBytes: UInt64
@@ -123,16 +117,13 @@ struct StorageMapDashboardView: View {
             }
         }
         let explorer = model.explorer
-        let reports = currentReports
         return VStack(alignment: .leading, spacing: 8) {
-            StorageMapDashboardHeader(
-                analyzedBytes: analyzedBytes.map { total in reports.reduce(total) { $0 + $1.bytes } },
-                entryCount: entryCount.map { total in reports.reduce(total) { $0 + $1.count } },
+            StorageScanHeader(
+                model: model,
                 volumeCount: volumes.count,
                 scannedAt: scannedAt,
-                analysisActivity: model.phase == .detecting ? .init(title: L10n.text("正在定位数据位置"), summary: nil, rows: [], isStopping: false) : (isAnalysisRunning ? analysisActivity : explorer.activity),
+                analysisActivity: analysisActivity,
                 safeCleanupBytes: safeCleanupBytes.map { _ in scoped.reduce(UInt64(0)) { $0 + $1.safeCleanupBytes } },
-                isPresentingLiveResults: isPresentingLiveResults || explorer.running || !explorer.measuring.isEmpty,
                 isAnalysisRunning: isAnalysisRunning || explorer.running,
                 isStopping: isStopping,
                 canAnalyze: canAnalyze && !workspace.executing,
@@ -153,10 +144,11 @@ struct StorageMapDashboardView: View {
                     requiresValidation: model.needsValidation,
                     skipped: skippedEntryCount + explorer.failures,
                     unmapped: model.snapshot?.unmappedBytes ?? 0,
-                    shared: isPresentingLiveResults ? 0 : conflictBytes
+                    shared: conflictBytes
                 ),
                 availableWidth: availableWidth,
-                panel: $panel
+                panel: $panel,
+                scan: isAnalysisRunning ? model.progress : nil
             )
 
             StorageExplorerView(model: model, volumes: volumes, width: availableWidth,
@@ -365,85 +357,67 @@ private struct StorageMapVolumeAllocation: Identifiable {
     var id: String { volumeID }
 }
 
-/// All three header elements exist once. Measure their actual widths before
-/// placing them, including both actions and the selected language's title.
-private struct StorageMapHeaderLayout: Layout {
-    struct Cache {
-        var title: CGSize
-        var metrics: CGSize
-        var actions: CGSize
-        var minimumTitleWidth: CGFloat
+/// The list stays on its last usable snapshot during refresh. Only the meter
+/// consumes the partial counters. The two generations must never be added.
+struct StorageScanReading: Equatable {
+    let bytes: UInt64?
+    let entries: Int?
+
+    static func resolve(scan: StorageScanProgress?, baseline: Self, supplemental: Self) -> Self {
+        if let scan {
+            let started = scan.processedEntryCount > 0 || scan.processedBytes > 0
+                || scan.completedSourceCount > 0 || scan.phase == .reconciling || scan.phase == .finished
+            return Self(bytes: started ? scan.processedBytes : nil, entries: started ? scan.processedEntryCount : nil)
+        }
+        return Self(bytes: baseline.bytes.map { $0 + (supplemental.bytes ?? 0) },
+                    entries: baseline.entries.map { $0 + (supplemental.entries ?? 0) })
+    }
+}
+
+private struct StorageScanHeader: View {
+    let model: StorageMapModel
+    let volumeCount: Int
+    let scannedAt: Date?
+    let analysisActivity: StorageMapAnalysisActivity?
+    let safeCleanupBytes: UInt64?
+    let isAnalysisRunning: Bool
+    let isStopping: Bool
+    let canAnalyze: Bool
+    let startAnalysis: () -> Void
+    let stopAnalysis: () -> Void
+    let openSafeCleanup: () -> Void
+
+    private var reading: StorageScanReading {
+        let explorer = model.explorer
+        let scan = model.phase == .scanning || isStopping ? model.progress : nil
+        let supplemental: StorageScanReading
+        if scan != nil || explorer.batch != model.snapshot?.id && !explorer.running {
+            supplemental = .init(bytes: nil, entries: nil)
+        } else if explorer.running {
+            supplemental = .init(bytes: explorer.meter.bytes, entries: explorer.meter.entries)
+        } else {
+            supplemental = .init(bytes: explorer.reports.reduce(0) { $0 + $1.bytes },
+                                 entries: explorer.reports.reduce(0) { $0 + $1.count })
+        }
+        return .resolve(scan: scan,
+                        baseline: .init(bytes: model.snapshot?.totalAllocatedBytes, entries: model.snapshot?.measuredEntryCount),
+                        supplemental: supplemental)
     }
 
-    func makeCache(subviews: Subviews) -> Cache {
-        let titleWidth = ceil((L10n.text("空间地图") as NSString).size(withAttributes: [
-            .font: NSFont.systemFont(ofSize: InstrumentPageHeaderLayout.titleSize, weight: .semibold)
-        ]).width) + 2
-        let preferredTitleWidth = max(210, titleWidth)
-        return Cache(
-            title: subviews[0].sizeThatFits(.init(width: preferredTitleWidth, height: nil)),
-            metrics: subviews[1].sizeThatFits(.unspecified),
-            actions: subviews[2].sizeThatFits(.unspecified),
-            minimumTitleWidth: titleWidth
+    var body: some View {
+        let counters = reading
+        let detecting = model.phase == .detecting
+        let activity = detecting
+            ? StorageMapAnalysisActivity(title: L10n.text("正在定位数据位置"), summary: nil, rows: [], isStopping: false)
+            : (model.explorer.running ? model.explorer.activity : analysisActivity ?? model.explorer.activity)
+        StorageMapDashboardHeader(
+            analyzedBytes: counters.bytes, entryCount: counters.entries, volumeCount: volumeCount,
+            scannedAt: scannedAt, analysisActivity: activity, safeCleanupBytes: safeCleanupBytes,
+            isPresentingLiveResults: isAnalysisRunning, isAnalysisRunning: isAnalysisRunning,
+            isStopping: isStopping, canAnalyze: canAnalyze, startAnalysis: startAnalysis,
+            stopAnalysis: stopAnalysis, openSafeCleanup: openSafeCleanup,
+            detecting: detecting, interrupted: model.explorer.interrupted || model.scanInterrupted
         )
-    }
-
-    func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        cache = makeCache(subviews: subviews)
-    }
-
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout Cache
-    ) -> CGSize {
-        let width = proposal.width ?? cache.title.width + cache.metrics.width + cache.actions.width + 48
-        let frames = frames(width: width, cache: cache)
-        return CGSize(width: width, height: frames.map(\.maxY).max() ?? 0)
-    }
-
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout Cache
-    ) {
-        for (index, frame) in frames(width: bounds.width, cache: cache).enumerated() {
-            subviews[index].place(
-                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(frame.size)
-            )
-        }
-    }
-
-    private func frames(width: CGFloat, cache: Cache) -> [CGRect] {
-        let title = cache.title
-        let metrics = cache.metrics
-        let actions = cache.actions
-        if title.width + metrics.width + actions.width + 48 <= width {
-            let height = max(title.height, max(metrics.height, actions.height))
-            return [
-                CGRect(x: 0, y: 0, width: title.width, height: title.height),
-                CGRect(x: title.width + 24, y: (height - metrics.height) / 2,
-                       width: metrics.width, height: metrics.height),
-                CGRect(x: width - actions.width, y: (height - actions.height) / 2,
-                       width: actions.width, height: actions.height)
-            ]
-        }
-        if cache.minimumTitleWidth + actions.width + 16 <= width {
-            let topHeight = max(title.height, actions.height)
-            return [
-                CGRect(x: 0, y: 0, width: min(title.width, width - actions.width - 16), height: title.height),
-                CGRect(x: 0, y: topHeight + 16, width: metrics.width, height: metrics.height),
-                CGRect(x: width - actions.width, y: 0, width: actions.width, height: actions.height)
-            ]
-        }
-        return [
-            CGRect(x: 0, y: 0, width: width, height: title.height),
-            CGRect(x: 0, y: title.height + 16, width: metrics.width, height: metrics.height),
-            CGRect(x: 0, y: title.height + metrics.height + 32, width: actions.width, height: actions.height)
-        ]
     }
 }
 
@@ -480,6 +454,7 @@ struct StorageMapStatusBar: View {
     let notices: StorageMapNotices
     let availableWidth: CGFloat
     @Binding var panel: StorageInspectorTab?
+    var scan: StorageScanProgress? = nil
 
     var body: some View {
         HStack(spacing: 10) {
@@ -489,22 +464,26 @@ struct StorageMapStatusBar: View {
             Group {
                 if let tasks, !tasks.runningProviders.isEmpty {
                     MapAgentControls(tasks: tasks)
+                } else if let scan, scan.totalSourceCount > 0 {
+                    let count = min(scan.completedSourceCount, scan.totalSourceCount)
+                    countLabel("来源进度 %@ / %@", count, scan.totalSourceCount, icon: "circle.dotted")
+                        .foregroundStyle(InstrumentInk.secondary)
                 } else {
-                    Label(L10n.format("已核对 %@ / %@ 个来源", String(checked), String(total)), systemImage: "checkmark.circle")
-                        .foregroundStyle(.secondary).help(L10n.text("统计已识别来源的文件分配空间，不代表整个磁盘的已用空间。"))
+                    countLabel("已核对 %@ / %@ 个来源", checked, total, icon: "checkmark.circle")
+                        .foregroundStyle(InstrumentInk.secondary)
                 }
             }.lineLimit(1).layoutPriority(1).frame(width: availableWidth >= 860 ? 196 : 130, alignment: .leading)
             StatusNotice(messages: notices.messages,
                          summary: notices.summary, showsCount: true,
                          symbol: notices.warning ? "exclamationmark.triangle.fill" : "info.circle.fill",
                          tint: notices.warning ? InstrumentInk.caution : InstrumentInk.secondary)
-                .frame(minWidth: 32, maxWidth: .infinity)
+                .frame(minWidth: 32, maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("storage-map-notices")
             ForEach(StorageInspectorTab.allCases) { tab in
                 Button { panel = tab } label: {
                     HStack(spacing: 5) {
-                        tab.glyph.icon(15, weight: 1.9)
-                        if availableWidth >= 860 || (tab == .scope && availableWidth >= 630) {
+                        tab.glyph.illustration(19)
+                        if availableWidth >= 1040 || (tab == .scope && availableWidth >= 720) {
                             Text(tab.title).lineLimit(1)
                         }
                     }.padding(.horizontal, 6).frame(height: 24).contentShape(Rectangle())
@@ -514,6 +493,18 @@ struct StorageMapStatusBar: View {
             }
         }
         .controlSize(.small).font(.caption).frame(height: 26)
+    }
+
+    private func countLabel(_ key: String, _ count: Int, _ total: Int, icon: String) -> some View {
+        let a = L10n.number(count), b = L10n.number(total)
+        let description = L10n.format(key, a, b)
+        return ViewThatFits(in: .horizontal) {
+            Label(description, systemImage: icon).fixedSize()
+            Label(a + " / " + b, systemImage: icon).fixedSize()
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore).accessibilityLabel(description)
+        .help(description + "\n" + L10n.text("统计已识别来源的文件分配空间，不代表整个磁盘的已用空间。"))
     }
 }
 
@@ -531,99 +522,138 @@ struct StorageMapDashboardHeader: View {
     let startAnalysis: () -> Void
     let stopAnalysis: () -> Void
     let openSafeCleanup: () -> Void
+    var detecting = false
+    var interrupted = false
 
     var body: some View {
-        StorageMapHeaderLayout {
-            titleBlock.padding(.top, InstrumentPageHeaderLayout.titleInset)
-            summaryMetrics
-            actionGroup
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                InstrumentPageTitle("空间地图").minimumScaleFactor(0.78).layoutPriority(2)
+                Spacer(minLength: 0)
+                ViewThatFits(in: .horizontal) {
+                    actions(compact: false).fixedSize()
+                    actions(compact: true).fixedSize()
+                }.layoutPriority(1)
+            }.frame(height: InstrumentPageHeaderLayout.minimumHeight)
+            GeometryReader { proxy in
+                let width = proxy.size.width
+                let compact = width < 735
+                let pad: CGFloat = compact ? 14 : 22
+                let available = max(4, width - 2 * pad - (compact ? 0 : 62))
+                let metrics = min(available * (compact ? 0.62 : 0.65), 690)
+                HStack(spacing: 0) {
+                    if !compact { ScanArtwork(active: live && analysisActivity?.rows.first?.directory != true).padding(.trailing, 6) }
+                    StorageMapHeaderMetric(
+                        value: analyzedBytes.map(AgentStorageSizeFormatter.string) ?? "—",
+                        label: L10n.text(isPresentingLiveResults ? "本轮已测" : "已分析空间"),
+                        width: metrics * (compact ? 0.52 : 0.41), compact: compact,
+                        primary: true
+                    )
+                    metricDivider
+                    StorageMapHeaderMetric(
+                        value: entryCount.map { L10n.number($0) } ?? "—",
+                        label: L10n.text(isPresentingLiveResults ? "已检查条目" : "文件系统条目"),
+                        width: metrics * (compact ? 0.48 : 0.39), compact: compact
+                    ).help(L10n.text("按文件身份去重，包含文件、目录和符号链接。"))
+                    if !compact {
+                        metricDivider
+                        StorageMapHeaderMetric(value: volumeCount > 0 ? L10n.number(volumeCount) : "—",
+                                               label: L10n.text("磁盘卷"), width: metrics * 0.2, compact: false)
+                    }
+                    Spacer(minLength: 0)
+                    activityBlock(compact: compact)
+                        .frame(width: max(0, min(compact ? 166 : 206, available - metrics - 4)), alignment: .leading)
+                }
+                .padding(.horizontal, pad)
+                .frame(width: width, height: 80)
+                .instrumentSurface(elevated: true, radius: 16)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }.frame(height: 80)
         }
-        .frame(maxWidth: .infinity, minHeight: InstrumentPageHeaderLayout.minimumHeight + 16, alignment: .topLeading)
     }
 
-    private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            InstrumentPageTitle("空间地图")
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(analysisActivity == nil ? Color.secondary.opacity(0.6) : InstrumentDesign.ColorRole.diskWrite)
-                    .frame(width: 7, height: 7)
-                    .accessibilityHidden(true)
-                Text(detailText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .modifier(StorageMapTextShimmer(isActive: analysisActivity != nil))
+    @Environment(\.instrumentReduceMotion) private var reduced
+    private var live: Bool { (isAnalysisRunning || detecting) && !isStopping }
+
+    private func activityBlock(compact: Bool) -> some View {
+        let source = live ? analysisActivity?.rows.first : nil
+        return HStack(spacing: 10) {
+            if !compact || source != nil {
+                Group {
+                    if let id = source?.sourceID {
+                        StorageSourceBrandIcon(sourceID: id, fallbackSymbol: "shippingbox", size: 27)
+                    } else if let provider = source?.provider {
+                        ToolBrandIcon(brand: .provider(provider), size: 27)
+                    } else if source?.directory == true {
+                        ReadingFolder()
+                    } else if live {
+                        InstrumentGlyph.scope.illustration(26)
+                    } else {
+                        InstrumentGlyph.clock.illustration(23)
+                    }
+                }
+                .frame(width: 32, height: 32)
+                .accessibilityHidden(true)
             }
-            .frame(height: 16, alignment: .leading)
-            .help(activityDescription)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(activityDescription)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(source?.title ?? detailText)
+                    .font(.system(size: compact ? 12 : 14, weight: .semibold))
+                    .truncationMode(.middle).foregroundStyle(InstrumentInk.strong)
+                if let source, source.title != source.phaseTitle {
+                    Text(source.phaseTitle).font(.caption).foregroundStyle(InstrumentInk.secondary)
+                } else if compact && volumeCount > 0 {
+                    Text(L10n.text("磁盘卷") + "  " + L10n.number(volumeCount))
+                        .font(.caption).foregroundStyle(InstrumentInk.secondary)
+                }
+            }.lineLimit(1).minimumScaleFactor(0.84)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentTransition(reduced ? .identity : .opacity)
+                .animation(reduced ? nil : .easeInOut(duration: 0.16), value: source?.id)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var summaryMetrics: some View {
-        HStack(spacing: 0) {
-            StorageMapHeaderMetric(
-                value: analyzedBytes.map(AgentStorageSizeFormatter.string) ?? "—",
-                label: isPresentingLiveResults ? L10n.text("扫描中占用（待核对）") : L10n.text("已分析空间"),
-                width: 148
-            )
-            metricDivider
-            StorageMapHeaderMetric(
-                value: entryCount.map { L10n.number($0) } ?? "—",
-                label: L10n.text("文件系统条目"),
-                width: 126
-            )
-            .help(L10n.text("按文件身份去重，包含文件、目录和符号链接。"))
-            metricDivider
-            StorageMapHeaderMetric(
-                value: volumeCount > 0 ? L10n.number(volumeCount) : "—",
-                label: L10n.text("磁盘卷"),
-                width: 60
-            )
-        }
-        .fixedSize(horizontal: true, vertical: false)
+        .help(activityDescription).accessibilityElement(children: .ignore)
+        .accessibilityLabel(activityDescription).accessibilityIdentifier("map-current-activity")
     }
 
     private var metricDivider: some View {
-        Rectangle()
-            .fill(Color(nsColor: .separatorColor).opacity(0.58))
-            .frame(width: 1, height: 38)
-            .padding(.horizontal, 18)
-            .accessibilityHidden(true)
+        Rectangle().fill(InstrumentInk.separator).frame(width: 1, height: 38).accessibilityHidden(true)
+    }
+
+    private var actionTitle: String {
+        if isStopping { return "正在停止" }
+        if isAnalysisRunning { return "停止分析" }
+        return detecting ? "正在检测" : "重新分析"
     }
 
     @ViewBuilder
-    private var actionGroup: some View {
+    private func actions(compact: Bool) -> some View {
         HStack(spacing: 10) {
             Button(action: isAnalysisRunning ? stopAnalysis : startAnalysis) {
                 HStack(spacing: 8) {
-                    if isAnalysisRunning {
+                    if detecting && !isAnalysisRunning {
+                        InstrumentGlyph.search.icon(17)
+                    } else if isAnalysisRunning {
                         if isStopping { Image(systemName: "ellipsis").frame(width: 18) }
-                        else { InstrumentGlyph.stop.icon(18, weight: 2.2) }
+                        else { InstrumentArtwork("stop", width: 22, height: 22) }
                     } else {
                         InstrumentGlyph.refresh.icon(17, weight: 1.9)
                     }
-                    Text(L10n.text(isStopping ? "正在停止" : (isAnalysisRunning ? "停止分析" : "重新分析")))
-                        .lineLimit(1)
+                    Text(L10n.text(actionTitle))
+                        .lineLimit(1).minimumScaleFactor(0.76)
                 }
-                .font(.callout.weight(.medium))
+                .font(.callout.weight(.semibold))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(StorageMapHeaderActionButtonStyle(kind: isAnalysisRunning ? .analyzing : .standard))
-            .help(L10n.text(isStopping ? "正在停止" : (isAnalysisRunning ? "停止分析" : "重新分析空间地图")))
+            .buttonStyle(StorageMapHeaderActionButtonStyle(kind: isAnalysisRunning ? .analyzing : .standard, width: compact ? 121 : 154))
+            .help(L10n.text(isAnalysisRunning || detecting || isStopping ? actionTitle : "重新分析空间地图"))
             .accessibilityIdentifier("storage-map-dashboard-reanalyze")
-            .disabled(!canAnalyze || isStopping)
+            .disabled(!canAnalyze || isStopping || (detecting && !isAnalysisRunning))
 
             Button(action: openSafeCleanup) {
-                HStack(spacing: 10) {
-                    InstrumentGlyph.cleanup.icon(21)
+                HStack(spacing: 8) {
+                    if !compact { InstrumentGlyph.cleanup.illustration(26) }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(L10n.text("可清理项目占用"))
-                            .font(.caption.weight(.medium))
+                            .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.76)
                         Text(safeCleanupBytes.map(AgentStorageSizeFormatter.string) ?? "—")
                             .font(.system(.callout, design: .rounded, weight: .semibold))
                             .monospacedDigit()
@@ -631,7 +661,7 @@ struct StorageMapDashboardHeader: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(StorageMapHeaderActionButtonStyle(kind: .cleanup))
+            .buttonStyle(StorageMapHeaderActionButtonStyle(kind: .cleanup, width: compact ? 118 : 156))
             .help(L10n.text("查看可安全清理的缓存"))
             .accessibilityIdentifier("storage-map-safe-cleanup-scope")
             .disabled((safeCleanupBytes ?? 0) == 0)
@@ -647,6 +677,7 @@ struct StorageMapDashboardHeader: View {
             return activity.title
         }
         if isAnalysisRunning { return L10n.text("正在分析") }
+        if interrupted { return L10n.text("分析已停止") }
         if let scannedAt {
             return L10n.format(
                 "更新于 %@",
@@ -671,13 +702,14 @@ private enum StorageMapHeaderActionButtonKind {
 
 private struct StorageMapHeaderActionButtonStyle: ButtonStyle {
     let kind: StorageMapHeaderActionButtonKind
+    let width: CGFloat
 
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         StorageMapHeaderActionButtonBody(
             label: configuration.label,
-            kind: kind,
+            kind: kind, width: width,
             isEnabled: isEnabled,
             isPressed: configuration.isPressed
         )
@@ -687,6 +719,7 @@ private struct StorageMapHeaderActionButtonStyle: ButtonStyle {
 private struct StorageMapHeaderActionButtonBody<Label: View>: View {
     let label: Label
     let kind: StorageMapHeaderActionButtonKind
+    let width: CGFloat
     let isEnabled: Bool
     let isPressed: Bool
 
@@ -697,9 +730,11 @@ private struct StorageMapHeaderActionButtonBody<Label: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         label
-            .frame(width: 154, height: 46)
+            .padding(.horizontal, 8).frame(width: width, height: 42)
             .foregroundStyle(prominent ? InstrumentInk.onPrimary : isEnabled ? InstrumentInk.strong : InstrumentInk.secondary)
-            .background(prominent ? InstrumentInk.primaryButton : InstrumentInk.surface, in: shape)
+            .background {
+                shape.fill(prominent ? InstrumentInk.primaryButton : InstrumentInk.surface)
+            }
             .overlay {
                 shape.fill(InstrumentInk.strong.opacity(isPressed ? 0.1 : isHovering && isEnabled ? 0.05 : 0))
                 shape.strokeBorder(prominent ? Color.clear : InstrumentInk.separator, lineWidth: 1)
@@ -716,21 +751,32 @@ private struct StorageMapHeaderMetric: View {
     let value: String
     let label: String
     let width: CGFloat
+    let compact: Bool
+    var primary = false
+    @Environment(\.instrumentReduceMotion) private var reduced
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(value)
-                .font(.system(size: 20, weight: .semibold, design: .rounded))
-                .lineLimit(1).minimumScaleFactor(0.64).monospacedDigit()
-                .transaction { $0.animation = nil }
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.system(size: compact ? 11 : 12, weight: .medium))
+                .foregroundStyle(InstrumentInk.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            let parts = primary ? value.split(separator: " ", maxSplits: 1) : [value[...]]
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(String(parts.first ?? "—"))
+                    .font(.system(size: compact ? 21 : primary ? 30 : 23, weight: .semibold))
+                    .tracking(-0.55)
+                    .monospacedDigit().foregroundStyle(InstrumentInk.strong)
+                if parts.count > 1 {
+                    Text(String(parts[1])).font(.system(size: compact ? 11 : 14, weight: .medium))
+                        .foregroundStyle(InstrumentInk.secondary)
+                }
+            }.frame(height: compact ? 26 : 34, alignment: .center)
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .contentTransition(reduced ? .identity : .numericText())
+                .animation(reduced ? nil : .easeOut(duration: 0.12), value: value)
         }
+        .padding(.leading, primary ? 0 : (compact ? 12 : 20)).padding(.trailing, 8)
         .frame(width: width, alignment: .leading)
-        .help(label)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore).accessibilityLabel(label + "  " + value)
     }
 }
 
@@ -739,23 +785,38 @@ struct StorageSourceScopeControl: View {
 
     var body: some View {
         GeometryReader { proxy in
-            if proxy.size.width >= 480 {
-                PageSegments(title: "来源分类", selection: $scope, values: StorageMapScope.allCases) { $0.title }
+            let widths = Self.segmentWidths[L10n.effectiveLanguage] ?? [:]
+            if proxy.size.width >= widths.values.reduce(6, +) {
+                PageSegments(title: "来源分类", selection: $scope, values: StorageMapScope.allCases,
+                             minimumWidths: widths) { $0.title }
             } else {
                 Picker(L10n.text("来源分类"), selection: $scope) {
                     scopeOptions
                 }
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .pickerStyle(.menu).labelsHidden().accessibilityLabel(L10n.text("来源分类"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         }
         .frame(maxWidth: 720)
         .frame(height: 32)
     }
 
+    // Give long translations room without forcing every short label to the same width.
+    private static let segmentWidths: [AppLanguage: [StorageMapScope: CGFloat]] = {
+        let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        return Dictionary(uniqueKeysWithValues: AppLanguage.allCases.filter { $0 != .system }.map { language in
+            let widths = Dictionary(uniqueKeysWithValues: StorageMapScope.allCases.map { scope in
+                let label = L10n.text(scope.titleKey, language: language)
+                let width = (label as NSString).size(withAttributes: [.font: font]).width
+                return (scope, max(48, ceil(width * 0.93) + 18))
+            })
+            return (language, widths)
+        })
+    }()
+
     private var scopeOptions: some View {
         ForEach(StorageMapScope.allCases) { item in
-            Text(item.title)
+            Text(item == .all ? L10n.text("全部分类") : item.title)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
                 .tag(item)

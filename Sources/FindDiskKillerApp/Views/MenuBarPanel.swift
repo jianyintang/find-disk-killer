@@ -16,16 +16,14 @@ struct MenuBarPanel: View {
                     value: store.isDiskAvailable
                         ? ByteRateFormatter.rate(store.currentReadRate)
                         : "采样缺口",
-                    glyph: .read,
-                    color: InstrumentDesign.ColorRole.diskRead
+                    glyph: .read
                 ),
                 right: MetricValue(
                     title: "写入",
                     value: store.isDiskAvailable
                         ? ByteRateFormatter.rate(store.currentWriteRate)
                         : "采样缺口",
-                    glyph: .write,
-                    color: InstrumentDesign.ColorRole.diskWrite
+                    glyph: .write
                 )
             )
             Divider()
@@ -35,16 +33,14 @@ struct MenuBarPanel: View {
                     value: store.isSystemCPUAvailable
                         ? PercentFormatter.cpu(store.currentCPUPercent)
                         : "采样缺口",
-                    glyph: .chip,
-                    color: .blue
+                    glyph: .chip
                 ),
                 right: MetricValue(
                     title: "网络",
                     value: store.isSystemNetworkAvailable
                         ? "↓ \(ByteRateFormatter.rate(store.currentNetworkReceiveRate))  ↑ \(ByteRateFormatter.rate(store.currentNetworkSendRate))"
                         : "不可用",
-                    glyph: .transfer,
-                    color: .green
+                    glyph: .transfer
                 )
             )
             Divider()
@@ -56,11 +52,12 @@ struct MenuBarPanel: View {
 
     private var header: some View {
         Button { navigation?.select(.monitoring(.overview)); openMainWindow() } label: {
-            HStack(alignment: .top) {
+            HStack(spacing: 10) {
+                InstrumentGlyph.overview.illustration(32)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(statusTitle)
                         .font(.headline)
-                    Text(L10n.text("应用资源行为 · 持续监控"))
+                    Text("FindDiskKiller")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

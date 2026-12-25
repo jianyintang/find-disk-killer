@@ -451,3 +451,36 @@ func storageNoticesPreserveDashboardGeometry(width: CGFloat) {
         #expect(zip(ramp, ramp.dropFirst()).allSatisfy { dark ? $0 > $1 : $0 < $1 })
     }
 }
+
+@Test func storageScanDoesNotPresentStaleOrDuplicatedTotals() {
+    let baseline = StorageScanReading(bytes: 400, entries: 200)
+    let extra = StorageScanReading(bytes: 30, entries: 8)
+    func reading(_ scan: StorageScanProgress?) -> StorageScanReading {
+        .resolve(scan: scan, baseline: baseline, supplemental: extra)
+    }
+    #expect(reading(.init(phase: .discovering)) == StorageScanReading(bytes: nil, entries: nil))
+    #expect(reading(.init(phase: .measuring, processedEntryCount: 2, processedBytes: 4))
+        == StorageScanReading(bytes: 4, entries: 2))
+    #expect(reading(.init(phase: .finished)) == StorageScanReading(bytes: 0, entries: 0))
+    #expect(reading(nil) == StorageScanReading(bytes: 430, entries: 208))
+
+    var meter = DirectoryScanMeter()
+    meter.record("a", entries: 8_192, bytes: 42)
+    meter.record("b", entries: 3, bytes: 25)
+    meter.record("a", entries: 9_000, bytes: 50)
+    meter.record("a", entries: 8_192, bytes: 42)
+    meter.record("b", entries: 3, bytes: 25)
+    #expect(meter.entries == 9_003)
+    #expect(meter.bytes == 75)
+}
+
+@MainActor @Test func instrumentArtworkCanBeDecodedFromTheAppResources() async throws {
+    let illustrations = InstrumentGlyph.allCases.compactMap(\.artwork)
+    let layers = ["history", "search-drive", "lens", "stop", "inbox-back", "inbox-front", "inbox-page"]
+    for name in Set(illustrations + layers).sorted() {
+        let asset = ToolArtwork.entry("fdk-" + name)
+        await asset.load()
+        let image = try #require(asset.image, "Missing artwork: \(name)")
+        #expect(image.width >= 32 && image.height >= 32)
+    }
+}

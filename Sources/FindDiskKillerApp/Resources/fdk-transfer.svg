@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="amber" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#ffda92"/>
+      <stop offset="1" stop-color="#efa14e"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#f5f4f0"/>
+      <stop offset="1" stop-color="#bababa"/>
+    </linearGradient>
+    <linearGradient id="navy" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#627e95"/>
+      <stop offset="1" stop-color="#3b4e61"/>
+    </linearGradient>
+  </defs>
+<rect x="4" y="36" width="56" height="17" rx="6" fill="url(#navy)" stroke="#3e4f61" stroke-width="2.1"/>
+<rect x="6" y="34" width="52" height="9" rx="4" fill="url(#silver)" stroke="#3e4f61" stroke-width="1.8"/>
+<path d="M11 47H24" fill="none" stroke="#243543" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="51" cy="48" r="2.4" fill="#afedbc" stroke="none" stroke-width="2"/>
+<circle cx="43" cy="48" r="2.4" fill="#ffcb86" stroke="none" stroke-width="2"/>
+<path d="M10 15Q32 -1 54 15" fill="none" stroke="#527f95" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M18 23Q32 12 46 23" fill="none" stroke="#527f95" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="32" cy="28" r="4" fill="url(#amber)" stroke="#bd7945" stroke-width="1.6"/>
+</svg>

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="amber" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#ffda92"/>
+      <stop offset="1" stop-color="#efa14e"/>
+    </linearGradient>
+    <linearGradient id="coral" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#ffa267"/>
+      <stop offset="1" stop-color="#d55e41"/>
+    </linearGradient>
+    <linearGradient id="navy" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#627e95"/>
+      <stop offset="1" stop-color="#3b4e61"/>
+    </linearGradient>
+  </defs>
+<g transform="rotate(35 32 32)">
+<rect x="28" y="2" width="8" height="32" rx="4" fill="url(#coral)" stroke="#9e5c3d" stroke-width="2"/>
+<path d="M18 35Q18 28 24 28H40Q46 28 46 35L51 54Q32 61 13 54Z" fill="url(#amber)" stroke="#a26d39" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M18 34H46L47 40H17Z" fill="url(#navy)" stroke="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M24 45L21 55M32 45V56M40 45L43 55" fill="none" stroke="#b87738" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<path d="M49 27Q50 35 57 36Q50 37 49 45Q48 37 41 36Q48 35 49 27Z" fill="#df8845" stroke="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="55" cy="24" r="2.4" fill="#df8845" stroke="none" stroke-width="2"/>
+</svg>

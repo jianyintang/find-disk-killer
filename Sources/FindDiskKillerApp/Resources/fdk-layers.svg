@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="amber" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#ffda92"/>
+      <stop offset="1" stop-color="#efa14e"/>
+    </linearGradient>
+    <linearGradient id="coral" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#ffa267"/>
+      <stop offset="1" stop-color="#d55e41"/>
+    </linearGradient>
+    <linearGradient id="plum" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#93788b"/>
+      <stop offset="1" stop-color="#61465e"/>
+    </linearGradient>
+  </defs>
+<g transform="translate(0 18)">
+<path d="M4 21L32 7L60 21V25L32 39L4 25Z" fill="url(#plum)" stroke="#564459" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M5 21L32 35L59 21" fill="none" stroke="#f9eddb" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<g transform="translate(0 8)">
+<path d="M4 21L32 7L60 21V25L32 39L4 25Z" fill="url(#coral)" stroke="#bb6043" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M5 21L32 35L59 21" fill="none" stroke="#f9eddb" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<g transform="translate(0 -2)">
+<path d="M4 21L32 7L60 21V25L32 39L4 25Z" fill="url(#amber)" stroke="#af7437" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M5 21L32 35L59 21" fill="none" stroke="#f9eddb" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<path d="M22 18L31 14M27 21L41 15" fill="none" stroke="#b07949" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

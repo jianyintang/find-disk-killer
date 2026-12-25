@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="ink" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#657380"/>
+      <stop offset="1" stop-color="#303740"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#f5f4f0"/>
+      <stop offset="1" stop-color="#bababa"/>
+    </linearGradient>
+  </defs>
+<rect x="5" y="9" width="54" height="43" rx="7" fill="url(#silver)" stroke="#69747b" stroke-width="2"/>
+<rect x="9" y="13" width="46" height="32" rx="4" fill="url(#ink)" stroke="none" stroke-width="2"/>
+<path d="M13 25H51M13 34H51M22 16V42M32 16V42M42 16V42" fill="none" stroke="#728490" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M11 32H20L25 22L32 38L38 18L43 32H53" fill="none" stroke="#a7efd2" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M21 56H43" fill="none" stroke="#707b80" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="32" cy="48.5" r="1.6" fill="#657982" stroke="none" stroke-width="2"/>
+</svg>

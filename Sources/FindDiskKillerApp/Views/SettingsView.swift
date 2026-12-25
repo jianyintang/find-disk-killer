@@ -166,13 +166,13 @@ struct SettingsPage: View {
                 }
 
                 Section(L10n.text("视觉效果")) {
-                    Picker(L10n.text("效果等级"), selection: $visualEffectLevelRaw) {
-                        ForEach(VisualEffectLevel.allCases) { level in
-                            Text(level.localizedTitle).tag(level.rawValue)
+                    LabeledContent(L10n.text("效果等级")) {
+                        PageSegments(title: "效果等级", selection: $visualEffectLevelRaw,
+                                     values: VisualEffectLevel.allCases.map(\.rawValue)) { value in
+                            (VisualEffectLevel(rawValue: value) ?? .balanced).localizedTitle
                         }
+                        .frame(maxWidth: 330)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 360)
 
                     let selectedLevel = VisualEffectLevel(rawValue: visualEffectLevelRaw) ?? .balanced
                     Text(selectedLevel.localizedSummary)

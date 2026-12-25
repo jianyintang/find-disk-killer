@@ -685,9 +685,7 @@ struct DirectoryWorkspaceView: View {
 
     private var directorySelector: some View {
         HStack(spacing: 9) {
-            InstrumentGlyph.folder.icon(22)
-                .foregroundStyle(InstrumentInk.accent)
-                .frame(width: 26, height: 26)
+            InstrumentGlyph.folder.illustration(26)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -745,15 +743,7 @@ struct DirectoryWorkspaceView: View {
     }
 
     private var sortSelector: some View {
-        GlassSegmentedControl(
-            L10n.text("排行排序"),
-            selection: $topSort
-        ) {
-            ForEach(DirectoryTopSort.allCases) { sort in
-                Text(sort.title).tag(sort)
-            }
-        }
-        .accessibilityLabel(L10n.text("排行排序"))
+        PageSegments(title: "排行排序", selection: $topSort, values: DirectoryTopSort.allCases) { $0.title }
     }
 
     private var diagnosticAction: some View {
@@ -1043,8 +1033,7 @@ struct DirectoryWorkspaceView: View {
 
     private var guardRulesEmptyState: some View {
         VStack(spacing: 9) {
-            InstrumentGlyph.addFolder.icon(30)
-                .foregroundStyle(InstrumentInk.accent)
+            InstrumentGlyph.addFolder.illustration(58)
             Text(L10n.text("还没有守护目录"))
                 .font(.headline)
             Text(L10n.text("添加需要持续观察的目录，再为每个目录配置允许的程序和读写类型。"))
@@ -1619,7 +1608,7 @@ private struct DirectoryRateReconciliationView: View {
         color: Color
     ) -> some View {
         HStack(spacing: 9) {
-            glyph.icon(19).foregroundStyle(color).frame(width: 25, height: 25)
+            glyph.illustration(25)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.caption)
@@ -1858,12 +1847,11 @@ private struct DirectoryTraceWaitingStateView: View {
 
 private struct DirectoryTraceNoActivityStateView: View {
     let path: String
-        let isCollecting: Bool
+    let isCollecting: Bool
 
     var body: some View {
         VStack(spacing: 10) {
-            InstrumentGlyph.monitorFolder.icon(34, weight: 1.5)
-                .foregroundStyle(InstrumentInk.secondary)
+            InstrumentGlyph.monitorFolder.illustration(66)
             Text(L10n.text(isCollecting ? "暂未观察到目录活动" : "暂无目录读写"))
                 .font(.headline)
             Text(L10n.text(isCollecting
@@ -3318,7 +3306,7 @@ private struct DirectoryMetric: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            glyph.icon(18).foregroundStyle(color).frame(width: 23, height: 23)
+            glyph.illustration(24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.caption)

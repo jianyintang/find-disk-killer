@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="amber" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#ffda92"/>
+      <stop offset="1" stop-color="#efa14e"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#c4e0e5"/>
+      <stop offset="1" stop-color="#77a6bf"/>
+    </linearGradient>
+  </defs>
+<path d="M11 6H49Q57 6 57 14V33Q57 40 49 40H26L12 49V40Q4 40 4 32V14Q4 6 11 6Z" fill="url(#sky)" stroke="#425e73" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M15 16H43 M15 24H30" fill="none" stroke="#fff5df" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M32 27H54Q61 27 61 34V46Q61 53 54 53V60L44 53H32Q25 53 25 46V34Q25 27 32 27Z" fill="url(#amber)" stroke="#a66043" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="34" cy="40" r="2.3" fill="#97573d" stroke="none" stroke-width="2"/>
+<circle cx="43" cy="40" r="2.3" fill="#97573d" stroke="none" stroke-width="2"/>
+<circle cx="52" cy="40" r="2.3" fill="#97573d" stroke="none" stroke-width="2"/>
+</svg>

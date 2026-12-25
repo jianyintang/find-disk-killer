@@ -165,6 +165,14 @@ final class ToolArtwork {
 private actor ToolArtworkLoader {
     static let shared = ToolArtworkLoader()
     func image(_ name: String) -> CGImage? {
+        if name.hasPrefix("fdk-") {
+            guard let url = AppResourceBundle.value.url(forResource: name, withExtension: "svg"),
+                  let svg = NSImage(contentsOf: url) else { return nil }
+            var bounds = CGRect(origin: .zero, size: svg.size)
+            bounds.size.width *= 3
+            bounds.size.height *= 3
+            return svg.cgImage(forProposedRect: &bounds, context: nil, hints: nil)
+        }
         if name == "simulator" { return installedIcon("com.apple.iphonesimulator") }
         guard let url = AppResourceBundle.value.url(forResource: name, withExtension: "png"),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
@@ -197,7 +205,7 @@ struct ApplicationDataIcon: View {
             if let icon {
                 Image(decorative: icon, scale: 1).resizable().scaledToFit()
             } else {
-                InstrumentGlyph.folder.icon(size * 0.68).foregroundStyle(InstrumentInk.secondary)
+                InstrumentGlyph.folder.illustration(size * 0.9)
             }
         }
         .frame(width: size, height: size).accessibilityHidden(true)
@@ -205,6 +213,29 @@ struct ApplicationDataIcon: View {
             let result = await ToolArtworkLoader.shared.installedIcon(identifier)
             if !Task.isCancelled { icon = result }
         }
+    }
+}
+
+/// Vector artwork is decoded once on the same serial worker as app icons.
+struct InstrumentArtwork: View {
+    let name: String
+    let size: CGSize
+
+    init(_ name: String, width: CGFloat, height: CGFloat) {
+        self.name = "fdk-" + name
+        self.size = CGSize(width: width, height: height)
+    }
+
+    var body: some View {
+        let asset = ToolArtwork.entry(name)
+        ZStack {
+            if let image = asset.image {
+                Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFit()
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .accessibilityHidden(true)
+        .task(id: name) { if asset.image == nil { await asset.load() } }
     }
 }
 

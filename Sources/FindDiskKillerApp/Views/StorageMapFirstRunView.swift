@@ -200,10 +200,7 @@ private struct DesktopTopologyBranch: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                plan.glyph.icon(17)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(plan.color)
-                    .frame(width: 22, height: 22)
+                plan.glyph.illustration(22)
                 Text(plan.title)
                     .font(.subheadline.weight(.semibold))
                 Text(L10n.format("%d 个来源 · %d 个位置", plan.candidates.count, plan.rootCount))
@@ -277,7 +274,7 @@ private struct CompactTopologyBranch: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    plan.glyph.icon(17).foregroundStyle(plan.color)
+                    plan.glyph.illustration(21)
                     Text(plan.title).font(.subheadline.weight(.semibold))
                     Text(L10n.format("%d 个位置", plan.rootCount))
                         .font(.caption)

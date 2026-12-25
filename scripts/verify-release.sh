@@ -53,6 +53,10 @@ for required_path in \
     [[ -e "$required_path" ]] || { echo "Required release payload missing: $required_path" >&2; exit 1; }
 done
 
+repo_root=$(cd "$(dirname "$0")/.." && pwd)
+xcrun swift "$repo_root/scripts/verify-interface-resources.swift" \
+    "$repo_root/Sources/FindDiskKillerApp/Resources" "$app_path/Contents/Resources"
+
 # The Node.js runtime is resolved or downloaded at runtime and must never be
 # embedded in the release bundle again.
 [[ ! -e "$app_path/Contents/Resources/AgentCleanup/node" ]] || {

@@ -14,15 +14,15 @@ enum VisualEffectLevel: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .low: L10n.text("低")
         case .balanced: L10n.text("平衡")
-        case .full: L10n.text("完整")
+        case .full: L10n.text("完整动效")
         }
     }
 
     var localizedSummary: String {
         switch self {
-        case .low: L10n.text("关闭材质与动效，降低日常显示资源占用")
-        case .balanced: L10n.text("保留卡片玻璃和曲线平滑移动")
-        case .full: L10n.text("保留完整玻璃层次和全部界面动效")
+        case .low: L10n.text("关闭额外动效，减少资源占用")
+        case .balanced: L10n.text("保留操作反馈和图表的平滑过渡")
+        case .full: L10n.text("启用图表过渡、图标动效和数字滚动")
         }
     }
 
@@ -100,25 +100,16 @@ enum InstrumentDesign {
         static let diskRead = InstrumentInk.accent
         static let diskWrite = InstrumentInk.positive
         static let healthy = InstrumentInk.positive
-        static let memory = Color(red: 0.53, green: 0.38, blue: 0.64)
+        static let memory = InstrumentInk.iris
         static let upload = Color(red: 0.45, green: 0.38, blue: 0.65)
         static let warning = Color(red: 0.75, green: 0.24, blue: 0.22)
         static let cleanup = InstrumentInk.positive
     }
 
     enum Palette {
-        static let canvas = adaptiveColor(
-            light: NSColor(srgbRed: 0.943, green: 0.954, blue: 0.969, alpha: 1),
-            dark: NSColor(srgbRed: 0.049, green: 0.061, blue: 0.084, alpha: 1)
-        )
-        static let canvasRaised = adaptiveColor(
-            light: NSColor(srgbRed: 0.997, green: 0.998, blue: 1, alpha: 1),
-            dark: NSColor(srgbRed: 0.094, green: 0.111, blue: 0.142, alpha: 1)
-        )
-        static let sidebarTint = adaptiveColor(
-            light: NSColor(srgbRed: 0.86, green: 0.885, blue: 0.90, alpha: 0.58),
-            dark: NSColor(srgbRed: 0.075, green: 0.092, blue: 0.102, alpha: 0.70)
-        )
+        static let canvas = InstrumentInk.canvas
+        static let canvasRaised = InstrumentInk.surface
+        static let sidebarTint = InstrumentInk.alloy
 
         static func adaptiveColor(light: NSColor, dark: NSColor) -> Color {
             Color(nsColor: NSColor(name: nil) { appearance in
@@ -128,57 +119,19 @@ enum InstrumentDesign {
     }
 }
 
-/// Static glass surface rendered entirely with shape fills so the composited
-/// color is exact and measurable: the `canvasRaised` base matches the tint
-/// that `ultraThinMaterial` + the legacy overlays produced, and the highlight
-/// gradient keeps the glass sheen. There is no live blur, no tiled texture and
-/// no translucent layering, so content updates never re-blur the backdrop.
+/// Use the same opaque, neutral surfaces at every effects setting, including live resize.
 struct StaticGlassMaterial: View {
     var cornerRadius: CGFloat = 0
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        shape
-            .fill(InstrumentDesign.Palette.canvasRaised)
-            .overlay {
-                shape.fill(
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [Color.white.opacity(0.045), .clear, Color.black.opacity(0.10)]
-                            : [Color.white.opacity(0.30), .clear, Color.black.opacity(0.025)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-            }
-            .clipShape(shape)
-            .accessibilityHidden(true)
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(InstrumentDesign.Palette.canvasRaised).accessibilityHidden(true)
     }
 }
 
 struct InstrumentCanvas: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isWindowLiveResizing) private var isWindowLiveResizing
-    @Environment(\.visualEffectLevel) private var visualEffectLevel
-
     var body: some View {
-        ZStack {
-            InstrumentDesign.Palette.canvas
-            if visualEffectLevel.usesSurfaceMaterial && !reduceTransparency && !isWindowLiveResizing {
-                LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [InstrumentInk.meter.opacity(0.10), .clear, Color.black.opacity(0.12)]
-                        : [Color.white.opacity(0.60), InstrumentInk.meter.opacity(0.028), InstrumentInk.positive.opacity(0.038)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            }
-        }
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
+        InstrumentInk.canvas.ignoresSafeArea().accessibilityHidden(true)
     }
 }
 
@@ -186,12 +139,6 @@ struct GlassSurface<Content: View>: View {
     let content: Content
     var cornerRadius: CGFloat = InstrumentDesign.Radius.panel
     var padding: CGFloat = InstrumentDesign.Spacing.section
-
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isWindowLiveResizing) private var isWindowLiveResizing
-    @Environment(\.visualEffectLevel) private var visualEffectLevel
 
     init(
         cornerRadius: CGFloat = InstrumentDesign.Radius.panel,
@@ -203,78 +150,30 @@ struct GlassSurface<Content: View>: View {
         self.content = content()
     }
 
-    @ViewBuilder
     var body: some View {
-        content.padding(padding)
-            .background {
-                surfaceBackground.shadow(
-                    color: .black.opacity(visualEffectLevel.usesShadows && !isWindowLiveResizing
-                        ? (colorScheme == .dark ? 0.16 : 0.055) : 0), radius: 5, y: 2
-                )
-            }
-            .overlay { edgeTreatment }
+        content.padding(padding).instrumentSurface(elevated: true, radius: cornerRadius)
     }
+}
 
-    @ViewBuilder
-    private var surfaceBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if reduceTransparency || isWindowLiveResizing || !visualEffectLevel.usesSurfaceMaterial {
-            shape.fill(InstrumentDesign.Palette.canvasRaised)
-        } else {
-            shape
-                .fill(InstrumentDesign.Palette.canvasRaised)
-                .overlay {
-                    shape.fill(colorScheme == .dark
-                        ? Color.black.opacity(0.16)
-                        : Color.white.opacity(0.22)
-                    )
-                }
-                .overlay {
-                    shape.fill(
-                        LinearGradient(
-                            colors: colorScheme == .dark
-                                ? [Color.white.opacity(0.045), .clear, Color.black.opacity(0.10)]
-                                : [Color.white.opacity(0.30), .clear, Color.black.opacity(0.025)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                }
-        }
-    }
+/// Use the same illustration scale and typography for nonblocking empty results.
+struct InstrumentEmptyResult: View {
+    let glyph: InstrumentGlyph
+    let title: String
+    var detail: String? = nil
 
-    @ViewBuilder
-    private var edgeTreatment: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        ZStack {
-            if !visualEffectLevel.usesSurfaceMaterial {
-                shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.30 : 0.10), lineWidth: 0.75)
-            } else {
-                shape.strokeBorder(
-                    Color.primary.opacity(contrast == .increased ? 0.40 : 0.13),
-                    lineWidth: contrast == .increased ? 1 : 0.75
-                )
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(colorScheme == .dark ? 0.20 : 0.72),
-                            Color.white.opacity(0.025),
-                            Color.black.opacity(colorScheme == .dark ? 0.34 : 0.10)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: InstrumentDesign.Stroke.hairline
-                )
-                shape
-                    .inset(by: 1.25)
-                    .strokeBorder(
-                        Color.white.opacity(colorScheme == .dark ? 0.035 : 0.20),
-                        lineWidth: 0.5
-                    )
+    var body: some View {
+        VStack(spacing: 8) {
+            glyph.illustration(58)
+            Text(title).font(.headline).foregroundStyle(InstrumentInk.strong)
+            if let detail {
+                Text(detail).font(.callout).foregroundStyle(InstrumentInk.secondary)
+                    .lineSpacing(2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 420)
             }
         }
-        .accessibilityHidden(true)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -1768,13 +1667,10 @@ struct MetricValue: View {
     let title: String
     let value: String
     let glyph: InstrumentGlyph
-    let color: Color
 
     var body: some View {
         HStack(spacing: 10) {
-            glyph.icon(18, weight: 1.95).foregroundStyle(color)
-                .frame(width: 30, height: 30)
-                .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            glyph.illustration(30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(L10n.text(title))
                     .font(.caption)
@@ -1910,30 +1806,23 @@ private struct WindowVisibilityProbe: NSViewRepresentable {
 
 extension View {
     func windowMotionScope() -> some View { modifier(WindowMotionScope()) }
-    func instrumentSurface(elevated: Bool = false, tint: Color? = nil, radius: CGFloat? = nil) -> some View {
-        background(InstrumentSurface(elevated: elevated, tint: tint, radius: radius))
+    func instrumentSurface(elevated: Bool = false, radius: CGFloat? = nil) -> some View {
+        background(InstrumentSurface(elevated: elevated, radius: radius))
     }
 }
 
 private struct InstrumentSurface: View {
     let elevated: Bool
-    let tint: Color?
     let radius: CGFloat?
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var scheme
     @Environment(\.visualEffectLevel) private var level
-    @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.isWindowLiveResizing) private var resizing
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: radius ?? (elevated ? 16 : 12), style: .continuous)
-        let accent = tint ?? .clear
         ZStack {
             shape.fill(InstrumentDesign.Palette.canvasRaised)
-                .shadow(color: .black.opacity(elevated && level.usesShadows && !resizing ? (scheme == .dark ? 0.22 : 0.065) : 0), radius: 9, y: 4)
-            if tint != nil && !opaque && !level.disablesMotion {
-                shape.fill(LinearGradient(colors: [accent.opacity(scheme == .dark ? 0.15 : 0.082), .clear],
-                                          startPoint: .topLeading, endPoint: .init(x: elevated ? 0.44 : 0.86, y: 0.85)))
-            }
+                .shadow(color: .black.opacity(elevated && level.usesShadows && !resizing ? (scheme == .dark ? 0.10 : 0.032) : 0), radius: 3, y: 1)
             shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.48 : 0.085), lineWidth: 0.8)
         }.accessibilityHidden(true).allowsHitTesting(false)
     }
@@ -1954,6 +1843,7 @@ struct PageSegments<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
     let values: [Value]
+    var minimumWidths: [Value: CGFloat] = [:]
     let label: (Value) -> String
     @Environment(\.instrumentReduceMotion) private var reduced
     @Environment(\.isEnabled) private var enabled
@@ -1969,8 +1859,9 @@ struct PageSegments<Value: Hashable>: View {
                 Button { choose(range) } label: {
                     Text(label(range)).font(.system(size: 12, weight: .semibold))
                         .lineLimit(1).minimumScaleFactor(0.74).padding(.horizontal, 8)
-                        .foregroundStyle(selected ? InstrumentInk.accent : InstrumentInk.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 26).contentShape(Rectangle())
+                        .foregroundStyle(selected ? InstrumentInk.strong : InstrumentInk.secondary)
+                        .frame(minWidth: minimumWidths[range], maxWidth: .infinity, minHeight: 26)
+                        .contentShape(Rectangle())
                         .background {
                             if selected {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1993,7 +1884,7 @@ struct PageSegments<Value: Hashable>: View {
                 .onKeyPress(.rightArrow) { step(from: range, by: direction == .leftToRight ? 1 : -1) }
             }
         }
-        .padding(3).background(InstrumentInk.meter.opacity(0.13), in: RoundedRectangle(cornerRadius: 11))
+        .padding(3).background(InstrumentInk.strong.opacity(0.065), in: RoundedRectangle(cornerRadius: 11))
         .fixedSize(horizontal: false, vertical: true).opacity(enabled ? 1 : 0.58)
         .animation(reduced ? nil : InstrumentDesign.Motion.selection, value: selection)
         .accessibilityElement(children: .contain).accessibilityLabel(L10n.text(title))

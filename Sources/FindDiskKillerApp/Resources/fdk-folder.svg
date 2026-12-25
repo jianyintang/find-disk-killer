@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="paper" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#fffcf1"/>
+      <stop offset="1" stop-color="#f6e1c5"/>
+    </linearGradient>
+    <linearGradient id="navy" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#627e95"/>
+      <stop offset="1" stop-color="#3b4e61"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#c4e0e5"/>
+      <stop offset="1" stop-color="#77a6bf"/>
+    </linearGradient>
+  </defs>
+<path d="M4 17Q4 11 10 11H22L29 17H54Q59 17 59 22V48H4Z" fill="url(#navy)" stroke="#455566" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g transform="rotate(-6 32 32)">
+<rect x="10" y="16" width="44" height="29" rx="3" fill="url(#paper)" stroke="none" stroke-width="2"/>
+</g>
+<path d="M5 26Q5 22 10 22H23L29 25H55Q61 25 60 31L57 49Q56 54 51 54H13Q8 54 7 49Z" fill="url(#sky)" stroke="#52768e" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M8 25H22L28 28H56" fill="none" stroke="#e9fcff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M15 46H28" fill="none" stroke="#51758c" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

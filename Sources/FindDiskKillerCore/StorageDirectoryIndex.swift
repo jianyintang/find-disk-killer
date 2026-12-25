@@ -214,7 +214,7 @@ public struct StorageDirectoryIndex: Sendable {
     /// Roots are visited in priority order. A parent requested later skips already measured subtrees.
     public mutating func scan(root: URL, volumeID: String, previous: StorageDirectoryReport? = nil,
                               purpose: StorageCoveragePurpose? = nil,
-                              progress: @Sendable (Int) -> Void = { _ in },
+                              progress: @Sendable (Int, UInt64) -> Void = { _, _ in },
                               partial: (@Sendable (StorageDirectoryReport) -> Void)? = nil) throws -> StorageDirectoryReport? {
         let path = root.resolvingSymlinksInPath().standardizedFileURL.path
         if purpose != nil && root.standardizedFileURL.path != path { return nil }
@@ -247,6 +247,7 @@ public struct StorageDirectoryIndex: Sendable {
         let protectedRoot = (purpose != nil && purpose != .localData) || ["Applications", "Application Support", "Containers", "Group Containers", "Caches", "Logs", ".Trash", ".cache", "VirtualMachines", "Virtual Machines.localized"].contains(root.lastPathComponent)
         var stack = [Directory(path: path, ino: ino, bucket: nil, project: protectedRoot)]
         var runBuckets: [String: Int] = [:]
+        var lastUpdate = ContinuousClock.now
         var ahead: [(Directory, StorageReadAhead)] = []
         while !stack.isEmpty || !ahead.isEmpty {
             try Task.checkCancellation()
@@ -269,7 +270,11 @@ public struct StorageDirectoryIndex: Sendable {
                 observed += 1
                 stamp &+= Self.digest(info)
                 if observed.isMultiple(of: 1024) { try Task.checkCancellation() }
-                if observed.isMultiple(of: 65_536) { progress(count) }
+                // Emit scalar counters independently of the much larger row snapshots.
+                if observed.isMultiple(of: 8_192), lastUpdate.duration(to: .now) >= .milliseconds(180) {
+                    lastUpdate = .now
+                    progress(count, bytes)
+                }
                 if observed.isMultiple(of: 131_072), let partial {
                     partial(StorageDirectoryReport(root: path, volumeID: volumeID, date: Date(), items: rows,
                         skipped: skipped, count: count, bytes: bytes, sharedBytes: sharedBytes, linksExcluded: duplicates,

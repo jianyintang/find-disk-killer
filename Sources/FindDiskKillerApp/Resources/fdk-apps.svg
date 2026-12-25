@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="paper" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#fffcf1"/>
+      <stop offset="1" stop-color="#f6e1c5"/>
+    </linearGradient>
+    <linearGradient id="coral" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#ffa267"/>
+      <stop offset="1" stop-color="#d55e41"/>
+    </linearGradient>
+    <linearGradient id="plum" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#93788b"/>
+      <stop offset="1" stop-color="#61465e"/>
+    </linearGradient>
+    <linearGradient id="navy" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#627e95"/>
+      <stop offset="1" stop-color="#3b4e61"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#a7ceaf"/>
+      <stop offset="1" stop-color="#508778"/>
+    </linearGradient>
+  </defs>
+<g transform="rotate(8 32 32)">
+<rect x="12" y="7" width="46" height="38" rx="6" fill="url(#plum)" stroke="#584355" stroke-width="2"/>
+<path d="M15 15H55" fill="none" stroke="#e8c1b0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<g transform="rotate(-6 30 36)">
+<rect x="4" y="15" width="48" height="40" rx="6" fill="url(#paper)" stroke="#a1795e" stroke-width="2"/>
+<path d="M5 26H51" fill="none" stroke="#d2b394" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="11" cy="21" r="2" fill="#ce6c47" stroke="none" stroke-width="2"/>
+<circle cx="17" cy="21" r="2" fill="#e9b454" stroke="none" stroke-width="2"/>
+<rect x="9" y="30" width="14" height="20" rx="2.5" fill="url(#coral)" stroke="none" stroke-width="2"/>
+<rect x="27" y="30" width="20" height="8" rx="2" fill="url(#navy)" stroke="none" stroke-width="2"/>
+<rect x="27" y="42" width="20" height="8" rx="2" fill="url(#leaf)" stroke="none" stroke-width="2"/>
+</g>
+</svg>

@@ -17,24 +17,28 @@ enum InstrumentInk {
         ranks.indices.contains(index) ? ranks[index] : mutedMeter
     }
 
-    static let canvas = pair(0xF5F6F8, 0x15171C)
-    static let surface = pair(0xFFFFFF, 0x20232A)
-    static let strong = pair(0x212936, 0xF1F3F8)
-    static let secondary = pair(0x545F71, 0xB4BECC)
-    static let accent = pair(0x3E5684, 0xB6C9F0)
-    static let primaryButton = pair(0x304568, 0xC5D5F3)
-    static let onPrimary = pair(0xFFFFFF, 0x192844)
-    static let selection = pair(0xE2E8F3, 0x36435A)
-    static let track = pair(0xE9ECF1, 0x363C46)
-    static let separator = pair(0xE3E6EB, 0x383D46)
-    static let positive = pair(0x326658, 0x9CCEBB)
-    static let caution = pair(0x915212, 0xF0BE80)
-    static let meter = pair(0x5F769B, 0x91ACD7)
-    static let mutedMeter = pair(0x7D899C, 0x8999AE)
+    static let canvas = pair(0xF7F7F6, 0x191919)
+    static let surface = pair(0xFFFFFF, 0x242424)
+    static let strong = pair(0x242323, 0xF5F4F2)
+    static let secondary = pair(0x646363, 0xBDBDBB)
+    static let accent = pair(0x365F88, 0xACCEEF)
+    static let primaryButton = pair(0x302F2E, 0xECEBE9)
+    static let onPrimary = pair(0xFFFFFF, 0x202020)
+    static let selection = pair(0xE9E9E7, 0x393938)
+    static let track = pair(0xECECEB, 0x3D3D3B)
+    static let separator = pair(0xE4E3E1, 0x40403F)
+    static let positive = pair(0x126C5E, 0x8ED6C4)
+    static let caution = pair(0x935217, 0xF7BE87)
+    static let meter = pair(0x487CAB, 0x8FBEE5)
+    static let mutedMeter = pair(0x86939D, 0x9CABBA)
+    static let jade = pair(0x208674, 0x68C4AF)
+    static let copper = pair(0xB96C36, 0xEBA370)
+    static let iris = pair(0x75679D, 0xBDAEDF)
+    static let alloy = pair(0xF2F2F1, 0x2F2F2E)
     // The same ramp is used for the composition strip and the corresponding rows.
     static let ranks = [
-        pair(0x405781, 0xB6CDEF), pair(0x586F97, 0x9DB7E3),
-        pair(0x7187A8, 0x8FA6CB), pair(0x8194B2, 0x899FC2), pair(0x91A1BA, 0x8297B8),
+        pair(0x325E79, 0x9ECDDF), pair(0x45768B, 0x8CBACD),
+        pair(0x608C9D, 0x7EAABE), pair(0x7797A1, 0x7C9FAF), pair(0x8B9FA8, 0x76909E),
     ]
 }
 
@@ -48,6 +52,52 @@ enum InstrumentGlyph: CaseIterable, Sendable {
     case preferences, information, search, refine, refresh, share, trash, copy, panel, addFolder
 
     case read, write, transfer, memory, activity, clock, play, pause, stop, monitorFolder, install, cloud, audio
+
+    var artwork: String? {
+        switch self {
+        case .overview: "monitor"
+        case .applications: "apps"
+        case .folder: "folder"
+        case .archive, .backup: "archive"
+        case .package, .target: "package"
+        case .read: "read"
+        case .write: "write"
+        case .chip: "chip"
+        case .memory: "memory"
+        case .transfer: "transfer"
+        case .terminal: "terminal"
+        case .document: "document"
+        case .projects: "projects"
+        case .scope: "scope"
+        case .shield: "shield"
+        case .addFolder: "guard"
+        case .monitorFolder: "watch"
+        case .clock: "clock"
+        case .media: "media"
+        case .conversations: "chat"
+        case .dependencies, .branch: "branch"
+        case .model: "model"
+        case .meter: "disc"
+        case .layers: "layers"
+        case .map: "scan"
+        case .drive: "storage"
+        case .portable: "external"
+        case .history: "timeline"
+        case .cleanup: "cleanup"
+        case .preferences: "adjust"
+        case .information: "info"
+        default: nil
+        }
+    }
+
+    @MainActor @ViewBuilder func illustration(_ size: CGFloat) -> some View {
+        if let artwork {
+            InstrumentArtwork(artwork, width: size, height: size)
+        } else {
+            icon(size * 0.74, weight: 1.9).foregroundStyle(InstrumentInk.secondary)
+                .frame(width: size, height: size)
+        }
+    }
 
     var outline: Path {
         var p = Path()

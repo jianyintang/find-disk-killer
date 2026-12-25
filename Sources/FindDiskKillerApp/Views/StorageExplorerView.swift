@@ -10,7 +10,7 @@ extension StorageExplorerModel {
         let title = interrupted ? L10n.text("分析已停止") : L10n.text("目录分析")
         let name = UserDefaults.standard.bool(forKey: AgentStoragePreferences.hidePrivateDetailsKey) ? nil : currentRoot
         return .init(title: title, summary: nil, rows: [.init(id: "folders", title: name ?? title,
-                    phaseTitle: L10n.number(entries), detail: L10n.number(entries))], isStopping: false)
+                    phaseTitle: title, detail: title, directory: true)], isStopping: false)
     }
 }
 
@@ -30,7 +30,7 @@ struct SpaceViewChoices: View {
                             withAnimation(reduced ? nil : .smooth(duration: 0.19)) { selection = item }
                         } label: {
                             Text(item.title).font(.callout.weight(.medium))
-                                .foregroundStyle(selection == item ? InstrumentInk.accent : InstrumentInk.secondary)
+                                .foregroundStyle(selection == item ? InstrumentInk.strong : InstrumentInk.secondary)
                                 .padding(.horizontal, 10).frame(height: 26)
                                 .background {
                                     if selection == item {
@@ -46,7 +46,7 @@ struct SpaceViewChoices: View {
             }
             Picker(L10n.text("空间地图"), selection: $selection) {
                 ForEach(SpacePerspective.allCases, id: \.self) { Text($0.title).tag($0) }
-            }.labelsHidden().pickerStyle(.menu).fixedSize().accessibilityIdentifier("space-perspective")
+            }.labelsHidden().pickerStyle(.menu).accessibilityIdentifier("space-perspective")
         }.frame(maxWidth: max(125, min(510, width - 325)), alignment: .leading)
     }
 }
@@ -63,6 +63,7 @@ struct ProjectionInput: Equatable {
     let sources: [SpaceSourceSummary]
     let cleanupCount: Int
     let privacy: Bool
+    var language: AppLanguage = L10n.effectiveLanguage
 }
 
 struct StorageExplorerView<Sources: View>: View {
@@ -85,7 +86,7 @@ struct StorageExplorerView<Sources: View>: View {
     private var location: SpaceLocation { workspace.location }
     private var mode: SpacePerspective { location.perspective }
     private var page: SpaceNavigation { workspace.page }
-    private var switching: Bool { applied?.location != location || applied?.privacy != privacy }
+    private var switching: Bool { applied?.location != location || applied?.privacy != privacy || applied?.language != L10n.effectiveLanguage }
     private var sameBatch: Bool { model.snapshot?.id == explorer.batch }
     private var selected: [StorageCleanupRequest] { projection.selected(workspace.selected) }
     private var ready: Bool {
@@ -100,17 +101,18 @@ struct StorageExplorerView<Sources: View>: View {
     var body: some View {
         @Bindable var workspace = workspace
         VStack(alignment: .leading, spacing: 9) {
-            if width >= 600 {
-                volumeStrip.frame(height: 76)
-            }
+            volumeStrip.frame(height: width >= 755 ? 76 : 64)
+            let searchWidth = min(170, max(108, width * 0.15))
+            let volumeWidth = min(136, max(126, width * 0.16))
             HStack(spacing: 10) {
                 StorageSourceScopeControl(scope: Binding(get: { location.scope }, set: { workspace.selectCategory($0) }))
-                    .frame(width: min(680, max(130, width - min(316, width * 0.32))))
+                    .frame(width: min(680, max(120, width - volumeWidth - searchWidth - 30)))
                 Spacer(minLength: 0)
                 Picker(L10n.text("磁盘卷"), selection: $workspace.location.volume) {
-                    Text(L10n.text("全部")).tag(String?.none)
+                    Text(L10n.text("所有卷")).tag(String?.none)
                     ForEach(volumes) { Text($0.name).tag(Optional($0.id)) }
-                }.labelsHidden().frame(maxWidth: min(126, width * 0.135))
+                }.labelsHidden().frame(width: volumeWidth)
+                    .accessibilityLabel(L10n.text("磁盘卷"))
                 HStack(spacing: 5) {
                     InstrumentGlyph.search.icon(15).foregroundStyle(InstrumentInk.secondary)
                     TextField(L10n.text("搜索"), text: $workspace.page.query)
@@ -119,7 +121,7 @@ struct StorageExplorerView<Sources: View>: View {
                         Button { workspace.page.query = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).help(L10n.text("重置"))
                     }
-                }.padding(.horizontal, 8).frame(width: min(170, width * 0.15), height: 28)
+                }.padding(.horizontal, 8).frame(width: searchWidth, height: 28)
                     .background(.primary.opacity(0.048), in: RoundedRectangle(cornerRadius: 8))
                     .background(Button(L10n.text("搜索")) { searching = true }.keyboardShortcut("f").hidden())
             }.frame(height: 32)
@@ -152,9 +154,10 @@ struct StorageExplorerView<Sources: View>: View {
 
     private var volumeStrip: some View {
         HStack(spacing: 12) {
-            ForEach(volumes.prefix(width < 760 ? 2 : 3)) { volume in
+            ForEach(volumes.prefix(width < 1140 ? 2 : 3)) { volume in
                 let reports = sameBatch ? explorer.reports.filter { $0.volumeID == volume.id } : []
                 SpaceVolume(volume: volume, reports: reports, selected: location.volume == volume.id,
+                            compact: width < 755, measured: model.snapshot != nil || model.isPresentingLiveResults,
                             canExpand: ready && sameBatch && !explorer.running && explorer.canExtend,
                             expanded: explorer.expandedVolumes.contains(volume.id), extend: {
                     if let snapshot = model.snapshot { explorer.expand(volume, snapshot: snapshot) }
@@ -188,11 +191,11 @@ struct StorageExplorerView<Sources: View>: View {
                 Button(L10n.text("预览所选")) { present(requests) }
                     .disabled(requests.isEmpty || !ready || applied != input).accessibilityIdentifier("space-preview")
             } else {
-                if width >= 1000 {
+                if width >= 1100 {
                     Text(mode == .files ? "≥ 128 MiB" : L10n.text("当前筛选合计"))
                         .foregroundStyle(.secondary)
                 }
-                Text(applied == nil || applied?.privacy != privacy ? "—" : displaySize(projection.totalBytes))
+                Text(applied == nil || applied?.privacy != privacy || (projection.rows.isEmpty && model.isWorking) ? "—" : displaySize(projection.totalBytes))
                     .monospacedDigit().fontWeight(.semibold).contentTransition(reduceMotion ? .identity : .numericText())
                     .foregroundStyle(InstrumentInk.strong).fixedSize()
                     .accessibilityLabel(L10n.text("当前筛选合计") + " " + displaySize(projection.totalBytes))
@@ -217,8 +220,8 @@ struct StorageExplorerView<Sources: View>: View {
     }
 
     @ViewBuilder private var results: some View {
-        if applied == nil || applied?.privacy != privacy || projection.rows.isEmpty {
-            if applied == nil || applied?.privacy != privacy || ((model.isWorking || explorer.running) && page.query.isEmpty && mode != .cleanup && !privacy) {
+        if applied == nil || applied?.privacy != privacy || applied?.language != L10n.effectiveLanguage || projection.rows.isEmpty {
+            if applied == nil || applied?.privacy != privacy || applied?.language != L10n.effectiveLanguage || ((model.isWorking || explorer.running) && page.query.isEmpty && mode != .cleanup && !privacy) {
                 VStack(spacing: 0) {
                     ForEach(0..<4) { _ in
                         HStack(spacing: 12) {
@@ -231,7 +234,8 @@ struct StorageExplorerView<Sources: View>: View {
                     Spacer(minLength: 0)
                 }.clipped().accessibilityHidden(true)
             } else {
-                ContentUnavailableView(privacy ? L10n.text("已隐藏隐私信息") : L10n.text("没有匹配的项目"), systemImage: "magnifyingglass")
+                InstrumentEmptyResult(glyph: privacy ? .shield : .map,
+                                      title: privacy ? L10n.text("已隐藏隐私信息") : L10n.text("没有匹配的项目"))
             }
         } else {
             @Bindable var workspace = workspace
@@ -401,54 +405,63 @@ private struct SpaceVolume: View {
     private var excluded: UInt64 { reports.reduce(0) { $0 + ($1.excludedSharedBytes ?? 0) } }
     private var fallback: UInt64 { reports.reduce(0) { $0 + ($1.fallbackAllocationBytes ?? 0) } }
     let selected: Bool
+    let compact: Bool
+    let measured: Bool
     let canExpand: Bool
     let expanded: Bool
     let extend: () -> Void
     let select: () -> Void
     @State private var details = false
     private var accounted: UInt64 { volume.analyzedBytes + extra }
-    private var reliable: Bool { volume.capacityUnknown != true && volume.usedBytes >= accounted && volume.usedBytes > 0 }
+    private var reliable: Bool { measured && volume.capacityUnknown != true && volume.usedBytes >= accounted && volume.usedBytes > 0 }
     private var fraction: Double { reliable ? Double(accounted) / Double(volume.usedBytes) : 0 }
     var body: some View {
         HStack(spacing: 10) {
             Button(action: select) {
-                HStack(spacing: 14) {
-                    ZStack {
-                        Circle().stroke(InstrumentInk.track, lineWidth: 4)
-                        Circle().trim(from: 0, to: fraction)
-                            .stroke(selected ? InstrumentInk.accent : InstrumentInk.meter,
-                                    style: StrokeStyle(lineWidth: 4, lineCap: .butt))
-                            .rotationEffect(.degrees(-90))
-                        (volume.mountPath == "/" ? InstrumentGlyph.drive : .portable).icon(22)
-                            .foregroundStyle(InstrumentInk.secondary)
-                    }.frame(width: 42, height: 42).accessibilityHidden(true)
+                let color = volume.mountPath == "/" ? InstrumentInk.meter : InstrumentInk.jade
+                HStack(spacing: compact ? 7 : 12) {
+                    if !compact {
+                        (volume.mountPath == "/" ? InstrumentGlyph.drive : .portable).illustration(36)
+                    }
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 4) {
                             Text(volume.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 0)
                             Text(reliable ? L10n.coverage(fraction) : "—").fontWeight(.semibold)
+                                .contentTransition(reduced ? .identity : .numericText()).fixedSize()
                         }.foregroundStyle(InstrumentInk.strong)
+                        GeometryReader { proxy in
+                            Capsule().fill(InstrumentInk.track).overlay(alignment: .leading) {
+                                Capsule().fill(color)
+                                    .frame(width: proxy.size.width * fraction)
+                                    .animation(reduced ? nil : .smooth(duration: 0.3), value: fraction)
+                            }
+                        }.frame(height: 4).accessibilityHidden(true)
                         HStack(spacing: 4) {
-                            Text(L10n.text("已分析空间") + " " + displaySize(accounted))
+                            Text(measured ? displaySize(accounted) : "—").fontWeight(.medium)
                             Spacer(minLength: 0)
-                            Text(L10n.text("未归属") + " " + (reliable ? displaySize(volume.usedBytes - accounted) : "—"))
-                        }.foregroundStyle(InstrumentInk.secondary).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+                            if !compact {
+                                Text(L10n.text("未归属") + " " + (reliable ? displaySize(volume.usedBytes - accounted) : "—"))
+                            }
+                        }.foregroundStyle(InstrumentInk.secondary).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(SpacePressStyle()).accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityLabel([volume.name, reliable ? L10n.coverage(fraction) : "—",
+                                     L10n.text("已分析空间") + " " + (measured ? displaySize(accounted) : "—"),
+                                     L10n.text("未归属") + " " + (reliable ? displaySize(volume.usedBytes - accounted) : "—")].joined(separator: ", "))
             Button { details = true } label: {
-                if reliable {
+                if reliable || !measured {
                     VStack(spacing: 3) {
-                        (expanded ? InstrumentGlyph.information : .addFolder).icon(17)
-                        if !expanded { Text(L10n.text("补充分析")).font(.caption2).lineLimit(1) }
+                        (expanded || !canExpand ? InstrumentGlyph.information : .addFolder).icon(17)
                     }.fixedSize().frame(minWidth: 30, minHeight: 42).contentShape(Rectangle())
                 }
                 else { Image(systemName: "exclamationmark.triangle") }
             }
-                .buttonStyle(.plain).help(L10n.text(expanded || !reliable ? "查看详情" : "补充分析"))
-                .accessibilityLabel(volume.name + " · " + L10n.text(expanded || !reliable ? "查看详情" : "补充分析"))
+                .buttonStyle(.plain).help(L10n.text(expanded || !canExpand || !reliable ? "查看详情" : "补充分析"))
+                .accessibilityLabel(volume.name + " · " + L10n.text(expanded || !canExpand || !reliable ? "查看详情" : "补充分析"))
                 .accessibilityIdentifier("volume-details-" + volume.id)
-                .foregroundStyle(reliable ? InstrumentInk.secondary : InstrumentInk.caution)
+                .foregroundStyle(reliable || !measured ? InstrumentInk.secondary : InstrumentInk.caution)
                 .popover(isPresented: $details) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(volume.name).font(.headline)
@@ -480,7 +493,7 @@ private struct SpaceVolume: View {
                         }
                     }.padding(16).frame(width: 320)
                 }
-        }.monospacedDigit().padding(.horizontal, 14).frame(height: 76)
+        }.monospacedDigit().padding(.horizontal, compact ? 10 : 14).frame(height: compact ? 64 : 76)
             .background(selected ? InstrumentInk.selection : InstrumentInk.surface, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? InstrumentInk.accent : InstrumentInk.separator, lineWidth: selected ? 1.5 : 1))
             .animation(reduced ? nil : .easeInOut(duration: 0.18), value: selected)
@@ -611,8 +624,7 @@ private struct SpaceResultRow: View {
                         ApplicationDataIcon(identifier: identifier, size: 32)
                     } else {
                         let glyph = row.usage?.glyph ?? row.kind?.glyph ?? .folder
-                        glyph.icon(22).foregroundStyle(active ? InstrumentInk.accent : InstrumentInk.secondary)
-                            .frame(width: 32, height: 32)
+                        glyph.illustration(31).frame(width: 32, height: 32)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(row.name).fontWeight(row.nested ? .regular : .semibold).truncationMode(.middle)
@@ -634,7 +646,11 @@ private struct SpaceResultRow: View {
                     }
                 }.frame(width: min(135, width * 0.13), height: 5).accessibilityHidden(true)
             }
-            Text(displaySize(row.bytes)).monospacedDigit().fontWeight(.semibold).frame(width: 96, alignment: .trailing)
+            let amount = displaySize(row.bytes).split(separator: " ", maxSplits: 1)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(String(amount[0])).monospacedDigit().fontWeight(.semibold).foregroundStyle(InstrumentInk.strong)
+                if amount.count > 1 { Text(String(amount[1])).font(.caption.weight(.medium)).foregroundStyle(InstrumentInk.secondary) }
+            }.lineLimit(1).minimumScaleFactor(0.8).frame(width: 96, alignment: .trailing)
             if let path = row.path, !hidden {
                 StorageFinderButton(path: path) { workspace.page.focus = row.id }
                     .id(path)
@@ -643,7 +659,7 @@ private struct SpaceResultRow: View {
             }
             Button(action: activate) {
                 HStack(spacing: 6) {
-                    if width > 570 && row.source == nil { Text(label).lineLimit(1) }
+                    if width > 700 && row.source == nil { Text(label).lineLimit(1).minimumScaleFactor(0.8) }
                     if group || row.source != nil {
                         Image(systemName: "chevron.right").font(.caption.weight(.medium))
                             .rotationEffect(.degrees(group && expanded ? 90 : 0))
@@ -652,7 +668,7 @@ private struct SpaceResultRow: View {
                         (row.request != nil ? InstrumentGlyph.shield : .information).icon(16)
                     }
                 }.font(.callout.weight(.medium))
-                    .frame(width: width > 570 ? 112 : 23, height: 28, alignment: .trailing).contentShape(Rectangle())
+                    .frame(width: width > 700 ? 115 : 23, height: 28, alignment: .trailing).contentShape(Rectangle())
             }.buttonStyle(SpacePressStyle()).foregroundStyle(hovered || active ? InstrumentInk.accent : InstrumentInk.secondary)
                 .help(label).accessibilityLabel(label)
                 .disabled(row.request != nil && !ready)

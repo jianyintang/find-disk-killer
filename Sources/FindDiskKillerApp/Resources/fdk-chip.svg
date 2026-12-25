@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="amber" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#ffda92"/>
+      <stop offset="1" stop-color="#efa14e"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#657380"/>
+      <stop offset="1" stop-color="#303740"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#f5f4f0"/>
+      <stop offset="1" stop-color="#bababa"/>
+    </linearGradient>
+    <linearGradient id="navy" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#627e95"/>
+      <stop offset="1" stop-color="#3b4e61"/>
+    </linearGradient>
+  </defs>
+<path d="M17 5V13 M17 51V59 M5 17H13 M51 17H59" fill="none" stroke="#dda76c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M27 5V13 M27 51V59 M5 27H13 M51 27H59" fill="none" stroke="#dda76c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M37 5V13 M37 51V59 M5 37H13 M51 37H59" fill="none" stroke="#dda76c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M47 5V13 M47 51V59 M5 47H13 M51 47H59" fill="none" stroke="#dda76c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="10" y="10" width="44" height="44" rx="8" fill="url(#ink)" stroke="#3e4f61" stroke-width="2.4"/>
+<rect x="16" y="16" width="32" height="32" rx="5" fill="url(#silver)" stroke="#273542" stroke-width="2"/>
+<rect x="20" y="20" width="24" height="24" rx="4" fill="url(#navy)" stroke="#a3aeb8" stroke-width="2"/>
+<path d="M23 23H40L23 38Z" fill="#fff8e6" stroke="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="40" cy="40" r="2.6" fill="url(#amber)" stroke="none" stroke-width="2"/>
+</svg>

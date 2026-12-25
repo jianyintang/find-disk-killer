@@ -12,14 +12,16 @@ enum StorageMapScope: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    var title: String { L10n.text(titleKey) }
+
+    var titleKey: String {
         switch self {
-        case .all: L10n.text("全部")
-        case .applications: L10n.text("应用与浏览器")
-        case .developerTools: L10n.text("开发工具")
-        case .containers: L10n.text("容器")
-        case .aiTools: L10n.text("AI 工具")
-        case .workspaces: L10n.text("工作区")
+        case .all: "全部"
+        case .applications: "应用与浏览器"
+        case .developerTools: "开发工具"
+        case .containers: "容器"
+        case .aiTools: "AI 工具"
+        case .workspaces: "工作区"
         }
     }
 
@@ -197,15 +199,12 @@ struct StorageMapView: View {
                             agentStorage: agentStorage,
                             items: dashboardItems,
                             volumes: model.snapshot?.volumes ?? (model.presentationVolumes.isEmpty ? model.explorer.initialVolumes : model.presentationVolumes),
-                            analyzedBytes: model.snapshot?.totalAllocatedBytes ?? model.presentationTotalAllocatedBytes,
-                            entryCount: model.snapshot?.measuredEntryCount ?? model.presentationEntryCount,
                             scannedAt: model.snapshot?.scannedAt,
                             analysisActivity: StorageMapAnalysisActivity.resolve(
                                 model: model, agentStorage: agentStorage
                             ),
                             safeCleanupBytes: !model.needsValidation && cleanupBatch != nil && cleanupBatch == model.snapshot?.id
                                 ? overviewCleanupIndex.totalBytes : nil,
-                            isPresentingLiveResults: model.snapshot == nil && model.isPresentingLiveResults,
                             errorMessage: model.errorMessage,
                             skippedEntryCount: model.snapshot?.skippedEntryCount ?? 0,
                             conflictBytes: model.snapshot?.conflictBytes ?? 0,

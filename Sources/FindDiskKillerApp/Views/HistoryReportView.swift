@@ -8,6 +8,8 @@ struct HistoryReportView: View {
     @State private var trendMetric: HistoryTrendMetric = .disk
     @State private var reloadID = 0
     @State private var exportError: String?
+    @Environment(\.instrumentReduceMotion) private var reduced
+    @State private var showingIllustration = false
 
     init(history: HistoryModel, openDataSettings: @escaping () -> Void = {}) {
         self.history = history
@@ -62,7 +64,7 @@ struct HistoryReportView: View {
                             Label(L10n.text("导出 CSV"), systemImage: "tablecells")
                         }
                     } label: {
-                        InstrumentGlyph.share.menuIcon
+                        Image(systemName: "square.and.arrow.up")
                     }
                     .menuStyle(.borderlessButton)
                     .help(L10n.text("导出历史分析"))
@@ -118,32 +120,35 @@ struct HistoryReportView: View {
     }
 
     private var emptyView: some View {
-        VStack(spacing: 14) {
-            InstrumentGlyph.history.icon(34, weight: 1.65)
-                .foregroundStyle(InstrumentInk.accent)
-                .frame(width: 68, height: 68)
-                .background(InstrumentInk.selection, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            VStack(spacing: 6) {
-                Text(history.configuration.isEnabled
-                    ? L10n.text("正在积累历史数据")
-                    : L10n.text("尚未保存监测历史"))
-                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(InstrumentInk.strong)
-                Text(history.configuration.isEnabled
-                    ? L10n.text("完成第一个分钟汇总后，这里会出现趋势和应用排名。")
-                    : L10n.text("在设置中开启后，聚合数据将每分钟保存一次且只留在本机。"))
-                    .foregroundStyle(InstrumentInk.secondary).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        VStack(spacing: 0) {
+            InstrumentArtwork("history", width: 174, height: 126)
+                .shadow(color: .black.opacity(0.10), radius: 3, y: 3)
+                .offset(y: showingIllustration || reduced ? 0 : 6)
+                .animation(reduced ? nil : .smooth(duration: 0.32), value: showingIllustration)
+                .onAppear { showingIllustration = true }
+                .accessibilityHidden(true)
+            Text(history.configuration.isEnabled
+                ? L10n.text("正在积累历史数据")
+                : L10n.text("尚未保存监测历史"))
+                .font(.system(size: 21, weight: .semibold)).foregroundStyle(InstrumentInk.strong)
+                .accessibilityAddTraits(.isHeader).padding(.top, 18)
+            Text(history.configuration.isEnabled
+                ? L10n.text("完成第一个分钟汇总后，这里会出现趋势和应用排名。")
+                : L10n.text("开启后可查看趋势和应用排名。每分钟汇总一次，仅保存在这台 Mac 上。"))
+                .font(.system(size: 13)).lineSpacing(4).foregroundStyle(InstrumentInk.secondary)
+                .frame(maxWidth: 356).padding(.top, 8)
             Button(action: openDataSettings) {
-                InstrumentGlyph.preferences.label(L10n.text("打开数据设置"))
+                HStack(spacing: 6) {
+                    Text(L10n.text("打开数据设置"))
+                    Image(systemName: "arrow.right").font(.caption.weight(.semibold))
+                }
             }
             .buttonStyle(AppActionButtonStyle(kind: .primary))
-            .padding(.top, 6)
+            .accessibilityIdentifier("history-data-settings").padding(.top, 22)
         }
-        .padding(32)
-        .frame(maxWidth: 504)
-        .instrumentSurface(elevated: true, tint: InstrumentInk.accent)
+        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, InstrumentDesign.Spacing.page)
+        .padding(.bottom, 36)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -335,7 +340,11 @@ struct HistoryReportView: View {
                              action: .init(title: L10n.text("重试")) { reloadID &+= 1 })
             }
         } else {
-            storageStatus.help(storageStatusText)
+            ViewThatFits(in: .horizontal) {
+                storageStatus.fixedSize()
+                Image(systemName: storageStatusSymbol).foregroundStyle(storageStatusColor)
+                    .accessibilityLabel(storageStatusText)
+            }.help(storageStatusText)
         }
     }
 

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="coral" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#ffa267"/>
+      <stop offset="1" stop-color="#d55e41"/>
+    </linearGradient>
+  </defs>
+<circle cx="32" cy="32" r="24" fill="url(#coral)" stroke="#b5573e" stroke-width="2"/>
+<circle cx="32" cy="32" r="20" fill="none" stroke="#ffc9a5" stroke-width="1.6"/>
+<rect x="23" y="23" width="18" height="18" rx="4" fill="#fff4e7" stroke="none" stroke-width="2"/>
+</svg>

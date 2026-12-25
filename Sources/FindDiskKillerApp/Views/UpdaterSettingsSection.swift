@@ -42,12 +42,7 @@ struct AboutUpdateSection: View {
 
             VStack(spacing: 0) {
                 HStack(spacing: 16) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 34, height: 34)
-                        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-                        .accessibilityHidden(true)
+                    InstrumentGlyph.package.illustration(34)
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L10n.text("当前版本"))
