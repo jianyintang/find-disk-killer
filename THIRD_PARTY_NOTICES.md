@@ -29,6 +29,7 @@ are pinned to commit 4c27869225b9ca66a9dcec925baa53ad6a943402.
 - cmake (CC0-1.0)
 - cursor (CC0-1.0)
 - firefox-browser (CC0-1.0)
+- google-antigravity (Unknown)
 - gemini-cli (Unknown)
 - git (CC-BY-3.0)
 - hugging-face (CC0-1.0)

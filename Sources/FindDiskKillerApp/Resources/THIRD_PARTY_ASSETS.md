@@ -33,6 +33,7 @@ at commit 4c27869225b9ca66a9dcec925baa53ad6a943402. The upstream path is public/
 | cmake.svg | cmake | default.svg | CC0-1.0 |
 | cursor.svg | cursor | default.svg | CC0-1.0 |
 | firefox-browser.svg | firefox-browser | default.svg | CC0-1.0 |
+| google-antigravity.svg | google-antigravity | default.svg | Unknown |
 | gemini-cli.svg | gemini-cli | default.svg | Unknown |
 | git.svg | git | default.svg | CC-BY-3.0 |
 | hugging-face.svg | hugging-face | default.svg | CC0-1.0 |

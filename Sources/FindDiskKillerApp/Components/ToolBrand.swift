@@ -9,6 +9,7 @@ enum ToolBrand: String, CaseIterable, Sendable {
     case codex = "codex-openai"
     case claude = "claude-code"
     case openCode = "opencode"
+    case antigravity = "google-antigravity"
     case gemini = "gemini-cli"
     case pi, ollama
     case lmStudio = "lm-studio"
@@ -30,6 +31,7 @@ enum ToolBrand: String, CaseIterable, Sendable {
         case .codex: .codex
         case .claude: .claude
         case .openCode: .openCode
+        case .antigravity: .antigravity
         case .gemini: .gemini
         case .pi: .pi
         case .ollama: .ollama

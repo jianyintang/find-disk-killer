@@ -18,6 +18,7 @@ public struct StorageSourceID: RawRepresentable, Codable, Hashable, Identifiable
     public static let lmStudio = Self(rawValue: "lmStudio")
     public static let huggingFace = Self(rawValue: "huggingFace")
     public static let pi = Self(rawValue: "pi")
+    public static let antigravity = Self(rawValue: "antigravity")
     public static let gemini = Self(rawValue: "gemini")
     public static let orbStack = Self(rawValue: "orbStack")
     public static let colima = Self(rawValue: "colima")

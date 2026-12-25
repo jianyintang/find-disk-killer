@@ -1895,7 +1895,7 @@
 "查看追踪组件" = "View Trace Component";
 "选择并清理" = "Selecionar e limpar";
 "直接在当前列表中选择聊天" = "Selecione os chats diretamente na lista atual.";
-"已选 %d 项" = "%d Selected";
+"已选 %d 项" = "Seleção (%d)";
 "清理计划" = "Plano de limpeza";
 "直接勾选左侧聊天，无需再次选择" = "Basta selecionar a caixa à esquerda; não é necessário selecionar novamente.";
 "选择要清理的聊天" = "Select Chats to Clean";
@@ -2439,3 +2439,15 @@
 "关闭额外动效，减少资源占用" = "Reduz as animações e o uso de recursos";
 "保留操作反馈和图表的平滑过渡" = "Mantém a resposta visual e as transições suaves dos gráficos";
 "启用图表过渡、图标动效和数字滚动" = "Anima gráficos, ícones e alterações nos números";
+"按会话 ID 统计本地记录和关联产物。共享缓存与项目数据请在原工具中核对。" = "Os registros locais e arquivos relacionados são agrupados por ID de conversa. Confira os caches compartilhados e dados do projeto no Antigravity.";
+"会话摘要" = "Prévia da conversa";
+"任务摘要" = "Resumo da tarefa";
+"仅检测到辅助数据，未找到本地会话目录。" = "Apenas dados auxiliares encontrados. Nenhuma pasta de conversas local foi detectada.";
+"最终提交前会再次核验活动状态和清理范围。" = "A atividade e o escopo serão verificados novamente antes da limpeza.";
+"不支持此版本的会话数据库" = "Versão do banco de dados de conversas incompatível";
+"数据库未更新，请重新分析" = "Banco de dados inalterado. Analise novamente.";
+"永久删除本地会话" = "Excluir conversas locais permanentemente";
+"只移动所选会话文件。关联产物、共享索引和云端记录保留。清空废纸篓后才会释放空间。" = "Somente os arquivos das conversas selecionadas são movidos. Arquivos relacionados, índices compartilhados e histórico na nuvem são mantidos. Esvazie o Lixo para liberar espaço.";
+"永久删除所选会话、消息和库内附件。外部图片和模型保留。请先退出 Ollama。此操作不可撤销。" = "As conversas selecionadas, mensagens e anexos no banco de dados serão excluídos permanentemente. Imagens externas e modelos serão mantidos. Encerre o Ollama primeiro. A ação é irreversível.";
+"请退出 Ollama 后重新分析" = "Encerre o Ollama e analise novamente";
+"仅分析。请退出 Antigravity 后重新分析，或在原工具中管理此会话。" = "Somente leitura. Encerre o Antigravity e analise novamente ou gerencie a conversa no aplicativo.";

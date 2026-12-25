@@ -34,6 +34,7 @@ public enum StorageSourceCatalog {
         .init(id: .lmStudio, title: "LM Studio", family: .aiTools, symbol: "cpu", cleanupCapability: .analysisOnly),
         .init(id: .huggingFace, title: "Hugging Face", family: .aiTools, symbol: "cpu", cleanupCapability: .analysisOnly),
         .init(id: .pi, title: "pi", family: .aiTools, symbol: "terminal", cleanupCapability: .analysisOnly),
+        .init(id: .antigravity, title: "Antigravity", family: .aiTools, symbol: "bubble.left.and.bubble.right", cleanupCapability: .analysisOnly),
         .init(id: .gemini, title: "Gemini CLI", family: .aiTools, symbol: "sparkles", cleanupCapability: .analysisOnly),
         .init(id: .orbStack, title: "OrbStack", family: .containers, symbol: "cube", cleanupCapability: .analysisOnly),
         .init(id: .colima, title: "Colima / Lima", family: .containers, symbol: "cube", cleanupCapability: .analysisOnly),
@@ -85,7 +86,8 @@ public enum StorageSourceCatalog {
                 sourceID: sourceID,
                 displayName: location.displayName,
                 path: location.resolvedPath,
-                defaultCategory: location.kind == .rebuildableCache ? "Agent 缓存" : "Agent 数据",
+                defaultCategory: location.kind == .supportData ? location.displayName
+                    : (location.kind == .rebuildableCache ? "Agent 缓存" : "Agent 数据"),
                 defaultRisk: location.kind == .rebuildableCache ? .rebuildableCache : .protectedUserData,
                 isProtected: location.kind != .rebuildableCache
             ))
@@ -178,8 +180,6 @@ public enum StorageSourceCatalog {
             (.lmStudio, ".lmstudio/models"),
             (.lmStudio, ".cache/lm-studio/models"),
             (.huggingFace, ".cache/huggingface"),
-            (.gemini, ".gemini/tmp"),
-            (.gemini, ".gemini/history"),
             (.orbStack, ".orbstack"),
             (.orbStack, "Library/Group Containers/HUAQ24HBR6.dev.orbstack"),
             (.colima, ".colima"),

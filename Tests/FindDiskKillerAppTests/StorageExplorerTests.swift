@@ -332,6 +332,8 @@ private final class FixtureTrash: FileManager, @unchecked Sendable {
     }
     #expect(ToolBrand.provider(.pi) == .pi)
     #expect(ToolBrand.provider(.gemini) == .gemini)
+    #expect(ToolBrand.provider(.antigravity) == .antigravity)
+    #expect(StorageSourceID.antigravity.agentStorageProvider == .antigravity)
     #expect(ToolBrand.provider(.openCode) == .openCode)
     #expect(ToolBrand.cache(.playwrightBrowsers) == .playwright)
     #expect(ToolBrand.cache(.packageStore) == .pnpm)

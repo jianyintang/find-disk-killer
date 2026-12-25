@@ -45,6 +45,8 @@ FindDiskKiller 是一个原生 macOS 工具，专注于一件事：从持续磁�
 
 Codex 与 Claude 会积累聊天记录、子代理会话、快照、可视化和共享数据库。AI Storage 只在你明确点击后开始本机分析，将空间归因到具体 thread 或 session，并在永久删除前提供完整复核。
 
+Antigravity 桌面版和 CLI 支持一起勾选并复核，将所选本地会话文件移到废纸篓。关联产物、共享索引和云端记录仍保留。退出 Ollama 后，可在兼容的桌面数据库中永久删除所选会话、消息和库内附件，外部图片和模型保留。这两类操作都不计入立即释放的空间。
+
 <a href="docs/assets/screenshots/ai-storage-overview.webp">
   <img src="docs/assets/screenshots/ai-storage-overview.webp" width="100%" alt="AI Storage 总览，分别展示 Codex 与 Claude 的聊天、全局和未归因空间。">
 </a>

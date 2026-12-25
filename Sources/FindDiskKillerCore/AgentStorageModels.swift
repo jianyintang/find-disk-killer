@@ -4,13 +4,14 @@ public enum AgentStorageProvider: String, CaseIterable, Codable, Hashable, Ident
     case codex
     case claude
     case openCode
-    case gemini, pi, ollama, lmStudio, huggingFace
+    case antigravity, gemini, pi, ollama, lmStudio, huggingFace
 
     public var productName: String {
         switch self {
         case .codex: "Codex"
         case .claude: "Claude"
         case .openCode: "OpenCode"
+        case .antigravity: "Antigravity"
         case .gemini: "Gemini CLI"
         case .pi: "pi"
         case .ollama: "Ollama"
@@ -23,11 +24,11 @@ public enum AgentStorageProvider: String, CaseIterable, Codable, Hashable, Ident
     public var isModelLibrary: Bool { self == .huggingFace || self == .lmStudio }
     public static let conversationProviders = allCases.filter { !$0.isModelLibrary }
 
-    public var usesTranscriptTrash: Bool { self == .pi || self == .gemini }
+    public var usesTranscriptTrash: Bool { self == .pi || self == .gemini || self == .antigravity }
 
     public var supportsBatchCleanup: Bool { supportsConversationCleanup }
     public var supportsConversationCleanup: Bool {
-        usesTranscriptTrash || self == .codex || self == .claude || self == .openCode
+        !isModelLibrary
     }
 
     public var id: String { rawValue }
@@ -40,7 +41,7 @@ public enum AgentStorageSourceKind: String, Codable, Hashable, Sendable {
     case claudeDesktop
     case claudeDesktopAgent
     case openCode
-    case localChats, modelLibrary
+    case localChats, modelLibrary, supportData
     case rebuildableCache
 }
 
@@ -447,6 +448,10 @@ public struct AgentStorageCleanupArtifact: Codable, Hashable, Sendable {
     }
 }
 
+public enum AgentStorageTitleSource: String, Codable, Hashable, Sendable {
+    case title, preview, taskSummary, file
+}
+
 public struct AgentStorageThreadFamily: Identifiable, Codable, Hashable, Sendable {
     public let id: String
     public let provider: AgentStorageProvider
@@ -469,6 +474,8 @@ public struct AgentStorageThreadFamily: Identifiable, Codable, Hashable, Sendabl
     public let sourceKind: AgentStorageSourceKind?
     public let sourcePath: String?
     public let projectPath: String?
+    public let titleSource: AgentStorageTitleSource?
+    public let ollamaSnapshot: OllamaStoreSnapshot?
 
     public init(
         id: String,
@@ -491,7 +498,9 @@ public struct AgentStorageThreadFamily: Identifiable, Codable, Hashable, Sendabl
         cleanupArtifacts: [AgentStorageCleanupArtifact] = [],
         sourceKind: AgentStorageSourceKind? = nil,
         sourcePath: String? = nil,
-        projectPath: String? = nil
+        projectPath: String? = nil,
+        titleSource: AgentStorageTitleSource? = nil,
+        ollamaSnapshot: OllamaStoreSnapshot? = nil
     ) {
         self.id = id
         self.provider = provider
@@ -514,6 +523,8 @@ public struct AgentStorageThreadFamily: Identifiable, Codable, Hashable, Sendabl
         self.sourceKind = sourceKind
         self.sourcePath = sourcePath
         self.projectPath = projectPath
+        self.titleSource = titleSource
+        self.ollamaSnapshot = ollamaSnapshot
     }
 
     public var allocatedBytes: UInt64 {
@@ -532,12 +543,21 @@ public struct AgentStorageThreadFamily: Identifiable, Codable, Hashable, Sendabl
 
     public var subagentCount: Int { subagents.count }
 
+    public var canRequestCleanup: Bool {
+        switch provider {
+        case .gemini, .antigravity: !cleanupArtifacts.isEmpty
+        case .ollama: sourceID == "ollama.desktop" && sourceKind == .localChats
+        default: provider.supportsConversationCleanup
+        }
+    }
+
     public var reclaimableBytes: UInt64 {
         cleanupArtifacts.reduce(0) { $0.addingClamped($1.allocatedBytes) }
     }
 }
 
 public struct AgentStorageGlobalItem: Identifiable, Codable, Hashable, Sendable {
+    public static let googleSharedID = "shared:global:antigravity+gemini"
     public let id: String
     public let provider: AgentStorageProvider?
     public let category: AgentStorageGlobalCategory
@@ -782,6 +802,7 @@ public struct AgentStorageProviderDataset: Identifiable, Codable, Equatable, Sen
 }
 
 public struct AgentStorageChatRangeProjection: Equatable, Sendable {
+    public let selectableIDs: Set<String>
     public let families: [AgentStorageThreadFamily]
     public let chatBytes: UInt64
     public let mainThreadBytes: UInt64
@@ -793,6 +814,7 @@ public struct AgentStorageChatRangeProjection: Equatable, Sendable {
 
     public init(families: [AgentStorageThreadFamily]) {
         self.families = families
+        selectableIDs = Set(families.lazy.filter(\.canRequestCleanup).map(\.id))
         chatBytes = families.reduce(0) { $0.addingClamped($1.attributedBytes) }
         mainThreadBytes = families.reduce(0) {
             $0.addingClamped($1.mainAllocatedBytes)
@@ -822,6 +844,7 @@ public struct AgentStorageSnapshot: Codable, Equatable, Sendable {
     public let sources: [AgentStorageSource]
     public let coverage: AgentStorageCoverage
     public let crossAgentSharedBytes: UInt64
+    public let containsLinkedGoogleFiles: Bool
     public let providerDatasets: [AgentStorageProviderDataset]
     public let databaseAttributions: [AgentStorageDatabaseAttributionSummary]
     public let diagnostics: [AgentStorageDiagnostic]
@@ -839,6 +862,7 @@ public struct AgentStorageSnapshot: Codable, Equatable, Sendable {
         sources: [AgentStorageSource],
         coverage: AgentStorageCoverage,
         crossAgentSharedBytes: UInt64,
+        containsLinkedGoogleFiles: Bool = false,
         providerDatasets: [AgentStorageProviderDataset]? = nil,
         databaseAttributions: [AgentStorageDatabaseAttributionSummary] = [],
         diagnostics: [AgentStorageDiagnostic] = []
@@ -851,6 +875,7 @@ public struct AgentStorageSnapshot: Codable, Equatable, Sendable {
         self.sources = sources
         self.coverage = coverage
         self.crossAgentSharedBytes = crossAgentSharedBytes
+        self.containsLinkedGoogleFiles = containsLinkedGoogleFiles
         self.providerDatasets = providerDatasets ?? AgentStorageProvider.conversationProviders.map { provider in
             AgentStorageProviderDataset(
                 provider: provider,
@@ -877,7 +902,7 @@ public struct AgentStorageSnapshot: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case scannedAt, families, globalItems, unattributedItems, providers, sources
-        case coverage, crossAgentSharedBytes, providerDatasets, databaseAttributions, diagnostics
+        case coverage, crossAgentSharedBytes, containsLinkedGoogleFiles, providerDatasets, databaseAttributions, diagnostics
     }
 
     public init(from decoder: Decoder) throws {
@@ -894,6 +919,7 @@ public struct AgentStorageSnapshot: Codable, Equatable, Sendable {
             sources: try values.decode([AgentStorageSource].self, forKey: .sources),
             coverage: try values.decode(AgentStorageCoverage.self, forKey: .coverage),
             crossAgentSharedBytes: try values.decode(UInt64.self, forKey: .crossAgentSharedBytes),
+            containsLinkedGoogleFiles: try values.decodeIfPresent(Bool.self, forKey: .containsLinkedGoogleFiles) ?? false,
             providerDatasets: try values.decodeIfPresent(
                 [AgentStorageProviderDataset].self,
                 forKey: .providerDatasets

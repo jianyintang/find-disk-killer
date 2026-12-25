@@ -117,6 +117,7 @@
 		70FE3EC3A7440BEED538A3F2 /* fdk-history.svg in Resources */ = {isa = PBXBuildFile; fileRef = 65DCA36CAED6A893EEC57ADC /* fdk-history.svg */; };
 		719DFE8A7DDB440E9EB95BC4 /* microsoft-edge.png in Resources */ = {isa = PBXBuildFile; fileRef = CD0087B50D7FDEB4A39473C7 /* microsoft-edge.png */; };
 		71A2165378B9C95FB3A657AC /* fdk-terminal.svg in Resources */ = {isa = PBXBuildFile; fileRef = C4783C9177918262BF73B437 /* fdk-terminal.svg */; };
+		736C2FFE843CA089FC24916E /* google-antigravity.png in Resources */ = {isa = PBXBuildFile; fileRef = B7193A7FBE0A9E366CA146BF /* google-antigravity.png */; };
 		73B601FE31DD568185F3CC2A /* StorageResourceCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9EFE154D0FA5B35DA20055B /* StorageResourceCleanup.swift */; };
 		748FE6B961DAC2B345019017 /* wechat.svg in Resources */ = {isa = PBXBuildFile; fileRef = F2F2E33199EAF1470BBCA080 /* wechat.svg */; };
 		74DB83B6B7129EE97C114666 /* HistoryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EF3EB111170248B28B520DE /* HistoryModel.swift */; };
@@ -199,6 +200,7 @@
 		DAAFF80728BFA104A244C5FF /* StorageMapModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A1E6A36A44DA38FEC974BC /* StorageMapModel.swift */; };
 		DD043FF551443BC09E8507C5 /* safari.svg in Resources */ = {isa = PBXBuildFile; fileRef = 627F14972104E18E2602514D /* safari.svg */; };
 		DDD41EAA7E000CF1BDF580B6 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 56A2D4A3EC905FA5D0BA2A45 /* Sparkle */; };
+		DEE1FE3A246A7DC01FB8C66B /* google-antigravity.svg in Resources */ = {isa = PBXBuildFile; fileRef = EA6A5089E28F7C3055B7355F /* google-antigravity.svg */; };
 		E09FD2C27BFEB57E1CDED66A /* yarn.png in Resources */ = {isa = PBXBuildFile; fileRef = 6BFF6BA2FE9F33860EE4B101 /* yarn.png */; };
 		E25BC097CC890DF89F578E08 /* ProcessIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10F875FFF3EC9D9FECC30CD /* ProcessIcon.swift */; };
 		E406CB64D2EFDD6A2EC41CB4 /* playwright.svg in Resources */ = {isa = PBXBuildFile; fileRef = 28DA063FBFACF5CBA94D282F /* playwright.svg */; };
@@ -461,6 +463,7 @@
 		B41A166BB33A1EC2CC01A3B7 /* SharedComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedComponents.swift; sourceTree = "<group>"; };
 		B538047244D296088473758E /* WorkspaceRepositoriesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceRepositoriesView.swift; sourceTree = "<group>"; };
 		B5A1E6A36A44DA38FEC974BC /* StorageMapModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageMapModel.swift; sourceTree = "<group>"; };
+		B7193A7FBE0A9E366CA146BF /* google-antigravity.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "google-antigravity.png"; sourceTree = "<group>"; };
 		B7ABB0228599A51126EE77C5 /* gemini-cli.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "gemini-cli.png"; sourceTree = "<group>"; };
 		B8D62FD3A68552EA093C7827 /* InstrumentGlyph.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstrumentGlyph.swift; sourceTree = "<group>"; };
 		BA039CEDA83F9EC8D7B6A627 /* orbstack.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = orbstack.png; sourceTree = "<group>"; };
@@ -499,6 +502,7 @@
 		E3BED265DCF26099E08A9A24 /* cursor.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = cursor.png; sourceTree = "<group>"; };
 		E9794FCFB026E6809A3B345D /* turborepo.svg */ = {isa = PBXFileReference; path = turborepo.svg; sourceTree = "<group>"; };
 		EA452743828A2083257C79FD /* fdk-media.svg */ = {isa = PBXFileReference; path = "fdk-media.svg"; sourceTree = "<group>"; };
+		EA6A5089E28F7C3055B7355F /* google-antigravity.svg */ = {isa = PBXFileReference; path = "google-antigravity.svg"; sourceTree = "<group>"; };
 		EBD7ADBDD3E4B1BCD596754D /* brave-browser.svg */ = {isa = PBXFileReference; path = "brave-browser.svg"; sourceTree = "<group>"; };
 		F0158A1AD1320B490CC04EBD /* find-disk-killer */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "find-disk-killer"; path = .; sourceTree = SOURCE_ROOT; };
 		F233B95DF10CF40F0DE7228B /* AppRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRuntime.swift; sourceTree = "<group>"; };
@@ -618,6 +622,8 @@
 				5047013E4C8F400C85C7575B /* git.svg */,
 				04A7966706E952F64F3F123A /* go.png */,
 				DF56BEF152FD832388171A2E /* go.svg */,
+				B7193A7FBE0A9E366CA146BF /* google-antigravity.png */,
+				EA6A5089E28F7C3055B7355F /* google-antigravity.svg */,
 				2D04D65D8C56156D6E94D63A /* gradle.png */,
 				52E9471E51D75149501B374F /* gradle.svg */,
 				22D35B1C6679AEC7445BD023 /* homebrew.png */,
@@ -1052,6 +1058,8 @@
 				DA0A5281BD20EBC9E2AF5779 /* git.svg in Resources */,
 				29F107746F077C5DE55373C1 /* go.png in Resources */,
 				28573322D0669253DB1DC8C8 /* go.svg in Resources */,
+				736C2FFE843CA089FC24916E /* google-antigravity.png in Resources */,
+				DEE1FE3A246A7DC01FB8C66B /* google-antigravity.svg in Resources */,
 				5847D3F684C02D49E8358298 /* gradle.png in Resources */,
 				410E72B6FCD9EE1B23D7B8A7 /* gradle.svg in Resources */,
 				D4144CB3FD93B60EF73AD0F0 /* homebrew.png in Resources */,

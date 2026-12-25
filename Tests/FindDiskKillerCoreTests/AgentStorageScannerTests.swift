@@ -2246,3 +2246,279 @@ private enum FixtureDatabaseError: Error {
     let after = try FileManager.default.contentsOfDirectory(atPath: store.path)
     #expect(after == ["opencode.db"])
 }
+
+private struct GoogleStoreFixture {
+    let home = makeTemporaryRoot()
+    let id = "12345678-1234-4abc-8234-789012345678"
+    let desktop = ".gemini/antigravity"
+    let cli = ".gemini/antigravity-cli"
+    @discardableResult
+    func write(_ path: String, _ value: String = String(repeating: "x", count: 8192)) throws -> URL {
+        let file = home.appending(path: path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(value.utf8).write(to: file)
+        return file
+    }
+    func gemini(_ path: String) throws {
+        try write(path + "/tmp/project/chats/session-12345678.json",
+            #"{"sessionId":"12345678-1234-4abc-8234-789012345678","projectHash":"abc","messages":[{"type":"user","content":"Fixture"}]}"#)
+    }
+    func remove() { try? FileManager.default.removeItem(at: home) }
+}
+
+@Test func antigravityRecordsAssociateExactIDsAndProtectRelatedArtifacts() async throws {
+    let f = GoogleStoreFixture()
+    defer { f.remove() }
+    let main = try f.write(f.desktop + "/conversations/" + f.id + ".pb")
+    let report = try f.write(f.desktop + "/brain/" + f.id + "/report.md")
+    let recording = try f.write(f.desktop + "/browser_recordings/" + f.id + "/0.bin")
+    let orphan = try f.write(f.desktop + "/brain/" + f.id + "x/file")
+    try f.write(f.desktop + "/conversations/" + f.id + ".db-wal")
+    let db = try f.write(f.cli + "/conversations/" + f.id + ".db", "SQLite format 3\0" + String(repeating: "x", count: 8192))
+    let wal = try f.write(f.cli + "/conversations/" + f.id + ".db-wal")
+    let shm = try f.write(f.cli + "/conversations/" + f.id + ".db-shm")
+    let note = try f.write(f.cli + "/annotations/" + f.id + ".pbtxt")
+    try f.write(f.cli + "/conversations/" + UUID().uuidString + ".db", "invalid")
+    try f.write(f.cli + "/cache/large")
+    try FileManager.default.linkItem(at: report, to: report.deletingLastPathComponent().appending(path: "copy"))
+    try FileManager.default.createSymbolicLink(at: report.deletingLastPathComponent().appending(path: "alias"), withDestinationURL: orphan)
+    let before = try fileSystemSignature(db)
+    let scan = try await AgentStorageScanner(configuration: .init(homeDirectory: f.home, providers: [.antigravity])).scan()
+    #expect(scan.families.count == 2)
+    #expect(Set(scan.families.map(\.nativeThreadID)) == [f.id])
+    #expect(Set(scan.families.map(\.id)).count == 2)
+    let desktop = try #require(scan.families.first { $0.path?.hasSuffix("/" + main.lastPathComponent) == true })
+    let cli = try #require(scan.families.first { $0.path?.hasSuffix("/" + db.lastPathComponent) == true })
+    #expect(desktop.title == "Antigravity · 12345678")
+    #expect(cli.title == "Antigravity CLI · 12345678")
+    #expect(desktop.attributedBytes == [main, report, recording].map(allocatedBytes).reduce(0, +))
+    #expect(cli.attributedBytes == [db, wal, shm, note].map(allocatedBytes).reduce(0, +))
+    #expect(scan.coverage.measuredBytes == scan.coverage.classifiedBytes)
+    #expect(scan.unattributedBytes >= allocatedBytes(of: orphan))
+    #expect(scan.globalBytes > 0)
+    #expect(desktop.cleanupArtifacts.map(\.path) == [desktop.path])
+    #expect(cli.cleanupArtifacts.isEmpty && !cli.canRequestCleanup)
+    #expect(!LocalTranscriptScope.matches(cli, home: f.home))
+    #expect(AgentStorageProvider.antigravity.supportsBatchCleanup)
+    #expect(try fileSystemSignature(db) == before)
+}
+
+@Test func googleStorageMapAndAgentDetailUseSameLocationsAndProtectSupportFiles() async throws {
+    let f = GoogleStoreFixture()
+    defer { f.remove() }
+    try f.gemini(".gemini")
+    for path in [".gemini/settings.json", ".gemini/config/projects/state", ".gemini/history/project/checkpoint", ".gemini/cache/a",
+                 f.desktop + "/conversations/" + f.id + ".pb", f.desktop + "/brain/" + f.id + "/notes",
+                 "Library/Application Support/Antigravity/User/globalStorage/data", "Library/Caches/Antigravity/a",
+                 "Library/Logs/Antigravity/log", ".antigravity/extensions/extensions.json",
+                 ".gemini/antigravity-browser-profile/Local State", ".gemini/antigravity-browser-profile/Default/file"] {
+        try f.write(path)
+    }
+    let locations = AgentDataLocationDiscovery(configuration: .init(homeDirectory: f.home)).discover()
+    #expect(locations.filter { $0.provider == .antigravity }.count == 6)
+    #expect(locations.filter { $0.provider == .gemini }.count == 4)
+    #expect(!locations.contains { $0.resolvedPath == f.home.appending(path: ".gemini").path })
+    let map = try await StorageAnalyzer(configuration: .init(homeDirectory: f.home, repositorySearchRoots: [])).scan()
+    let detail = try await AgentStorageScanner(configuration: .init(homeDirectory: f.home)).scan()
+    for provider in [AgentStorageProvider.antigravity, .gemini] {
+        let summary = try #require(detail.providers.first { $0.provider == provider })
+        let result = try #require(map.result(for: StorageSourceID(rawValue: provider.rawValue)))
+        #expect(result.descriptor.family == .aiTools)
+        #expect(result.reclaimableCandidateBytes == 0)
+        #expect(result.resourceTree.allSatisfy { $0.cleanupTarget == nil })
+        #expect(result.allocatedBytes == summary.exclusiveBytes)
+        #expect(summary.exclusiveBytes == summary.chatBytes + summary.globalBytes + summary.unattributedBytes)
+        #expect(summary.chatBytes > 0 && summary.globalBytes > 0)
+    }
+}
+
+@Test func googleStorageRecognizesMovedStoresWithoutTakingUnrelatedFoldersOrAliases() async throws {
+    let f = GoogleStoreFixture()
+    defer { f.remove() }
+    try f.gemini("mounted/.gemini")
+    try f.write("moved/conversations/" + f.id + ".pb")
+    try f.write("moved/brain/" + f.id + "/notes")
+    try f.write("fake/conversations/" + f.id + ".pb")
+    try f.write(".gemini/antigravity/brain/placeholder")
+    try f.write(".gemini/antigravity-cli/conversations/" + f.id + ".db", "not sqlite")
+    try f.write(".gemini/antigravity-cli/brain/" + f.id + "/notes")
+    try f.write("Library/Caches/Antigravity/cache")
+    try f.write("Library/Application Support/Antigravity/User/misc")
+    try f.write("other/tmp/file")
+    func url(_ path: String) -> URL { f.home.appending(path: path) }
+    for (alias, target) in [("alias", "moved"), ("fake/brain", "moved/brain"), (".gemini/antigravity/conversations", "moved/conversations")] {
+        try FileManager.default.createSymbolicLink(at: url(alias), withDestinationURL: url(target))
+    }
+    #expect(AgentDataLocationDiscovery.recognizedProvider(at: url("fake")) == nil)
+    #expect(AgentDataLocationDiscovery.recognizedProvider(at: url("other")) == nil)
+    let extras = [url("moved"), url("alias"), url("mounted/.gemini")]
+    let env = ["GEMINI_CLI_HOME": url("mounted").path]
+    let locations = AgentDataLocationDiscovery(configuration: .init(homeDirectory: f.home, additionalRoots: extras, environment: env)).discover()
+    #expect(locations.count == 2)
+    #expect(locations.allSatisfy { $0.origins.count == 2 })
+    let scan = try await AgentStorageScanner(configuration: .init(homeDirectory: f.home, additionalRoots: extras, environment: env)).scan()
+    #expect(scan.families.count == 2)
+    #expect(scan.families.allSatisfy { !LocalTranscriptScope.matches($0, home: f.home) })
+}
+
+@Test func antigravityIndexOnlyEnrichesVerifiedRecordsAndUsesExactOwnership() async throws {
+    let f = GoogleStoreFixture()
+    defer { f.remove() }
+    let shared = f.id, desktop = UUID().uuidString, task = UUID().uuidString, duplicate = UUID().uuidString
+    for id in [shared, desktop, task, duplicate] {
+        try f.write(f.desktop + "/conversations/" + id + ".pb")
+        try f.write(f.desktop + "/brain/" + id + "/artifact")
+    }
+    try f.write(f.desktop + "/brain/" + task + "/task.md.metadata.json", #"{"summary":"Local task"}"#)
+    try f.write(f.cli + "/conversations/" + shared + ".db", "SQLite format 3\0content")
+    try f.write(f.cli + "/brain/" + shared + "/artifact")
+    let index = f.home.appending(path: f.cli + "/conversation_summaries.db")
+    do {
+        var pointer: OpaquePointer?
+        #expect(sqlite3_open(index.path, &pointer) == SQLITE_OK)
+        let db = try #require(pointer)
+        defer { sqlite3_close_v2(db) }
+        try executeSQL(db, """
+            CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, workspace_uris TEXT);
+            INSERT INTO conversation_summaries VALUES
+              ('\(shared)', 'Primary  title', 'Ignored preview', '["file:///projects/Example%20Project"]'),
+              ('\(desktop)', ' ', 'Fallback preview', '["https://example.org/external"]'),
+              ('\(duplicate)', 'First', '', ''), ('\(duplicate)', 'Second', '', ''),
+              ('\(UUID().uuidString)', 'Stale item', '', '');
+            """)
+    }
+    let before = try fileSystemSignature(index)
+    let scanner = AgentStorageScanner(configuration: .init(homeDirectory: f.home, providers: [.antigravity]))
+    let scan = try await scanner.scan()
+    #expect(scan.families.count == 5)
+    #expect(scan.families.first { $0.path?.hasSuffix(".db") == true }?.title == "Primary title")
+    #expect(scan.families.first { $0.titleSource == .title }?.project == "Example Project")
+    #expect(scan.families.first { $0.nativeThreadID == desktop }?.title == "Fallback preview")
+    #expect(scan.families.first { $0.titleSource == .preview }?.project != "external")
+    #expect(scan.families.first { $0.titleSource == .taskSummary }?.title == "Local task")
+    #expect(scan.families.filter { $0.titleSource == .file }.count == 2)
+    #expect(try fileSystemSignature(index) == before)
+    let saved = index.deletingLastPathComponent().appending(path: "saved.db")
+    try FileManager.default.moveItem(at: index, to: saved)
+    try FileManager.default.createSymbolicLink(at: index, withDestinationURL: saved)
+    let withoutIndex = try await scanner.scan()
+    #expect(withoutIndex.families.count == 5)
+    #expect(withoutIndex.families.allSatisfy { $0.titleSource == .file || $0.titleSource == .taskSummary })
+    #expect(withoutIndex.chatBytes == scan.chatBytes)
+    try FileManager.default.removeItem(at: index)
+    try Data("broken".utf8).write(to: index)
+    let damaged = try await scanner.scan()
+    #expect(damaged.chatBytes == scan.chatBytes)
+    #expect(damaged.families.count == 5)
+    try FileManager.default.removeItem(at: index)
+    try FileManager.default.removeItem(at: f.home.appending(path: f.cli + "/conversations/" + shared + ".db"))
+    var pointer: OpaquePointer?
+    #expect(sqlite3_open(index.path, &pointer) == SQLITE_OK)
+    let db = try #require(pointer)
+    try executeSQL(db, """
+        CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT);
+        INSERT INTO conversation_summaries VALUES ('\(shared)', 'Deleted CLI title', '');
+        """)
+    #expect(sqlite3_close(db) == SQLITE_OK)
+    let after = try await scanner.scan()
+    #expect(after.families.first { $0.nativeThreadID == shared }?.titleSource == .file)
+    #expect(after.sources.contains { $0.id == "antigravity-cli.sessions" && $0.allocatedBytes > 0 })
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FDK_GOOGLE_READ_ONLY_HOME"] != nil))
+func googleStorageReadOnlyIntegration() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["FDK_GOOGLE_READ_ONLY_HOME"])
+    let home = URL(fileURLWithPath: path, isDirectory: true)
+    let providers: Set<AgentStorageProvider> = [.antigravity, .gemini]
+    let locations = AgentDataLocationDiscovery(configuration: .init(homeDirectory: home, environment: [:]))
+        .discover().filter { providers.contains($0.provider) }
+    let scan = try await AgentStorageScanner(configuration: .init(homeDirectory: home, providers: providers,
+        agentDataLocations: locations, environment: [:])).scan()
+    let analyzer = StorageAnalyzer(configuration: .init(homeDirectory: home, agentDataLocations: locations,
+        environment: [:], repositorySearchRoots: [], agentRootsAggregationOnly: true))
+    for summary in scan.providers where summary.sourceCount > 0 {
+        let matches = scan.families.filter { $0.provider == summary.provider }
+        let map = try await analyzer.scan(sourceID: .init(rawValue: summary.provider.rawValue))
+        let result = try #require(map.results.first { $0.id.rawValue == summary.provider.rawValue })
+        let labels = matches.filter { $0.titleSource != .file }.count
+        if summary.provider == .antigravity {
+            print("antigravity-labels title=\(matches.filter { $0.titleSource == .title }.count) preview=\(matches.filter { $0.titleSource == .preview }.count) task=\(matches.filter { $0.titleSource == .taskSummary }.count) file=\(matches.filter { $0.titleSource == .file }.count)")
+        }
+        print("google-check provider=\(summary.provider.rawValue) roots=\(summary.sourceCount) chats=\(matches.count) labeled=\(labels) bytes=\(summary.exclusiveBytes) overview=\(result.allocatedBytes) chatBytes=\(summary.chatBytes) global=\(summary.globalBytes) unassigned=\(summary.unattributedBytes)")
+        #expect(result.reclaimableCandidateBytes == 0)
+        #expect(summary.exclusiveBytes == summary.chatBytes + summary.globalBytes + summary.unattributedBytes)
+    }
+    #expect(scan.coverage.measuredBytes == scan.coverage.classifiedBytes)
+}
+
+@Test func antigravityClosedWALDoesNotCreateSidecarsAndPrefersNativeTitleAcrossIndexes() async throws {
+    let f = GoogleStoreFixture()
+    defer { f.remove() }
+    let other = UUID().uuidString
+    for (root, id) in [(f.desktop, f.id), (f.cli, other)] {
+        try f.write(root + "/conversations/" + id + ".pb")
+        try f.write(root + "/brain/" + id + "/plan")
+        let index = f.home.appending(path: root + "/conversation_summaries.db")
+        var pointer: OpaquePointer?
+        #expect(sqlite3_open(index.path, &pointer) == SQLITE_OK)
+        let db = try #require(pointer)
+        var persist: Int32 = 0
+        try executeSQL(db, """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT);
+            INSERT INTO conversation_summaries VALUES ('\(f.id)', '\(root == f.cli ? "Native title" : "")', 'Preview');
+            PRAGMA wal_checkpoint(TRUNCATE);
+            """)
+        #expect(sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &persist) == SQLITE_OK)
+        #expect(sqlite3_close(db) == SQLITE_OK)
+    }
+    func inventory() throws -> [String: [Int64]] {
+        var files: [String: [Int64]] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: f.home.path) {
+            files[path] = try fileSystemSignature(f.home.appending(path: path))
+        }
+        return files
+    }
+    let before = try inventory()
+    #expect(!before.keys.contains { $0.hasSuffix("-shm") || $0.hasSuffix("-wal") })
+    let snapshot = try await AgentStorageScanner(configuration: .init(homeDirectory: f.home, providers: [.antigravity])).scan()
+    #expect(snapshot.families.first { $0.nativeThreadID == f.id }?.title == "Native title")
+    #expect(try inventory() == before)
+}
+
+@Test func googleStorageTrustedRootLinksAndNestedProvidersAreMeasuredOnlyOnce() async throws {
+    let f = GoogleStoreFixture()
+    defer { f.remove() }
+    let manager = FileManager.default
+    try f.gemini("drive")
+    let child = "drive/tmp/custom"
+    try f.write(child + "/conversations/" + f.id + ".pb")
+    try f.write(child + "/brain/" + f.id + "/files")
+    try f.write(".gemini/settings.json")
+    try f.write("drive/history/data")
+    for path in ["tmp", "history"] {
+        try manager.createSymbolicLink(at: f.home.appending(path: ".gemini/" + path),
+            withDestinationURL: f.home.appending(path: "drive/" + path))
+    }
+    let roots = [f.home.appending(path: child)]
+    let locations = AgentDataLocationDiscovery(configuration: .init(homeDirectory: f.home, additionalRoots: roots)).discover()
+    #expect(locations.count == 3)
+    let summary = try await StorageAnalyzer(configuration: .init(homeDirectory: f.home, agentDataLocations: locations,
+        repositorySearchRoots: [], agentRootsAggregationOnly: true)).scan()
+    var measured: UInt64 = 0
+    for provider in [AgentStorageProvider.gemini, .antigravity] {
+        let snapshot = try await AgentStorageScanner(configuration: .init(homeDirectory: f.home, providers: [provider], agentDataLocations: locations)).scan()
+        #expect(snapshot.families.count == 1)
+        #expect(snapshot.families.allSatisfy { !$0.canRequestCleanup && $0.reclaimableBytes == 0 })
+        let mapItem = try #require(summary.result(for: StorageSourceID(rawValue: provider.rawValue)))
+        #expect(mapItem.allocatedBytes == snapshot.totalBytes)
+        let partial = try await StorageAnalyzer(configuration: .init(homeDirectory: f.home, agentDataLocations: locations,
+            repositorySearchRoots: [], agentRootsAggregationOnly: true)).scan(sourceID: mapItem.id)
+        #expect(partial.result(for: mapItem.id)?.allocatedBytes == snapshot.totalBytes)
+        measured += snapshot.totalBytes
+    }
+    #expect(measured == summary.totalAllocatedBytes)
+    let combined = try await AgentStorageScanner(configuration: .init(homeDirectory: f.home, agentDataLocations: locations)).scan()
+    #expect(combined.totalBytes == measured)
+    #expect(combined.crossAgentSharedBytes == 0)
+}

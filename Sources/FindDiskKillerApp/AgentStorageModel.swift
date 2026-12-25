@@ -250,7 +250,7 @@ final class AgentStorageModel {
                     additionalRoots: self.customRoots, includesDesktopData: true, providers: [provider],
                     maximumConcurrentProviders: 1, agentDataLocations: locations)
                 configuration.control = control
-                let partial = try await self.scanAction(configuration) { [weak self] progress in
+                let report: @Sendable (AgentStorageScanProgress) -> Void = { [weak self] progress in
                     Task { @MainActor [weak self] in
                         guard let self,
                               self.providerGenerations[provider] == requestedGeneration,
@@ -259,15 +259,29 @@ final class AgentStorageModel {
                         self.progressByProvider[provider] = progress
                     }
                 }
+                var partial = try await self.scanAction(configuration, report)
+                var replacing: Set<AgentStorageProvider> = [provider]
+                let google: Set<AgentStorageProvider> = [.antigravity, .gemini]
+                // Most single-provider refreshes have no hard links. Reconcile both
+                // roots only if the other tool was already analyzed and the shared
+                // allocation could have changed. A cancelled job must not publish.
+                if google.contains(provider),
+                   let previous = self.snapshot,
+                   previous.sources.contains(where: { google.contains($0.provider) && $0.provider != provider }),
+                   partial.containsLinkedGoogleFiles || previous.globalItems.contains(where: { $0.id == AgentStorageGlobalItem.googleSharedID }) {
+                    try Task.checkCancellation()
+                    var joint = AgentStorageScanner.Configuration(homeDirectory: configuration.homeDirectory,
+                        additionalRoots: configuration.additionalRoots, providers: google,
+                        maximumConcurrentProviders: 2, agentDataLocations: locations)
+                    joint.control = control
+                    partial = try await self.scanAction(joint, report)
+                    replacing = google
+                }
                 guard !Task.isCancelled,
                       self.providerGenerations[provider] == requestedGeneration else { return }
-                self.snapshot = Self.merging(
-                    previous: self.snapshot,
-                    partial: partial,
-                    provider: provider
-                )
+                self.snapshot = Self.merging(previous: self.snapshot, partial: partial, replacing: replacing)
                 self.snapshotRevision &+= 1
-                self.incrementResultRevisions(for: [provider])
+                self.incrementResultRevisions(for: replacing)
                 self.refreshErrorsByProvider.removeValue(forKey: provider)
                 self.state = .ready
                 self.finishProviderAnalysis(provider, generation: requestedGeneration)
@@ -461,31 +475,25 @@ final class AgentStorageModel {
     private static func merging(
         previous: AgentStorageSnapshot?,
         partial: AgentStorageSnapshot,
-        provider: AgentStorageProvider
+        replacing: Set<AgentStorageProvider>
     ) -> AgentStorageSnapshot {
         guard let previous else { return partial }
-        let families = previous.families.filter { $0.provider != provider }
-            + partial.families.filter { $0.provider == provider }
-        let globalItems = previous.globalItems.filter { $0.provider != provider }
-            + partial.globalItems.filter { $0.provider == provider }
-        let unattributedItems = previous.unattributedItems.filter { $0.provider != provider }
-            + partial.unattributedItems.filter { $0.provider == provider }
-        let providers = previous.providers.filter { $0.provider != provider }
-            + partial.providers.filter { $0.provider == provider }
-        let sources = previous.sources.filter { $0.provider != provider }
-            + partial.sources.filter { $0.provider == provider }
-        let datasets = previous.providerDatasets.filter { $0.provider != provider }
-            + partial.providerDatasets.filter { $0.provider == provider }
-        let attributions = previous.databaseAttributions.filter { $0.provider != provider }
-            + partial.databaseAttributions.filter { $0.provider == provider }
-        let diagnostics = previous.diagnostics.filter { $0.provider != provider }
-            + partial.diagnostics.filter { $0.provider == provider }
-        let oldBytes = previous.providers.first { $0.provider == provider }?.exclusiveBytes ?? 0
-        let newBytes = partial.providers.first { $0.provider == provider }?.exclusiveBytes ?? 0
-        let retainedBytes = previous.coverage.measuredBytes > oldBytes
-            ? previous.coverage.measuredBytes - oldBytes
-            : 0
-        let measuredBytes = Self.addingClamped(retainedBytes, newBytes)
+        let joint = replacing.contains(.antigravity) && replacing.contains(.gemini)
+        func replaced(_ item: AgentStorageGlobalItem) -> Bool {
+            if let provider = item.provider { return replacing.contains(provider) }
+            return joint && item.id == AgentStorageGlobalItem.googleSharedID
+        }
+        let families = previous.families.filter { !replacing.contains($0.provider) } + partial.families
+        let globalItems = previous.globalItems.filter { !replaced($0) } + partial.globalItems
+        let unattributedItems = previous.unattributedItems.filter { !replacing.contains($0.provider) } + partial.unattributedItems
+        let providers = previous.providers.filter { !replacing.contains($0.provider) } + partial.providers
+        let sources = previous.sources.filter { !replacing.contains($0.provider) } + partial.sources
+        let datasets = previous.providerDatasets.filter { !replacing.contains($0.provider) }
+            + partial.providerDatasets.filter { replacing.contains($0.provider) }
+        let attributions = previous.databaseAttributions.filter { !replacing.contains($0.provider) } + partial.databaseAttributions
+        let diagnostics = previous.diagnostics.filter { !replacing.contains($0.provider) } + partial.diagnostics
+        let shared = globalItems.filter { $0.category == .crossAgentShared }.reduce(UInt64(0)) { addingClamped($0, $1.allocatedBytes) }
+        let measuredBytes = providers.reduce(shared) { addingClamped($0, $1.exclusiveBytes) }
         let coverage = AgentStorageCoverage(
             measuredBytes: measuredBytes,
             classifiedBytes: measuredBytes,
@@ -504,7 +512,8 @@ final class AgentStorageModel {
             providers: providers.sorted { $0.provider.rawValue < $1.provider.rawValue },
             sources: sources.sorted { $0.id < $1.id },
             coverage: coverage,
-            crossAgentSharedBytes: previous.crossAgentSharedBytes,
+            crossAgentSharedBytes: shared,
+            containsLinkedGoogleFiles: partial.containsLinkedGoogleFiles || (!joint && previous.containsLinkedGoogleFiles),
             providerDatasets: datasets.sorted { $0.provider.rawValue < $1.provider.rawValue },
             databaseAttributions: attributions,
             diagnostics: diagnostics
@@ -534,7 +543,7 @@ final class AgentStorageModel {
     nonisolated static var defaultCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appending(path: "FindDiskKiller", directoryHint: .isDirectory)
-            .appending(path: "agent-storage-v4.json", directoryHint: .notDirectory)
+            .appending(path: "agent-storage-v6.json", directoryHint: .notDirectory)
     }
 
     nonisolated private static func loadSnapshot(from url: URL?) async -> AgentStorageSnapshot? {

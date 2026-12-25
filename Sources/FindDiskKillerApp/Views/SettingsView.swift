@@ -303,7 +303,7 @@ struct SettingsPage: View {
                                     HStack(alignment: .top, spacing: 10) {
                                         Label {
                                             VStack(alignment: .leading, spacing: 2) {
-                                                Text(source.displayName)
+                                                Text(L10n.text(source.displayName))
                                                     .lineLimit(1)
                                                 Text(agentStoragePath(source.configuredPath))
                                                     .font(.caption2.monospaced())

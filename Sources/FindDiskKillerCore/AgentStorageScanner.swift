@@ -332,6 +332,7 @@ private struct AgentStorageScanEngine {
     private var localFileTargets: [String: [String: ThreadTarget]] = [:]
     private var sessionTargets: [String: [String: ThreadTarget]] = [:]
     private var sessionDatabaseEstimates: [String: SessionDatabaseEstimate] = [:]
+    private var containsLinkedGoogleFiles = false
     private var physicalLedger: [FileIdentity: PhysicalEntry] = [:]
     private var globalAggregates: [String: MutableGlobalAggregate] = [:]
     private var unattributedAggregates: [String: MutableUnattributedAggregate] = [:]
@@ -371,6 +372,7 @@ private struct AgentStorageScanEngine {
             homeDirectory: configuration.homeDirectory, additionalRoots: configuration.additionalRoots,
             includesDesktopData: configuration.includesDesktopData, environment: configuration.environment
         ), fileManager: fileManager).discover()
+        discoveredLocations = discovered
         try await withThrowingTaskGroup(of: AgentStorageProviderScanResult.self) { group in
             var iterator = providers.makeIterator()
             let workerCount = min(
@@ -477,7 +479,7 @@ private struct AgentStorageScanEngine {
                 )
             case .localChats:
                 try loadLocalConversations(scope)
-            case .codexDesktop, .claudeDesktop, .rebuildableCache, .modelLibrary:
+            case .codexDesktop, .claudeDesktop, .rebuildableCache, .modelLibrary, .supportData:
                 break
             }
             reportProgress(
@@ -487,6 +489,9 @@ private struct AgentStorageScanEngine {
                 provider: provider,
                 force: true
             )
+        }
+        if provider == .antigravity {
+            try applyAntigravitySummaries(in: metadataScopes)
         }
         if provider == .claude {
             try loadClaudeDesktopSessionMappings()
@@ -536,6 +541,7 @@ private struct AgentStorageScanEngine {
     }
 
     private mutating func merge(_ other: AgentStorageScanEngine) {
+        containsLinkedGoogleFiles = containsLinkedGoogleFiles || other.containsLinkedGoogleFiles
         scopes.append(contentsOf: other.scopes)
         sources.append(contentsOf: other.sources)
         families.merge(other.families) { current, _ in current }
@@ -662,9 +668,9 @@ private struct AgentStorageScanEngine {
         var result: [String: Set<String>] = [:]
         for parent in scopes {
             let prefix = parent.root.path.hasSuffix("/") ? parent.root.path : parent.root.path + "/"
-            let descendants = scopes
-                .filter { $0.id != parent.id && $0.root.path.hasPrefix(prefix) }
-                .map(\.root.path)
+            let descendants = discoveredLocations
+                .filter { $0.id != parent.id && $0.resolvedPath.hasPrefix(prefix) && !$0.provider.isModelLibrary }
+                .map(\.resolvedPath)
             if !descendants.isEmpty { result[parent.id] = Set(descendants) }
         }
         return result
@@ -920,15 +926,53 @@ private struct AgentStorageScanEngine {
         let provider = scope.provider
         var examined = 0, valid = 0, malformed = 0
         do {
-            if provider == .ollama {
+            if provider == .antigravity {
+                guard let directory = AgentStoreDirectory(scope.root), directory.has("conversations") else {
+                    throw CocoaError(.fileReadNoSuchFile)
+                }
+                var records: [String: LocalChatReader.Chat] = [:]
+                var conflicts: Set<String> = []
+                let names = try fileManager.contentsOfDirectory(atPath: scope.root.appending(path: "conversations").path)
+                for name in names {
+                    try AgentScanContext.checkpoint()
+                    examined += 1
+                    if examined.isMultiple(of: 32) {
+                        reportProgress(.readingMetadata, provider: provider, activityCount: examined)
+                    }
+                    guard name.hasSuffix(".db") || name.hasSuffix(".pb") else { continue }
+                    guard let chat = AntigravityStore.record(name, in: directory) else {
+                        malformed += 1
+                        continue
+                    }
+                    if records.updateValue(chat, forKey: chat.id) != nil {
+                        conflicts.insert(chat.id)
+                        malformed += 1
+                    }
+                }
+                for (id, chat) in records where !conflicts.contains(id) {
+                    try AgentScanContext.checkpoint()
+                    let target = registerConversation(chat, scope: scope)
+                    sessionTargets[scope.id, default: [:]][id] = target
+                    localFileTargets[scope.id, default: [:]][chat.url.path] = target
+                    if chat.url.pathExtension == "db" {
+                        for suffix in ["-wal", "-shm"] {
+                            localFileTargets[scope.id, default: [:]][chat.url.path + suffix] = target
+                        }
+                    }
+                    valid += 1
+                }
+            } else if provider == .ollama {
                 let url = scope.root.appending(path: "db.sqlite")
+                let original = OllamaStoreSnapshot.capture(url, home: configuration.homeDirectory)
                 let db = try ReadOnlyAgentSQLite(path: url.path, interruptRegistry: interruptRegistry)
                 let rows = try db.ollamaChats(url)
+                let snapshot = original == OllamaStoreSnapshot.capture(url, home: configuration.homeDirectory) ? original : nil
                 var sizes: [String: UInt64] = [:]
                 for (chat, size) in rows {
                     try AgentScanContext.checkpoint()
                     let target = registerConversation(chat, scope: scope)
                     sessionTargets[scope.id, default: [:]][chat.id] = target
+                    families[target.familyID]?.ollamaSnapshot = snapshot
                     sizes[chat.id] = size
                 }
                 sessionDatabaseEstimates[scope.id] = SessionDatabaseEstimate(path: url.path, bySessionID: sizes,
@@ -1798,9 +1842,12 @@ private struct AgentStorageScanEngine {
                 recordSkipped(provider: scope.provider)
                 continue
             }
-            let fileType = fileStat.st_mode & S_IFMT
-            if fileType == S_IFLNK {
-                enumerator.skipDescendants()
+            // Foundation enumerates links as leaves. Calling skipDescendants on
+            // a leaf can skip the following sibling directory on macOS.
+            if fileStat.st_dev != rootStat.st_dev {
+                if fileStat.st_mode & S_IFMT == S_IFDIR { enumerator.skipDescendants() }
+                recordSkipped(provider: scope.provider)
+                continue
             }
             recordPhysicalEntry(path: path, stat: fileStat, scope: scope)
             measuredEntryCount += 1
@@ -1828,6 +1875,10 @@ private struct AgentStorageScanEngine {
             device: UInt64(fileStat.st_dev),
             inode: UInt64(fileStat.st_ino)
         )
+        if fileStat.st_nlink > 1, fileStat.st_mode & S_IFMT == S_IFREG,
+           scope.provider == .gemini || scope.provider == .antigravity {
+            containsLinkedGoogleFiles = true
+        }
         let blockCount = UInt64(max(0, fileStat.st_blocks))
         let allocatedResult = blockCount.multipliedReportingOverflow(by: 512)
         if allocatedResult.overflow { overflowed = true }
@@ -1933,11 +1984,17 @@ private struct AgentStorageScanEngine {
         let relative = relativePath(of: path, under: scope.rootPath)
         let components = relative.split(separator: "/").map(String.init)
         switch scope.kind {
+        case .supportData:
+            let category = AgentSupportPurpose(rawValue: scope.displayName)?.category ?? .sharedAgentData
+            return claim(scope, path, .global(category), .other)
         case .modelLibrary:
             return claim(scope, path, .global(.sharedAgentData), .other)
         case .localChats:
             if let target = localFileTargets[scope.id]?[path] {
                 return claim(scope, path, .node(target.familyID, target.nodeID), .conversation)
+            }
+            if scope.provider == .antigravity {
+                return classifyAntigravity(path: path, components: components, scope: scope)
             }
             if scope.provider == .ollama && ["db.sqlite", "db.sqlite-wal", "db.sqlite-shm"].contains(relative) {
                 return claim(scope, path, .global(.sharedDatabase), .other)
@@ -1983,6 +2040,31 @@ private struct AgentStorageScanEngine {
                 isClaude: true
             )
         }
+    }
+
+    private func classifyAntigravity(path: String, components: [String], scope: ScanScope) -> PhysicalClaim {
+        let directory = components.first ?? ""
+        let id: String
+        let artifact: AgentStorageArtifactCategory
+        switch directory {
+        case "brain", "browser_recordings":
+            guard components.count >= 2 else { return claim(scope, path, .global(.directoryOverhead), .other) }
+            id = components[1]
+            artifact = directory == "brain" ? .toolResult : .attachment
+        case "annotations" where components.count == 2 && components[1].hasSuffix(".pbtxt"):
+            id = String(components[1].dropLast(".pbtxt".count))
+            artifact = .other
+        case "annotations", "conversations":
+            return claim(scope, path, .unattributed(.missingThreadMetadata), .other)
+        case "cache": return claim(scope, path, .global(.cache), .other)
+        case "daemon", "log", "crashes", "updater": return claim(scope, path, .global(.runtime), .other)
+        case "builtin": return claim(scope, path, .global(.tools), .other)
+        default: return claim(scope, path, .global(.sharedAgentData), .other)
+        }
+        guard let target = sessionTargets[scope.id]?[id] else {
+            return claim(scope, path, .unattributed(.missingThreadMetadata), artifact)
+        }
+        return claim(scope, path, .node(target.familyID, target.nodeID), artifact)
     }
 
     private func classifyOpenCode(
@@ -2230,6 +2312,7 @@ private struct AgentStorageScanEngine {
                 addGlobal(
                     provider: nil,
                     category: .crossAgentShared,
+                    groupID: providers == [.gemini, .antigravity] ? AgentStorageGlobalItem.googleSharedID : nil,
                     entry: entry,
                     path: entry.claims.map(\.path).sorted().first
                 )
@@ -2938,10 +3021,11 @@ private struct AgentStorageScanEngine {
     private mutating func addGlobal(
         provider: AgentStorageProvider?,
         category: AgentStorageGlobalCategory,
+        groupID: String? = nil,
         entry: PhysicalEntry,
         path: String?
     ) {
-        let key = "\(provider?.rawValue ?? "shared"):global:\(category.rawValue)"
+        let key = groupID ?? "\(provider?.rawValue ?? "shared"):global:\(category.rawValue)"
         var aggregate = globalAggregates[key] ?? MutableGlobalAggregate(
             id: key,
             provider: provider,
@@ -2976,6 +3060,12 @@ private struct AgentStorageScanEngine {
     }
 
     private func makeSnapshot() throws -> AgentStorageSnapshot {
+        let physicalHome = LocalTranscriptScope.resolved(configuration.homeDirectory.path).map { URL(fileURLWithPath: $0) }
+        let defaultGeminiPath = LocalTranscriptScope.defaultGeminiPath(home: configuration.homeDirectory)
+        let geminiCleanupRoots = Set(discoveredLocations.filter {
+            $0.provider == .gemini && $0.kind == .localChats && $0.resolvedPath == defaultGeminiPath
+                && $0.origins.contains { $0.kind == .officialDefault }
+        }.map(\.id))
         let finalFamilies = try families.values.map { family in
             try AgentScanContext.checkpoint()
             let main = family.nodes[family.mainNodeID]
@@ -2988,9 +3078,21 @@ private struct AgentStorageScanEngine {
                 .map(AgentStorageThreadNode.init)
             let nodeCleanupArtifacts = (main?.cleanupArtifacts ?? [])
                 + subagents.flatMap(\.cleanupArtifacts)
-            let cleanupArtifacts = !family.provider.supportsConversationCleanup ? [] : uniqueCleanupArtifacts(
-                nodeCleanupArtifacts + family.cleanupArtifacts
-            )
+            let mayClean = family.provider.supportsConversationCleanup
+                && (family.provider != .gemini || geminiCleanupRoots.contains(family.sourceID))
+            let cleanupArtifacts: [AgentStorageCleanupArtifact]
+            if family.provider == .antigravity {
+                let cli = family.sourceID == "antigravity-cli.sessions"
+                let expected = cli ? "antigravity-cli" : "antigravity"
+                let base = physicalHome?.appending(path: ".gemini/" + expected)
+                let path = base?.appending(path: "conversations/" + family.nativeThreadID + (cli ? ".db" : ".pb")).path
+                if let path, family.sourceID == expected + ".sessions", family.path == path,
+                   !cli || AgentStoreDirectory.hasNoSidecars(path) {
+                    cleanupArtifacts = nodeCleanupArtifacts.filter { $0.path == path && $0.category == .conversation }
+                } else { cleanupArtifacts = [] }
+            } else {
+                cleanupArtifacts = !mayClean ? [] : uniqueCleanupArtifacts(nodeCleanupArtifacts + family.cleanupArtifacts)
+            }
             return AgentStorageThreadFamily(
                 id: family.id,
                 provider: family.provider,
@@ -3016,7 +3118,9 @@ private struct AgentStorageScanEngine {
                 cleanupArtifacts: cleanupArtifacts,
                 sourceKind: scopes.first(where: { $0.id == family.sourceID })?.kind.publicKind,
                 sourcePath: scopes.first(where: { $0.id == family.sourceID })?.root.path,
-                projectPath: family.projectPath
+                projectPath: family.projectPath,
+                titleSource: family.titleSource,
+                ollamaSnapshot: family.ollamaSnapshot
             )
         }.filter { $0.attributedBytes > 0 }.sorted {
             if $0.updatedAt == $1.updatedAt { return $0.id < $1.id }
@@ -3180,6 +3284,7 @@ private struct AgentStorageScanEngine {
             crossAgentSharedBytes: finalGlobals
                 .filter { $0.category == .crossAgentShared }
                 .reduce(0) { $0.addingClamped($1.allocatedBytes) },
+            containsLinkedGoogleFiles: containsLinkedGoogleFiles,
             providerDatasets: providerDatasets,
             databaseAttributions: databaseAttributions.sorted { $0.id < $1.id },
             diagnostics: diagnostics
@@ -3398,7 +3503,7 @@ private enum ScanScopeKind: Sendable {
     case claudeDesktop
     case claudeDesktopAgent
     case openCode
-    case localChats, modelLibrary
+    case localChats, modelLibrary, supportData
     case rebuildableCache
 
     init(_ kind: AgentStorageSourceKind) {
@@ -3410,6 +3515,7 @@ private enum ScanScopeKind: Sendable {
         case .claudeDesktopAgent: self = .claudeDesktopAgent
         case .localChats: self = .localChats
         case .modelLibrary: self = .modelLibrary
+        case .supportData: self = .supportData
         case .openCode: self = .openCode
         case .rebuildableCache: self = .rebuildableCache
         }
@@ -3424,6 +3530,7 @@ private enum ScanScopeKind: Sendable {
         case .claudeDesktopAgent: .claudeDesktopAgent
         case .localChats: .localChats
         case .modelLibrary: .modelLibrary
+        case .supportData: .supportData
         case .openCode: .openCode
         case .rebuildableCache: .rebuildableCache
         }
@@ -3929,12 +4036,14 @@ private extension AgentStorageThreadNode {
 }
 
 private struct MutableFamily: Sendable {
+    var ollamaSnapshot: OllamaStoreSnapshot?
     let id: String
     let provider: AgentStorageProvider
     let sourceID: String
     let nativeThreadID: String
-    let title: String
-    let project: String
+    var title: String
+    var titleSource: AgentStorageTitleSource?
+    var project: String
     let projectPath: String?
     var updatedAt: Date
     let isArchived: Bool
@@ -4084,13 +4193,13 @@ private struct SessionDatabaseEstimate: Sendable {
 
 // A closed WAL database can have no sidecars. A normal SQLite open may try to create
 // them even on a read-only connection. Use a single-file snapshot only in that case.
-private struct ClosedOpenCodeDatabase {
+private struct ClosedWALDatabase {
     let path: String
     let signature: FileStatSignature
     let identity: FileIdentity
 
     init?(path: String, value: stat) {
-        guard URL(fileURLWithPath: path).lastPathComponent == "opencode.db" else { return nil }
+        guard ["opencode.db", "conversation_summaries.db", "db.sqlite"].contains(URL(fileURLWithPath: path).lastPathComponent) else { return nil }
         self.path = path
         signature = FileStatSignature(value)
         identity = FileIdentity(device: UInt64(value.st_dev), inode: UInt64(value.st_ino))
@@ -4112,7 +4221,7 @@ private struct ClosedOpenCodeDatabase {
 }
 
 private final class ReadOnlyAgentSQLite {
-    private let closedDatabase: ClosedOpenCodeDatabase?
+    private let closedDatabase: ClosedWALDatabase?
     private var handle: OpaquePointer?
     private let interruptRegistry: AgentSQLiteInterruptRegistry
 
@@ -4134,7 +4243,7 @@ private final class ReadOnlyAgentSQLite {
             throw AgentSQLiteError.openFailed("\(path): file identity changed before opening")
         }
         var pointer: OpaquePointer?
-        closedDatabase = ClosedOpenCodeDatabase(path: path, value: fileStat)
+        closedDatabase = ClosedWALDatabase(path: path, value: fileStat)
         let fileName = closedDatabase == nil ? path : URL(fileURLWithPath: path).absoluteString + "?immutable=1"
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
             | (closedDatabase == nil ? 0 : SQLITE_OPEN_URI)
@@ -4246,18 +4355,26 @@ private final class ReadOnlyAgentSQLite {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw sqliteError() }
         defer { sqlite3_finalize(statement) }
+        var seen = Set<String>()
         var rows: [(LocalChatReader.Chat, UInt64)] = []
         while true {
             try AgentScanContext.checkpoint()
             let step = sqlite3_step(statement)
             if step == SQLITE_DONE { break }
             guard step == SQLITE_ROW else { throw sqliteError(code: step) }
-            let id = sqliteText(statement, 0)
-            guard !id.isEmpty else { continue }
+            // SQLite TEXT may contain NUL or malformed UTF-8. Lossy decoding can turn
+            // an unrelated row into a destructive target. Reject the entire ambiguous index.
+            guard sqlite3_column_type(statement, 0) == SQLITE_TEXT,
+                  let raw = sqlite3_column_text(statement, 0) else { throw AgentSQLiteError.unsupportedSchema("chats.id") }
+            let length = Int(sqlite3_column_bytes(statement, 0))
+            guard (1...1024).contains(length),
+                  let id = String(bytes: UnsafeBufferPointer(start: raw, count: length), encoding: .utf8),
+                  !id.utf8.contains(0), seen.insert(id).inserted else { throw AgentSQLiteError.unsupportedSchema("chats.id") }
             let date = Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
             rows.append((.init(id: id, title: sqliteText(statement, 1), project: "Ollama", updated: date, url: url),
                          UInt64(clamping: sqlite3_column_int64(statement, 3))))
         }
+        guard closedDatabase?.unchanged != false else { throw AgentSQLiteError.temporarilyBusy }
         return rows
     }
 
@@ -5395,4 +5512,108 @@ private extension UInt64 {
         return result.overflow ? .max : result.partialValue
     }
 
+}
+
+private struct AntigravitySummary {
+    let title: String?
+    let preview: String?
+    let project: String?
+}
+
+private extension ReadOnlyAgentSQLite {
+    /// Only read the local display index. No FTS, prompt bodies or raw protobufs.
+    func antigravitySummaries(matching ids: Set<String>) throws -> [String: AntigravitySummary] {
+        guard let handle, try scalarInt("SELECT count(*) FROM sqlite_master WHERE name='conversation_summaries' AND type='table' AND sql NOT LIKE 'CREATE VIRTUAL TABLE%'") == 1 else { return [:] }
+        let columns = try columnNames(table: "conversation_summaries")
+        guard columns.contains("conversation_id") else { return [:] }
+        let fields = ["title", "preview", "workspace_uris"].map { name in
+            columns.contains(name) ? "substr(\(name), 1, 4096)" : "NULL"
+        }
+        let sql = """
+        SELECT conversation_id, \(fields.joined(separator: ", ")) FROM conversation_summaries
+        WHERE typeof(conversation_id)='text' AND length(CAST(conversation_id AS BLOB))=36
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw AgentSQLiteError.queryFailed
+        }
+        defer { sqlite3_finalize(statement) }
+        var results: [String: AntigravitySummary] = [:]
+        var seen: Set<String> = []
+        while true {
+            try AgentScanContext.checkpoint()
+            switch sqlite3_step(statement) {
+            case SQLITE_DONE:
+                guard closedDatabase?.unchanged != false else { return [:] }
+                return results
+            case SQLITE_ROW:
+                let id = sqliteText(statement, 0)
+                guard ids.contains(id) else { continue }
+                guard seen.insert(id).inserted else { results.removeValue(forKey: id); continue }
+                results[id] = AntigravitySummary(
+                    title: normalizedTitleCandidate(sqliteText(statement, 1), excluding: id),
+                    preview: normalizedTitleCandidate(sqliteText(statement, 2), excluding: id),
+                    project: AntigravityStore.workspace(sqliteText(statement, 3)))
+            default: throw AgentSQLiteError.queryFailed
+            }
+        }
+    }
+}
+
+private extension AgentStorageScanEngine {
+    /// The CLI can index the default desktop store as well. Never borrow metadata
+    /// for a custom location or an ID with two possible owners.
+    mutating func applyAntigravitySummaries(in roots: [ScanScope]) throws {
+        let defaults: Set<String> = ["antigravity.sessions", "antigravity-cli.sessions"]
+        var owners: [String: Int] = [:]
+        for root in roots where defaults.contains(root.id) {
+            for id in sessionTargets[root.id, default: [:]].keys { owners[id, default: 0] += 1 }
+        }
+        var summaries: [String: [String: AntigravitySummary]] = [:]
+        for root in roots {
+            try AgentScanContext.checkpoint()
+            let name = "conversation_summaries.db"
+            guard let directory = AgentStoreDirectory(root.root), directory.hasFile(name),
+                  ["-wal", "-shm", "-journal"].allSatisfy({ suffix in
+                      var info = stat()
+                      return directory.hasFile(name + suffix) || (lstat(root.rootPath + "/" + name + suffix, &info) != 0 && errno == ENOENT)
+                  }) else { continue }
+            // A partial WAL set may require SQLite to create its missing peer.
+            guard directory.hasFile(name + "-wal") == directory.hasFile(name + "-shm"),
+                  !directory.hasFile(name + "-journal") else { continue }
+            let ids = defaults.contains(root.id) ? Set(owners.keys) : Set(sessionTargets[root.id, default: [:]].keys)
+            do {
+                let db = try ReadOnlyAgentSQLite(path: root.root.appending(path: name).path, interruptRegistry: interruptRegistry)
+                summaries[root.id] = try db.antigravitySummaries(matching: ids)
+            } catch is CancellationError { throw CancellationError() }
+            catch { continue } // An optional, locked or unsupported index must not hide measured files.
+        }
+        for root in roots {
+            guard let directory = AgentStoreDirectory(root.root) else { continue }
+            for (id, target) in sessionTargets[root.id, default: [:]] {
+                try AgentScanContext.checkpoint()
+                guard var family = families[target.familyID] else { continue }
+                let entry = summaries[root.id]?[id]
+                let siblingID = root.id == "antigravity.sessions" ? "antigravity-cli.sessions" : "antigravity.sessions"
+                var sibling: AntigravitySummary?
+                if defaults.contains(root.id), owners[id] == 1, let candidate = summaries[siblingID]?[id],
+                   let peer = roots.first(where: { $0.id == siblingID }), let other = AgentStoreDirectory(peer.root),
+                   !AntigravityStore.hasLocalEvidence(id, in: other) { sibling = candidate }
+                family.project = entry?.project ?? sibling?.project ?? AgentStorageProjectResolver.nonProjectDirectoryName
+                if let title = entry?.title ?? sibling?.title {
+                    family.title = title
+                    family.titleSource = .title
+                } else if let preview = entry?.preview ?? sibling?.preview {
+                    family.title = preview
+                    family.titleSource = .preview
+                } else if let summary = normalizedTitleCandidate(AntigravityStore.taskSummary(id, directory: directory), excluding: id) {
+                    family.title = summary
+                    family.titleSource = .taskSummary
+                } else {
+                    family.titleSource = .file
+                }
+                families[target.familyID] = family
+            }
+        }
+    }
 }

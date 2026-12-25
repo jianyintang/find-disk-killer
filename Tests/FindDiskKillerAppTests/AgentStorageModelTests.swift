@@ -1289,7 +1289,7 @@ private actor DetailScanProbe {
 
 @MainActor
 @Test func agentStorageMapDetailPauseSurvivesNavigationAndStopReleasesWaitingWorker() async throws {
-    for provider in [AgentStorageProvider.codex, .claude, .openCode, .gemini, .pi] {
+    for provider in AgentStorageProvider.conversationProviders {
         #expect(provider.supportsBatchCleanup)
         #expect(provider.storageSourceID.agentStorageProvider == provider)
     }
@@ -1720,4 +1720,98 @@ private func agentStorageCanonicalPath(_ url: URL) -> String {
         }
     }
     print("FDK_UI_PERF chat_10000 full_query_ms=\(cold.sorted()[cold.count / 2]) cached_expansion_ms=\(warm.sorted()[warm.count / 2])")
+}
+
+@Test func antigravitySearchUsesVerifiedLabelsAndProtectsPrivateMetadata() throws {
+    let family = AgentStorageThreadFamily(id: "verified", provider: .antigravity, sourceID: "test",
+        nativeThreadID: "12345678-1234-4abc-8234-789012345678", title: "Workspace overview", project: "Orchid",
+        updatedAt: Date(), isArchived: false, mainAllocatedBytes: 4096, subagentAllocatedBytes: 0,
+        familyOtherAllocatedBytes: 0, artifactCount: 1, path: "/sample/conversations/example.db", subagents: [],
+        composition: [.conversation: 4096], sourceKind: .localChats, sourcePath: "/sample/migrated", titleSource: .preview)
+    let dataset = AgentStorageProviderDataset(provider: .antigravity, families: [family], globalItems: [], unattributedItems: [])
+    func rows(_ query: String, hidden: Bool) throws -> [AgentStorageChatRow] {
+        let result = try AgentStorageProjectionEngine.project(AgentStorageProjectionRequest(
+            scope: .chats, dataset: dataset, scannedAt: Date(), archiveFilter: .all, timeRange: .all,
+            selectedProject: nil, selectedGlobalCategory: nil, selectedUnattributedReason: nil, query: query,
+            hidesPrivateDetails: hidden, expandedFamilies: [], chatPageIndex: 0, chatPageSize: 50,
+            chatSortRules: [], globalSortRules: [], unattributedSortRules: [], usesMockTitles: false))
+        guard case .chats(let matches, _, _, _) = result.content else { return [] }
+        return matches
+    }
+    for query in ["Orchid", "Workspace overview", "migrated", "Antigravity CLI"] {
+        #expect(try rows(query, hidden: false).first?.subtitle.contains("Orchid") == true)
+        #expect(try rows(query, hidden: true).isEmpty)
+    }
+    #expect(try rows("12345678", hidden: false).count == 1)
+    let hidden = try #require(rows("", hidden: true).first)
+    #expect(!hidden.subtitle.contains("Orchid"))
+    #expect(!hidden.subtitle.contains("12345678"))
+    #expect(!hidden.title.contains(family.title))
+}
+
+@MainActor @Test func googleStorageSuccessiveDetailRefreshReconcilesSharedLinksAndUnlink() async throws {
+    let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let id = UUID().uuidString
+    let root = home.appending(path: ".gemini/antigravity")
+    let history = home.appending(path: ".gemini/history")
+    let artifacts = root.appending(path: "brain/" + id)
+    for folder in [root.appending(path: "conversations"), artifacts, history] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    let original = root.appending(path: "conversations/" + id + ".pb")
+    let link = history.appending(path: "shared")
+    try Data(repeating: 1, count: 8192).write(to: original)
+    try FileManager.default.linkItem(at: original, to: link)
+    let suite = "googleStorage." + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = AgentStorageModel(defaults: defaults, cacheURL: nil,
+        locationRepository: AgentDataLocationRepository(defaults: defaults, homeDirectory: home, environment: [:]))
+    for provider in [AgentStorageProvider.antigravity, .gemini] {
+        model.startAnalysis(provider: provider)
+        try await waitUntil { model.reanalyzingProviders.isEmpty }
+    }
+    let combined = try #require(model.snapshot)
+    #expect(combined.crossAgentSharedBytes == 8192)
+    #expect(combined.totalBytes == 8192)
+    try FileManager.default.removeItem(at: link)
+    model.startAnalysis(provider: .gemini)
+    try await waitUntil { model.reanalyzingProviders.isEmpty }
+    let refreshed = try #require(model.snapshot)
+    #expect(refreshed.crossAgentSharedBytes == 0)
+    #expect(refreshed.totalBytes == 8192)
+    #expect(refreshed.families.count == 1)
+    #expect(refreshed.coverage.measuredBytes == refreshed.totalBytes)
+}
+
+@Test func allConversationAgentsRespectPageFilterAndCleanupSelection() throws {
+    let date = Date()
+    #expect(Set(AgentStorageProvider.conversationProviders) == [.codex, .claude, .openCode, .pi, .gemini, .antigravity, .ollama])
+    for provider in AgentStorageProvider.conversationProviders {
+        let families = (0..<6).map { index -> AgentStorageThreadFamily in
+            let id = "session-\(index)"
+            let item = AgentStorageCleanupArtifact(path: id, allocatedBytes: 2048, device: 1, inode: UInt64(index),
+                logicalBytes: 512, blocks: 4, modifiedSeconds: 100, modifiedNanoseconds: 0, category: .conversation)
+            return AgentStorageThreadFamily(id: id, provider: provider, sourceID: provider == .ollama ? "ollama.desktop" : "store",
+                nativeThreadID: id, title: index < 4 ? "match" : "other", project: "Unit", updatedAt: date, isArchived: false,
+                mainAllocatedBytes: 2048, subagentAllocatedBytes: 0, familyOtherAllocatedBytes: 0, artifactCount: 1,
+                path: nil, subagents: [], composition: [.conversation: 2048], cleanupArtifacts: provider.usesTranscriptTrash ? [item] : [], sourceKind: .localChats)
+        }
+        let dataset = AgentStorageProviderDataset(provider: provider, families: families, globalItems: [], unattributedItems: [])
+        var selected = Set<String>()
+        for page in 0...1 {
+            let result = try AgentStorageProjectionEngine.project(AgentStorageProjectionRequest(
+                scope: .chats, dataset: dataset, scannedAt: date, archiveFilter: .all, timeRange: .all,
+                selectedProject: nil, selectedGlobalCategory: nil, selectedUnattributedReason: nil, query: "match",
+                hidesPrivateDetails: false, expandedFamilies: [], chatPageIndex: page, chatPageSize: 2,
+                chatSortRules: [], globalSortRules: [], unattributedSortRules: [], usesMockTitles: false))
+            guard case .chats(let rows, let summary, _, _) = result.content else { Issue.record("Expected chats"); continue }
+            let ids = AgentStorageBatchSelectionEngine.pageFamilyIDs(in: rows)
+            #expect(ids.count == 2)
+            #expect(summary.selectableIDs == Set(families.prefix(4).map(\.id)))
+            selected = AgentStorageBatchSelectionEngine.togglingCurrentPage(selectedIDs: selected, pageFamilyIDs: ids)
+        }
+        #expect(selected == Set(families.prefix(4).map(\.id)))
+    }
 }

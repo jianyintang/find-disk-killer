@@ -80,6 +80,8 @@ Start a time-bounded folder or file trace explicitly. The trace reports requeste
 
 AI Storage is explicit and reviewable. Codex and Claude data is measured only after you ask for analysis, attributed where the provider exposes a reliable identity, and never deleted by guessing from a path or writing directly to a database. Active or changed sessions remain protected.
 
+For local Antigravity chats you can review multiple desktop and CLI records and move their standalone files to Trash. For compatible Ollama desktop databases you can permanently remove selected conversations and their dependent rows after quitting Ollama. See [local chat review](PRIVACY.md#local-chat-review) for the exact scope.
+
 ## Measurements stay honest
 
 FindDiskKiller keeps measurements with different meanings separate:

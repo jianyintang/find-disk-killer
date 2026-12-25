@@ -1893,7 +1893,7 @@
 "查看追踪组件" = "View Trace Component";
 "选择并清理" = "Select and clean up";
 "直接在当前列表中选择聊天" = "Select chats directly in the current list";
-"已选 %d 项" = "%d Selected";
+"已选 %d 项" = "%d selected";
 "清理计划" = "Cleanup plan";
 "直接勾选左侧聊天，无需再次选择" = "Check chats on the left; no second selection step is required.";
 "选择要清理的聊天" = "Select Chats to Clean";
@@ -2437,3 +2437,15 @@
 "关闭额外动效，减少资源占用" = "Reduce motion and resource use";
 "保留操作反馈和图表的平滑过渡" = "Keep interaction feedback and smooth chart transitions";
 "启用图表过渡、图标动效和数字滚动" = "Animate charts, icons and changing numbers";
+"按会话 ID 统计本地记录和关联产物。共享缓存与项目数据请在原工具中核对。" = "Local records and related files are grouped by conversation ID. Review shared caches and project data in Antigravity.";
+"会话摘要" = "Chat preview";
+"任务摘要" = "Task summary";
+"仅检测到辅助数据，未找到本地会话目录。" = "Only supporting data was found. No local conversation folder was detected.";
+"最终提交前会再次核验活动状态和清理范围。" = "Activity and scope are checked again before cleanup.";
+"不支持此版本的会话数据库" = "Unsupported chat database version";
+"数据库未更新，请重新分析" = "Database unchanged. Analyze again.";
+"永久删除本地会话" = "Permanently delete local chats";
+"只移动所选会话文件。关联产物、共享索引和云端记录保留。清空废纸篓后才会释放空间。" = "Only the selected chat files move to Trash. Related files, shared indexes and cloud history stay in place. Empty Trash to free space.";
+"永久删除所选会话、消息和库内附件。外部图片和模型保留。请先退出 Ollama。此操作不可撤销。" = "Permanently deletes the selected chats, messages and attachments in the database. External images and models are kept. Quit Ollama first. This cannot be undone.";
+"请退出 Ollama 后重新分析" = "Quit Ollama and analyze again";
+"仅分析。请退出 Antigravity 后重新分析，或在原工具中管理此会话。" = "Read only. Quit Antigravity and analyze again, or manage this chat there.";

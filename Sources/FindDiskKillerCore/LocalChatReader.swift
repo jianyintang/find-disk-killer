@@ -209,15 +209,39 @@ struct LocalChatReader {
 
 /// Re-read identities from the provider's session store. No paths from a message or fork are actionable.
 public enum LocalTranscriptScope {
-    private static func resolved(_ path: String) -> String? {
+    static func resolved(_ path: String) -> String? {
         guard let pointer = realpath(path, nil) else { return nil }
         defer { free(pointer) }
         return String(validatingCString: pointer)
     }
 
+    static func defaultGeminiPath(home: URL) -> String? {
+        resolved(home.path).map { URL(fileURLWithPath: $0).appending(path: ".gemini/tmp").path }
+    }
+
     public static func isCanonical(_ path: String) -> Bool { resolved(path) == path }
 
     public static func matches(_ family: AgentStorageThreadFamily, home: URL = StorageReadScope.home) -> Bool {
+        if family.provider == .antigravity {
+            guard family.sourceKind == .localChats, family.subagents.isEmpty,
+                  let homePath = resolved(home.path), let root = family.sourcePath,
+                  let main = family.path, family.cleanupArtifacts.count == 1,
+                  let file = family.cleanupArtifacts.first, file.category == .conversation, file.path == main,
+                  isCanonical(main), let directory = AgentStoreDirectory(URL(fileURLWithPath: root)) else { return false }
+            let cli = main.hasSuffix(".db")
+            let store = cli ? "antigravity-cli" : "antigravity"
+            let id = family.nativeThreadID
+            let name = id + (cli ? ".db" : ".pb")
+            guard root == URL(fileURLWithPath: homePath).appending(path: ".gemini/" + store).path,
+                  family.sourceID == store + ".sessions", UUID(uuidString: id) != nil,
+                  let chat = AntigravityStore.record(name, in: directory), chat.url.path == main,
+                  let value = directory.entry("conversations/" + name, type: S_IFREG),
+                  value.st_uid == geteuid(), value.st_nlink == 1 else { return false }
+            var sibling = stat()
+            let other = root + "/conversations/" + id + (cli ? ".pb" : ".db")
+            guard lstat(other, &sibling) != 0, errno == ENOENT else { return false }
+            return !cli || AgentStoreDirectory.hasNoSidecars(main)
+        }
         guard family.provider.usesTranscriptTrash, family.sourceKind == .localChats,
               let path = family.sourcePath, let main = family.path,
               UUID(uuidString: family.nativeThreadID) != nil,

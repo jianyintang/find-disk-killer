@@ -52,6 +52,19 @@ Each source retains up to 2,400 samples. Recording a complete scan of that
 source discards samples older than 32 days. These comparisons are independent
 of the optional live monitoring history. The app does not upload this data.
 
+### Local chat review
+
+Antigravity labels may come from a local title, index preview or task summary.
+The app does not request a generated title from an online service. Review
+lists show which conversations are selected before any change is made.
+
+For Antigravity, only the selected, independently stored local conversation
+files move to Trash. Work products, shared indexes and cloud history stay in
+place. For compatible Ollama desktop stores, confirming permanent deletion
+removes the selected chats, messages and related database rows in one local
+transaction. Separate images and model files remain. Neither operation counts
+as immediate disk space recovery.
+
 ## Permissions and the Trace Component
 
 Basic monitoring does not request administrator approval. When you explicitly

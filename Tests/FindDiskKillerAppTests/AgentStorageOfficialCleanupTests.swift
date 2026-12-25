@@ -1,3 +1,4 @@
+import SQLite3
 import Darwin
 import Foundation
 import Testing
@@ -958,4 +959,192 @@ private extension UInt64 {
     try Data().write(to: childDir.appending(path: "new.jsonl"))
     #expect(!LocalTranscriptScope.matches(family, home: home))
     #expect(await adapter.delete(family) == .skipped("文件身份已变化"))
+}
+
+private struct LocalCleanupFixture {
+    let home: URL
+    init() throws {
+        let root = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory
+        home = root.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    }
+    func remove() { try? FileManager.default.removeItem(at: home) }
+    var coordinator: AgentStorageCleanupCoordinator {
+        AgentStorageCleanupCoordinator(activityInspector: FakeActivityInspector(hasWriter: false), transcript: .init(home: home) { url in
+            let target = home.appending(path: "trash-" + url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: target)
+            return target
+        })
+    }
+    func scan(_ provider: AgentStorageProvider) async throws -> [AgentStorageThreadFamily] {
+        try await AgentStorageScanner(configuration: .init(homeDirectory: home, includesDesktopData: true, providers: [provider])).scan().families
+    }
+
+    func conversation(cli: Bool = false, id: String = UUID().uuidString) throws -> URL {
+        let root = home.appending(path: cli ? ".gemini/antigravity-cli" : ".gemini/antigravity")
+        let file = root.appending(path: "conversations/" + id + (cli ? ".db" : ".pb"))
+        let task = root.appending(path: "brain/" + id + "/task.md")
+        for url in [file, task] { try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        try Data("keep".utf8).write(to: task)
+        try Data(((cli ? "SQLite format 3\0" : "") + String(repeating: "a", count: 8192)).utf8).write(to: file)
+        return file
+    }
+}
+
+@Test func antigravityBatchMovesOnlySelectedFilesAndKeepsArtifacts() async throws {
+    let f = try LocalCleanupFixture()
+    defer { f.remove() }
+    let id = UUID().uuidString
+    let desktop = try f.conversation(id: id), cli = try f.conversation(cli: true, id: id), keep = try f.conversation()
+    let rows = try await f.scan(.antigravity)
+    #expect(rows.count == 3 && rows.allSatisfy(\.canRequestCleanup))
+    let selected = rows.filter { $0.nativeThreadID == id }
+    let review = AgentStorageCleanupReview(families: selected)
+    #expect(review.artifacts.count == 2 && review.retainedBytes > 0)
+    let coordinator = f.coordinator
+    let prepared = await coordinator.prepare(review)
+    #expect(prepared.map(\.availability) == [.ready, .ready])
+    let cancelled = await coordinator.execute(prepared, shouldCancel: { true }, didUpdate: { _ in })
+    #expect(cancelled.targets.allSatisfy { $0.outcome == .cancelled })
+    let result = await coordinator.execute(prepared, shouldCancel: { false }, didUpdate: { _ in })
+    #expect(result.succeededCount == 2 && result.measuredReleasedBytes == 0)
+    for file in [desktop, cli] {
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        let task = file.deletingLastPathComponent().deletingLastPathComponent().appending(path: "brain/" + id + "/task.md")
+        #expect(try String(contentsOf: task, encoding: .utf8) == "keep")
+    }
+    #expect(FileManager.default.fileExists(atPath: keep.path))
+    let after = try await f.scan(.antigravity)
+    #expect(after.count == 1 && after.first?.nativeThreadID != id)
+    let snapshot = try await AgentStorageScanner(configuration: .init(homeDirectory: f.home, providers: [.antigravity])).scan()
+    #expect(snapshot.sources.contains { $0.id == "antigravity-cli.sessions" && $0.allocatedBytes > 0 })
+}
+
+@Test func antigravityBatchRevalidatesSidecarsChangesAndAliases() async throws {
+    let f = try LocalCleanupFixture()
+    defer { f.remove() }
+    let first = try f.conversation(), second = try f.conversation(), db = try f.conversation(cli: true)
+    let link = try f.conversation()
+    let review = AgentStorageCleanupReview(families: try await f.scan(.antigravity))
+    let coordinator = f.coordinator
+    let targets = await coordinator.prepare(review)
+    #expect(targets.count == 4 && targets.allSatisfy { $0.availability == .ready })
+    try Data("changed".utf8).write(to: first)
+    try FileManager.default.linkItem(at: second, to: f.home.appending(path: "hard-link"))
+    try FileManager.default.removeItem(at: link)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: first)
+    try Data().write(to: URL(fileURLWithPath: db.path + "-wal"))
+    let result = await coordinator.execute(targets, shouldCancel: { false }, didUpdate: { _ in })
+    #expect(result.skippedCount == 4 && result.succeededCount == 0)
+    #expect([first, second, link, db].allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+}
+
+private extension LocalCleanupFixture {
+    func ollamaSQL(_ sql: String) throws {
+        let file = home.appending(path: "Library/Application Support/Ollama/db.sqlite")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var pointer: OpaquePointer?
+        #expect(sqlite3_open(file.path, &pointer) == SQLITE_OK)
+        let db = try #require(pointer)
+        defer { sqlite3_close(db) }
+        try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        var persist: Int32 = 0
+        #expect(sqlite3_file_control(db, "main", SQLITE_FCNTL_PERSIST_WAL, &persist) == SQLITE_OK)
+    }
+
+    func installOllama() throws {
+        try ollamaSQL("""
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE settings(id INTEGER PRIMARY KEY, schema_version INTEGER);
+        INSERT INTO settings VALUES(1,2);
+        CREATE TABLE chats(id TEXT PRIMARY KEY, title TEXT, created_at TIMESTAMP);
+        CREATE TABLE messages(id INTEGER PRIMARY KEY, chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
+            content TEXT, role TEXT, updated_at TIMESTAMP);
+        CREATE TABLE attachments(id INTEGER PRIMARY KEY, message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE);
+        CREATE TABLE tool_calls(id INTEGER PRIMARY KEY, message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE);
+        INSERT INTO chats VALUES('a', 'First', '2024-01-01'), ('A', 'Keep', '2024-01-02'), ('b', 'Third', '2024-01-03');
+        INSERT INTO messages VALUES(1,'a','abc','user','2024-01-01'), (2,'A','def','user','2024-01-02'), (3,'b','ghi','user','2024-01-03');
+        INSERT INTO attachments VALUES(1,1), (2,2), (3,3);
+        INSERT INTO tool_calls VALUES(1,1), (2,2), (3,3);
+        """)
+    }
+}
+
+@Test func ollamaBatchUsesExactIDsAndTransactionalCascades() async throws {
+    let f = try LocalCleanupFixture()
+    defer { f.remove() }
+    try f.installOllama()
+    let rows = try await f.scan(.ollama)
+    #expect(rows.count == 3 && rows.allSatisfy(\.canRequestCleanup))
+    let coordinator = f.coordinator
+    let review = AgentStorageCleanupReview(families: rows.filter { $0.nativeThreadID != "A" })
+    let targets = await coordinator.prepare(review)
+    #expect(targets.map(\.availability) == [.ready, .ready])
+    let result = await coordinator.execute(targets, shouldCancel: { false }, didUpdate: { _ in })
+    #expect(result.succeededCount == 2 && result.measuredReleasedBytes == 0)
+    let after = try await f.scan(.ollama)
+    #expect(after.map(\.nativeThreadID) == ["A"])
+    try f.ollamaSQL("""
+        CREATE TEMP TABLE assertions(flag INTEGER CHECK(flag=1));
+        INSERT INTO assertions SELECT count(*)=1 AND min(message_id)=2 FROM attachments;
+        INSERT INTO assertions SELECT count(*)=1 AND min(message_id)=2 FROM tool_calls;
+        INSERT INTO assertions SELECT count(*)=1 AND min(id)=2 FROM messages;
+        """)
+}
+
+@Test func ollamaBatchRejectsChangedStoresTriggersAndUnknownCascades() async throws {
+    for sql in ["CREATE TRIGGER unexpected AFTER DELETE ON chats BEGIN DELETE FROM messages; END;",
+                "CREATE TABLE extra(id TEXT REFERENCES chats(id) ON DELETE CASCADE);",
+                "UPDATE messages SET content='new' WHERE id=1;"] {
+        let f = try LocalCleanupFixture()
+        defer { f.remove() }
+        try f.installOllama()
+        let coordinator = f.coordinator
+        let original = try await f.scan(.ollama)
+        let targets = await coordinator.prepare(.init(families: original))
+        try f.ollamaSQL(sql)
+        let result = await coordinator.execute(targets, shouldCancel: { false }, didUpdate: { _ in })
+        #expect(result.succeededCount == 0)
+        let after = try await f.scan(.ollama)
+        #expect(after.count == 3)
+        if sql.hasPrefix("CREATE") {
+            let invalid = await coordinator.prepare(.init(families: after))
+            #expect(invalid.allSatisfy { $0.availability != .ready })
+        }
+    }
+}
+
+@Test func ollamaBatchRollsBackWhenIntegrityCheckFailsAfterDelete() async throws {
+    let f = try LocalCleanupFixture()
+    defer { f.remove() }
+    try f.installOllama()
+    try f.ollamaSQL("PRAGMA foreign_keys=OFF; INSERT INTO attachments VALUES(9,999);")
+    let coordinator = f.coordinator
+    let rows = try await f.scan(.ollama)
+    let targets = await coordinator.prepare(.init(families: Array(rows.prefix(2))))
+    #expect(targets.map(\.availability) == [.ready, .ready])
+    let result = await coordinator.execute(targets, shouldCancel: { false }, didUpdate: { _ in })
+    #expect(result.failedCount == 2)
+    let after = try await f.scan(.ollama)
+    #expect(after.map(\.nativeThreadID) == rows.map(\.nativeThreadID))
+    try f.ollamaSQL("""
+        CREATE TEMP TABLE assertions(flag INTEGER CHECK(flag=1));
+        INSERT INTO assertions SELECT count(*)=4 FROM attachments;
+        INSERT INTO assertions SELECT count(*)=3 FROM tool_calls;
+        INSERT INTO assertions SELECT count(*)=3 FROM messages;
+        """)
+}
+
+@Test func ollamaBatchRejectsLossyIdentifiersBeforeSelection() async throws {
+    for literal in ["CAST(X'610062' AS TEXT)", "CAST(X'61FF' AS TEXT)", "X'6162'", "'é'"] {
+        let f = try LocalCleanupFixture()
+        defer { f.remove() }
+        try f.installOllama()
+        try f.ollamaSQL("""
+            INSERT INTO chats VALUES(\(literal), 'Other', '2025-01-01'), ('e' || char(769), 'Duplicate', '2025-01-01');
+            INSERT INTO messages VALUES(4,\(literal),'other','user','2025-01-01'), (5,'e' || char(769),'new','user','2025-01-01');
+            """)
+        let rows = try await f.scan(.ollama)
+        #expect(!rows.contains { $0.canRequestCleanup })
+    }
 }

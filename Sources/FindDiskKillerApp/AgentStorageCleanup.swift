@@ -170,7 +170,7 @@ enum AgentStorageCleanupValidator {
                   return canonicalPath.hasPrefix(canonicalSource + "/")
               })
         else { return false }
-        if family.provider.usesTranscriptTrash { return family.sourceKind == .localChats }
+        if family.provider.usesTranscriptTrash || family.provider == .ollama { return family.sourceKind == .localChats }
         if family.provider == .claude {
             return canonicalMain.contains(family.nativeThreadID)
                 && family.projectPath?.hasPrefix("/") == true
@@ -191,10 +191,13 @@ enum AgentStorageCleanupValidator {
 
     static func deletionScopeMatchesSnapshot(
         _ family: AgentStorageThreadFamily,
-        artifacts: [AgentStorageCleanupArtifact]
+        artifacts: [AgentStorageCleanupArtifact], home: URL = StorageReadScope.home
     ) -> Bool {
+        if family.provider == .ollama {
+            return artifacts.isEmpty && family.ollamaSnapshot?.matches(family, home: home) == true
+        }
         if family.provider.usesTranscriptTrash {
-            return artifacts == family.cleanupArtifacts && LocalTranscriptScope.matches(family)
+            return artifacts == family.cleanupArtifacts && LocalTranscriptScope.matches(family, home: home)
         }
         if family.provider == .openCode {
             guard family.sourceKind == .openCode,
@@ -323,6 +326,9 @@ struct AgentStorageLsofActivityInspector: AgentStorageCleanupActivityInspecting 
         family: AgentStorageThreadFamily,
         artifacts: [AgentStorageCleanupArtifact]
     ) async throws -> Bool {
+        if family.provider == .ollama, let databasePath = family.path {
+            return try await hasOpenHandle(for: [databasePath])
+        }
         if family.provider == .openCode, let databasePath = family.path {
             guard OpenCodeSessionSchema.verified(family) != nil else { return true }
             return try await hasOpenHandle(for: [databasePath])
@@ -474,6 +480,7 @@ actor AgentStorageCleanupCoordinator {
     private let claude: any AgentStorageCleanupCapabilityProviding
     private let openCode: any AgentStorageCleanupCapabilityProviding
     private let activityInspector: any AgentStorageCleanupActivityInspecting
+    private let transcript: LocalTranscriptTrashAdapter
     private let previewOnly: Bool
     private var capabilityCache: [String: AgentStorageCleanupAvailability] = [:]
 
@@ -482,8 +489,10 @@ actor AgentStorageCleanupCoordinator {
         claude: any AgentStorageCleanupCapabilityProviding = ClaudeSDKCleanupAdapter(),
         openCode: any AgentStorageCleanupCapabilityProviding = OpenCodeCLIAdapter(),
         activityInspector: any AgentStorageCleanupActivityInspecting = AgentStorageLsofActivityInspector(),
+        transcript: LocalTranscriptTrashAdapter = LocalTranscriptTrashAdapter(),
         previewOnly: Bool = false
     ) {
+        self.transcript = transcript
         self.codex = codex
         self.claude = claude
         self.openCode = openCode
@@ -508,6 +517,7 @@ actor AgentStorageCleanupCoordinator {
         // large selections while delivering the first change and the final state.
         let stride = max(1, targets.count / 24)
         let isPreview = previewOnly
+        let home = transcript.home
         let validationIndices = Array(targets.indices)
         await withTaskGroup(of: (Int, Bool).self) { group in
             var iterator = validationIndices.makeIterator()
@@ -519,7 +529,7 @@ actor AgentStorageCleanupCoordinator {
                         && target.immediateArtifacts.allSatisfy(AgentStorageCleanupValidator.isStillEligible)
                         && AgentStorageCleanupValidator.deletionScopeMatchesSnapshot(
                             target.family,
-                            artifacts: target.immediateArtifacts
+                            artifacts: target.immediateArtifacts, home: home
                         )
                     return (index, isValid)
                 }
@@ -532,7 +542,11 @@ actor AgentStorageCleanupCoordinator {
             while let (index, isValid) = await group.next() {
                 if Task.isCancelled { group.cancelAll(); break }
                 if !isValid || isPreview {
-                    targets[index].availability = isValid ? .preview : .changed
+                    if targets[index].family.provider == .ollama && targets[index].family.ollamaSnapshot == nil {
+                        targets[index].availability = .unsupported("请退出 Ollama 后重新分析")
+                    } else {
+                        targets[index].availability = isValid ? .preview : .changed
+                    }
                     changed += 1
                     if changed == 1 || changed.isMultiple(of: stride) { await didUpdate(targets) }
                 }
@@ -555,7 +569,21 @@ actor AgentStorageCleanupCoordinator {
         for (key, representativeIndex) in representativeByCapabilityKey {
             guard !Task.isCancelled else { return targets }
             let availability: AgentStorageCleanupAvailability
-            if let cached = capabilityCache[key] {
+            if targets[representativeIndex].family.provider == .ollama {
+                let family = targets[representativeIndex].family
+                if (try? await activityInspector.isActive(family: family, artifacts: [])) != false {
+                    availability = .active
+                } else if family.ollamaSnapshot?.supportsDeletion(home: home) == true {
+                    availability = .ready
+                } else {
+                    availability = .unsupported("不支持此版本的会话数据库")
+                }
+                for index in targets.indices where targets[index].availability == .checking && capabilityKey(for: targets[index].family) == key {
+                    targets[index].availability = availability
+                }
+                await didUpdate(targets)
+                continue
+            } else if let cached = capabilityCache[key] {
                 availability = cached
             } else {
                 let family = targets[representativeIndex].family
@@ -644,8 +672,31 @@ actor AgentStorageCleanupCoordinator {
                 await didUpdate(targets)
                 break
             }
+            guard targets[index].outcome == nil else { continue }
             guard targets[index].availability == .ready else {
                 targets[index].outcome = .skipped(skipReason(targets[index].availability))
+                await didUpdate(targets)
+                continue
+            }
+            if targets[index].family.provider == .ollama {
+                // A single transaction per shared store. A successful first delete would
+                // otherwise invalidate the file signature for every remaining selection.
+                let family = targets[index].family
+                let batch = targets.indices.filter {
+                    targets[$0].availability == .ready && targets[$0].family.provider == .ollama
+                        && targets[$0].family.path == family.path && targets[$0].outcome == nil
+                }
+                let outcome: AgentStorageCleanupOutcome
+                if (try? await activityInspector.isActive(family: family, artifacts: [])) != false {
+                    outcome = Task.isCancelled ? .cancelled : .skipped("聊天仍在活动")
+                } else if await shouldCancel() {
+                    outcome = .cancelled
+                } else if family.ollamaSnapshot?.delete(batch.map({ targets[$0].family }), home: transcript.home) == true {
+                    outcome = .succeeded
+                } else {
+                    outcome = Task.isCancelled ? .cancelled : .failed("数据库未更新，请重新分析")
+                }
+                for i in batch { targets[i].outcome = outcome }
                 await didUpdate(targets)
                 continue
             }
@@ -654,7 +705,7 @@ actor AgentStorageCleanupCoordinator {
                   artifacts.allSatisfy(AgentStorageCleanupValidator.isStillEligible),
                   AgentStorageCleanupValidator.deletionScopeMatchesSnapshot(
                     targets[index].family,
-                    artifacts: artifacts
+                    artifacts: artifacts, home: transcript.home
                   )
             else {
                 targets[index].outcome = .skipped("文件身份已变化")
@@ -691,7 +742,7 @@ actor AgentStorageCleanupCoordinator {
         case .codex: codex
         case .claude: claude
         case .openCode: openCode
-        case .pi, .gemini: LocalTranscriptTrashAdapter()
+        case .pi, .gemini, .antigravity: transcript
         case .ollama, .lmStudio, .huggingFace: ReadOnlyChatAdapter()
         }
     }
@@ -747,6 +798,7 @@ final class AgentStorageCleanupSession: ObservableObject, Identifiable {
     @Published var result: AgentStorageCleanupResult?
     private let coordinator: AgentStorageCleanupCoordinator
     private var cancellationRequested = false
+    private var submission: Task<AgentStorageCleanupResult, Never>?
 
     init(
         review: AgentStorageCleanupReview,
@@ -816,16 +868,25 @@ final class AgentStorageCleanupSession: ObservableObject, Identifiable {
         guard !StorageReadScope.isReadOnly, phase == .ready, readyCount > 0 else { return }
         cancellationRequested = false
         phase = .deleting
-        result = await coordinator.execute(
-            targets,
-            shouldCancel: { [weak self] in await MainActor.run { self?.cancellationRequested ?? true } },
-            didUpdate: { [weak self] updated in await MainActor.run { self?.targets = updated } }
-        )
+        let task = Task { [coordinator, targets] in
+            await coordinator.execute(
+                targets,
+                shouldCancel: { [weak self] in await MainActor.run { self?.cancellationRequested ?? true } },
+                didUpdate: { [weak self] updated in await MainActor.run { self?.targets = updated } }
+            )
+        }
+        submission = task
+        result = await task.value
+        submission = nil
         if let result { targets = result.targets }
         phase = .finished
     }
 
-    func cancelRemaining() { cancellationRequested = true }
+    func cancelRemaining() {
+        cancellationRequested = true
+        // The other adapters can only cancel between irreversible submissions.
+        if review.families.first?.provider == .ollama { submission?.cancel() }
+    }
 
     var canRedetectCodexRuntime: Bool {
         targets.contains { target in
@@ -946,14 +1007,30 @@ struct AgentStorageCleanupReviewView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var safetyTitle: String {
+        if session.movesToTrash { return L10n.text("移到废纸篓") }
+        return L10n.text(session.review.families.first?.provider == .ollama ? "永久删除本地会话" : "由官方接口永久删除")
+    }
+
+    private var safetyDetail: String {
+        switch session.review.families.first?.provider {
+        case .antigravity:
+            L10n.text("只移动所选会话文件。关联产物、共享索引和云端记录保留。清空废纸篓后才会释放空间。")
+        case .ollama:
+            L10n.text("永久删除所选会话、消息和库内附件。外部图片和模型保留。请先退出 Ollama。此操作不可撤销。")
+        default:
+            L10n.text(session.movesToTrash
+                ? "仅移动所选对话及其子对话的记录。共享数据保留，清空废纸篓后才会释放空间。"
+                : "将同时永久删除所选对话的子对话。活动中或已变更的对话会跳过，此操作不可撤销。")
+        }
+    }
+
     private var safetyNote: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 4) {
-                Text(L10n.text(session.movesToTrash ? "移到废纸篓" : "由官方接口永久删除")).font(.callout.weight(.semibold))
-                Text(L10n.text(session.movesToTrash
-                    ? "仅移动所选对话及其子对话的记录。共享数据保留，清空废纸篓后才会释放空间。"
-                    : "将同时永久删除所选对话的子对话。活动中或已变更的对话会跳过，此操作不可撤销。"))
+                Text(safetyTitle).font(.callout.weight(.semibold))
+                Text(safetyDetail)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -992,8 +1069,8 @@ struct AgentStorageCleanupReviewView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(AgentStorageProjectionEngine.visibleFamilyTitle(target.family, hidesPrivateDetails: privacy,
                                                                      usesMockTitles: usesMockTitles)).lineLimit(1)
-                Text(privacy ? target.family.provider.displayName : localizedAgentStorageProjectName(target.family.project))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(privacy ? target.family.provider.displayName : target.family.conversationSubtitle)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 12)
             if target.family.sourceKind == .claudeDesktop
@@ -1086,7 +1163,12 @@ struct AgentStorageCleanupReviewView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
-            if session.phase == .deleting {
+            if StorageReadScope.isReadOnly {
+                Button(L10n.text("关闭"), action: close)
+                    .buttonStyle(AppActionButtonStyle(kind: .primary, size: .large))
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("agent-close-cleanup-preview")
+            } else if session.phase == .deleting {
                 Button(L10n.text("取消剩余任务")) { session.cancelRemaining() }
                     .buttonStyle(AppActionButtonStyle(kind: .secondary, size: .large))
             } else if session.phase == .finished {
@@ -1108,7 +1190,7 @@ struct AgentStorageCleanupReviewView: View {
                 Button(L10n.text("取消"), action: close)
                     .buttonStyle(AppActionButtonStyle(kind: .secondary, size: .large))
                     .keyboardShortcut(.cancelAction)
-                if !StorageReadScope.isReadOnly, session.phase == .ready, session.canRedetectCodexRuntime {
+                if session.phase == .ready, session.canRedetectCodexRuntime {
                     Button {
                         Task { await session.redetect() }
                     } label: {

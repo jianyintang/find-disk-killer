@@ -1895,7 +1895,7 @@
 "查看追踪组件" = "Voir composant de trace";
 "选择并清理" = "Sélectionner et nettoyer";
 "直接在当前列表中选择聊天" = "Sélectionnez directement la conversation dans la liste actuelle.";
-"已选 %d 项" = "%d Selected";
+"已选 %d 项" = "Sélection (%d)";
 "清理计划" = "Plan de nettoyage";
 "直接勾选左侧聊天，无需再次选择" = "Veuillez cocher directement la case correspondante dans la conversation, sans avoir besoin de choisir à nouveau.";
 "选择要清理的聊天" = "Select Chats to Clean";
@@ -2439,3 +2439,15 @@
 "关闭额外动效，减少资源占用" = "Réduit les animations et la consommation de ressources";
 "保留操作反馈和图表的平滑过渡" = "Conserve les retours visuels et les transitions fluides des graphiques";
 "启用图表过渡、图标动效和数字滚动" = "Anime les graphiques, les icônes et les changements de valeurs";
+"按会话 ID 统计本地记录和关联产物。共享缓存与项目数据请在原工具中核对。" = "Les données locales et les fichiers associés sont regroupés par identifiant de discussion. Vérifiez les caches partagés et les données de projet dans Antigravity.";
+"会话摘要" = "Aperçu";
+"任务摘要" = "Résumé de tâche";
+"仅检测到辅助数据，未找到本地会话目录。" = "Seules des données annexes ont été détectées. Aucun dossier de discussions local trouvé.";
+"最终提交前会再次核验活动状态和清理范围。" = "L’activité et les éléments à supprimer seront vérifiés à nouveau.";
+"不支持此版本的会话数据库" = "Version de la base de données de discussions non prise en charge";
+"数据库未更新，请重新分析" = "Base de données inchangée. Relancez l’analyse.";
+"永久删除本地会话" = "Supprimer définitivement les discussions locales";
+"只移动所选会话文件。关联产物、共享索引和云端记录保留。清空废纸篓后才会释放空间。" = "Seuls les fichiers des discussions sélectionnées sont déplacés. Les fichiers associés, index partagés et historiques en ligne sont conservés. Videz la corbeille pour libérer de l’espace.";
+"永久删除所选会话、消息和库内附件。外部图片和模型保留。请先退出 Ollama。此操作不可撤销。" = "Les discussions sélectionnées, leurs messages et pièces jointes en base seront définitivement supprimés. Les images externes et les modèles sont conservés. Quittez d’abord Ollama. Cette action est irréversible.";
+"请退出 Ollama 后重新分析" = "Quittez Ollama et relancez l’analyse";
+"仅分析。请退出 Antigravity 后重新分析，或在原工具中管理此会话。" = "Lecture seule. Quittez Antigravity et relancez l’analyse ou gérez la discussion dans l’application.";

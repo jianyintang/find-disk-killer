@@ -8,6 +8,38 @@ func localizedAgentStorageProjectName(_ project: String) -> String {
     project == agentStorageNonProjectDirectoryName ? L10n.text(project) : project
 }
 
+extension AgentStorageThreadFamily {
+    var displayTitle: String {
+        guard titleSource == .file else { return title }
+        return L10n.text("会话文件") + " · " + L10n.date(updatedAt, date: .abbreviated, time: .shortened)
+    }
+
+    var conversationSubtitle: String {
+        let projectLabel = localizedAgentStorageProjectName(project)
+        if provider == .ollama { return provider.displayName + " · " + String(nativeThreadID.prefix(12)) }
+        guard provider == .antigravity else { return [provider.displayName, projectLabel].filter { !$0.isEmpty }.joined(separator: " · ") }
+        var parts = [path?.hasSuffix(".db") == true ? "Antigravity CLI" : "Antigravity"]
+        if project != agentStorageNonProjectDirectoryName, !project.isEmpty { parts.append(projectLabel) }
+        if titleSource == .preview { parts.append(L10n.text("会话摘要")) }
+        if titleSource == .taskSummary { parts.append(L10n.text("任务摘要")) }
+        parts.append(String(nativeThreadID.prefix(8)))
+        return parts.joined(separator: " · ")
+    }
+}
+
+private func googleLocationArtwork(_ name: String) -> InstrumentGlyph {
+    switch AgentSupportPurpose(rawValue: name) {
+    case .history: .history
+    case .configuration: .preferences
+    case .cache: .archive
+    case .editor: .applications
+    case .extensions: .package
+    case .logs: .document
+    case .profile: .folder
+    case nil: name == "Antigravity" ? .conversations : .terminal
+    }
+}
+
 enum AgentStorageScope: String, CaseIterable, Identifiable, Sendable {
     case chats = "聊天"
     case global = "全局"
@@ -335,7 +367,7 @@ enum AgentStorageBatchSelectionEngine {
     }
 
     static func pageFamilyIDs(in rows: [AgentStorageChatRow]) -> Set<String> {
-        Set(rows.lazy.filter(\.isFamily).map(\.familyID))
+        Set(rows.lazy.filter { $0.isFamily && $0.canRequestCleanup }.map(\.familyID))
     }
 
     static func pageSelectionState(
@@ -672,7 +704,9 @@ enum AgentStorageProjectionEngine {
             return family.provider.displayName.localizedCaseInsensitiveContains(request.query)
                 || family.nativeThreadID.localizedCaseInsensitiveContains(request.query)
         }
-        return family.project.localizedCaseInsensitiveContains(request.query)
+        return family.conversationSubtitle.localizedCaseInsensitiveContains(request.query)
+            || family.sourcePath?.localizedCaseInsensitiveContains(request.query) == true
+            || family.project.localizedCaseInsensitiveContains(request.query)
             || family.nativeThreadID.localizedCaseInsensitiveContains(request.query)
     }
 
@@ -759,7 +793,7 @@ enum AgentStorageProjectionEngine {
                 isSubagent: false
             )
         }
-        guard hidesPrivateDetails else { return family.title }
+        guard hidesPrivateDetails else { return family.displayTitle }
         return "\(family.provider.displayName) \(L10n.text("聊天")) · \(L10n.date(family.updatedAt, date: .abbreviated, time: .omitted))"
     }
 
@@ -929,12 +963,12 @@ struct AgentStorageView: View {
     }
 
     private var analysisAction: (() -> Void)? {
-        guard allowsAnalysisActions else { return nil }
+        guard allowsAnalysisActions, canAnalyzeConversations else { return nil }
         return startSelection
     }
 
     private var refreshAction: (() -> Void)? {
-        guard allowsAnalysisActions else { return nil }
+        guard allowsAnalysisActions, canAnalyzeConversations else { return nil }
         return {
             if !analyzingSelection { startSelection() }
             else if let initialProvider { model.stopDetail(initialProvider) }
@@ -943,7 +977,7 @@ struct AgentStorageView: View {
     }
 
     private var cleanupReanalysisAction: (() -> Void)? {
-        guard allowsAnalysisActions else { return nil }
+        guard allowsAnalysisActions, canAnalyzeConversations else { return nil }
         return {
             cleanupCompletion = nil
             startSelection()
@@ -1019,6 +1053,7 @@ struct AgentStorageView: View {
         .onChange(of: globalSortOrder) { _, _ in scheduleProjection() }
         .onChange(of: unattributedSortOrder) { _, _ in scheduleProjection() }
         .onAppear {
+            if isCleanupReviewUpdating { scheduleCleanupReview() }
             if needsIndexResume {
                 needsIndexResume = false
                 scheduleSnapshotIndex(model.snapshot)
@@ -1076,11 +1111,27 @@ struct AgentStorageView: View {
 
     private var hasConversationData: Bool {
         guard let initialProvider else { return false }
-        return model.snapshot?.dataset(for: initialProvider) != nil
+        return model.snapshot?.providers.contains(where: {
+            $0.provider == initialProvider && $0.supportStatus != .notInstalled && $0.supportStatus != .noConversationSource
+        }) == true && model.snapshot?.dataset(for: initialProvider) != nil
+    }
+
+    private var geminiIsReadOnly: Bool {
+        selectedProvider == .gemini && !selectedProviderSources.contains {
+            $0.kind == .localChats && $0.discoverySource == .officialDefault && $0.configuredPath == $0.resolvedPath
+        }
+    }
+
+    private var canAnalyzeConversations: Bool {
+        guard initialProvider == .antigravity || initialProvider == .gemini else { return true }
+        if let components = measuredResult?.components, !components.isEmpty {
+            return components.contains { AgentSupportPurpose(rawValue: $0.rootDisplayName) == nil }
+        }
+        return selectedProviderSources.isEmpty || selectedProviderSources.contains(where: \.isSessionSource)
     }
 
     private var showsUsage: Bool {
-        initialProvider != nil && providerExitAction != nil && cleanupCompletion == nil && (showUsage || !hasConversationData)
+        initialProvider != nil && providerExitAction != nil && cleanupCompletion == nil && (showUsage || !hasConversationData || !canAnalyzeConversations)
     }
 
     @Environment(\.instrumentReduceMotion) private var reduceNavigationMotion
@@ -1088,7 +1139,7 @@ struct AgentStorageView: View {
         VStack(spacing: 0) {
             if let provider = initialProvider, let providerExitAction, allowsAnalysisActions {
                 AgentMapControls(provider: provider, model: model, hasConversations: hasConversationData,
-                                 showingUsage: showsUsage, back: providerExitAction,
+                                 canAnalyze: canAnalyzeConversations, showingUsage: showsUsage, back: providerExitAction,
                                  toggle: { showUsage.toggle() }, start: {
                                      showUsage = false
                                      startSelection()
@@ -1105,7 +1156,7 @@ struct AgentStorageView: View {
         GeometryReader { geometry in
             Group {
                 if showsUsage, let provider = initialProvider {
-                    AgentMeasuredUsage(provider: provider, result: measuredResult)
+                    AgentMeasuredUsage(provider: provider, result: measuredResult, canAnalyze: canAnalyzeConversations)
                 } else if selectedProvider == nil {
                     providerOverview
                 } else if showsProviderEntry {
@@ -1502,7 +1553,9 @@ struct AgentStorageView: View {
 
     @ViewBuilder
     private var scopeManagementControls: some View {
-        if scope == .chats, selectedProvider?.supportsBatchCleanup != false {
+        if scope == .chats, geminiIsReadOnly {
+            Label(L10n.text("仅分析"), systemImage: "lock").foregroundStyle(.secondary)
+        } else if scope == .chats, selectedProvider?.supportsBatchCleanup != false {
             cleanupSelectionControls
         }
     }
@@ -1553,9 +1606,9 @@ struct AgentStorageView: View {
             .buttonStyle(AppActionButtonStyle(kind: .primary, size: .compact))
             .disabled(
                 cleanupReview == nil
-                    || isCleanupReviewUpdating
+                    || isCleanupReviewUpdating || isProjecting
             )
-            .help(L10n.text("最终提交前会再次核验活动状态和官方清理能力。"))
+            .help(L10n.text("最终提交前会再次核验活动状态和清理范围。"))
             .accessibilityIdentifier("agent-storage-review-cleanup")
         }
         .accessibilityIdentifier("agent-storage-inline-cleanup-controls")
@@ -1877,7 +1930,7 @@ struct AgentStorageView: View {
                 accessibilityIdentifier: "agent-storage-chat-detail-\(row.id)",
                 action: { activateDetail(id: row.id) }
             )
-            if row.isFamily, row.provider.supportsConversationCleanup {
+            if row.isFamily, row.canRequestCleanup {
                 Button {
                     guard cleanupSession == nil, let family = familyIndex[row.familyID] else { return }
                     cleanupSession = AgentStorageCleanupSession(review: AgentStorageCleanupReview(families: [family]))
@@ -1893,157 +1946,163 @@ struct AgentStorageView: View {
         }
     }
 
-    private var localConversationTable: some View {
-        Table(visibleChatRows, selection: $selection, sortOrder: $chatSortOrder) {
-            TableColumn(L10n.text("聊天"), value: \.title) { row in
-                AgentStorageChatIdentityCell(
-                    row: row,
-                    isExpanded: expandedFamilies.contains(row.familyID),
-                    isExpanding: expandingFamilies.contains(row.familyID),
-                    toggleExpanded: { toggleExpanded(row.familyID) },
-                    activate: { activateChatRow(row) }
-                )
-            }
-            .width(min: 270, ideal: 360)
-            TableColumn(L10n.text("最近活动"), value: \.updatedAt) { row in
-                Text(relativeDate(row.updatedAt))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .modifier(AgentStorageChatCellActivation {
-                        activateChatRow(row)
-                    })
-            }
-            .width(min: 86, ideal: 104)
-            TableColumn(L10n.text("占用"), value: \.allocatedBytes) { row in
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(AgentStorageSizeFormatter.string(row.allocatedBytes))
-                        .font(.body.monospacedDigit())
-                    if row.databaseAttributedBytes > 0 {
-                        Text(L10n.format(
-                            "其中数据库 %@",
-                            AgentStorageSizeFormatter.string(row.databaseAttributedBytes)
-                        ))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .modifier(AgentStorageChatCellActivation {
-                    activateChatRow(row)
-                })
-            }
-            .width(min: 112, ideal: 136)
-            TableColumn("") { row in
-                threadActions(row)
-            }
-            .width(min: 104, ideal: 116, max: 128)
+    @TableColumnBuilder<AgentStorageChatRow, Never>
+    private var checkColumn: some TableColumnContent<AgentStorageChatRow, Never> {
+        TableColumn("") { row in
+            AgentStorageChatSelectionCell(
+                row: row,
+                isSelected: cleanupSelectedIDs.contains(row.familyID),
+                isPendingSynchronization: pendingCleanupSynchronizationIDs.contains(row.familyID),
+                toggleSelection: { toggleCleanupSelection(row.familyID) }
+            )
         }
+        .width(32)
     }
 
-    private var agentConversationTable: some View {
-        Table(visibleChatRows, selection: $selection, sortOrder: $chatSortOrder) {
-            TableColumn("") { row in
-                AgentStorageChatSelectionCell(
-                    row: row,
-                    isSelected: cleanupSelectedIDs.contains(row.familyID),
-                    isPendingSynchronization: pendingCleanupSynchronizationIDs.contains(row.familyID),
-                    toggleSelection: { toggleCleanupSelection(row.familyID) }
-                )
-            }
-            .width(32)
-            TableColumn(L10n.text("聊天"), value: \.title) { row in
-                AgentStorageChatIdentityCell(
-                    row: row,
-                    isExpanded: expandedFamilies.contains(row.familyID),
-                    isExpanding: expandingFamilies.contains(row.familyID),
-                    toggleExpanded: { toggleExpanded(row.familyID) },
-                    activate: { activateChatRow(row) }
-                )
-            }
-            .width(min: 270, ideal: 360)
-            TableColumn(L10n.text("最近活动"), value: \.updatedAt) { row in
-                Text(relativeDate(row.updatedAt))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .modifier(AgentStorageChatCellActivation {
-                        activateChatRow(row)
-                    })
-            }
-            .width(min: 86, ideal: 104)
-            TableColumn(L10n.text("子代理"), value: \.subagentCount) { row in
-                Group {
-                    if row.isFamily {
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text(L10n.number(row.subagentCount))
-                            Text(AgentStorageSizeFormatter.string(row.subagentAllocatedBytes))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                    } else {
-                        Text("-").foregroundStyle(.tertiary)
-                    }
-                }
+    @TableColumnBuilder<AgentStorageChatRow, KeyPathComparator<AgentStorageChatRow>>
+    private var identityColumn: some TableColumnContent<AgentStorageChatRow, KeyPathComparator<AgentStorageChatRow>> {
+        TableColumn(L10n.text("聊天"), value: \.title) { row in
+            AgentStorageChatIdentityCell(
+                row: row,
+                isExpanded: expandedFamilies.contains(row.familyID),
+                isExpanding: expandingFamilies.contains(row.familyID),
+                toggleExpanded: { toggleExpanded(row.familyID) },
+                activate: { activateChatRow(row) }
+            )
+        }
+        .width(min: 136, ideal: 163)
+    }
+
+    @TableColumnBuilder<AgentStorageChatRow, KeyPathComparator<AgentStorageChatRow>>
+    private var activityColumn: some TableColumnContent<AgentStorageChatRow, KeyPathComparator<AgentStorageChatRow>> {
+        TableColumn(L10n.text("最近活动"), value: \.updatedAt) { row in
+            Text(relativeDate(row.updatedAt))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(AgentStorageChatCellActivation {
                     activateChatRow(row)
                 })
-            }
-            .width(min: 76, ideal: 92)
-            TableColumn(L10n.text("占用"), value: \.allocatedBytes) { row in
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(AgentStorageSizeFormatter.string(row.allocatedBytes))
-                        .font(.body.monospacedDigit())
-                    if row.databaseAttributedBytes > 0 {
-                        Text(L10n.format(
-                            "其中数据库 %@",
-                            AgentStorageSizeFormatter.string(row.databaseAttributedBytes)
-                        ))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .modifier(AgentStorageChatCellActivation {
-                    activateChatRow(row)
-                })
-            }
-            .width(min: 112, ideal: 136)
-            TableColumn(L10n.text(selectedProvider?.usesTranscriptTrash == true ? "移到废纸篓" : "预计立即释放")) { row in
+        }
+        .width(min: 72, ideal: 88, max: 112)
+    }
+
+    @TableColumnBuilder<AgentStorageChatRow, KeyPathComparator<AgentStorageChatRow>>
+    private var childrenColumn: some TableColumnContent<AgentStorageChatRow, KeyPathComparator<AgentStorageChatRow>> {
+        TableColumn(L10n.text("子代理"), value: \.subagentCount) { row in
+            Group {
                 if row.isFamily {
-                    Text(AgentStorageSizeFormatter.string(cleanupReclaimableBytes(for: row)))
-                        .font(.body.weight(.medium).monospacedDigit())
-                        .foregroundStyle(cleanupReclaimableBytes(for: row) > 0 ? InstrumentInk.positive : InstrumentInk.secondary)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .modifier(AgentStorageChatCellActivation {
-                            activateChatRow(row)
-                        })
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(L10n.number(row.subagentCount))
+                        Text(AgentStorageSizeFormatter.string(row.subagentAllocatedBytes))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 } else {
                     Text("-").foregroundStyle(.tertiary)
                 }
             }
-            .width(min: 118, ideal: 140)
-            TableColumn("") { row in
-                threadActions(row)
-            }
-            .width(min: 104, ideal: 116, max: 128)
+            .modifier(AgentStorageChatCellActivation {
+                activateChatRow(row)
+            })
         }
-        .overlay(alignment: .topLeading) {
-            AgentStoragePageSelectionCheckbox(
-                state: cleanupCurrentPageSelectionState,
-                selectedCount: cleanupCurrentPageSelectedCount,
-                totalCount: cleanupCurrentPageIDs.count,
-                action: toggleCleanupCurrentPage
-            )
-            .padding(.leading, 16)
+        .width(min: 65, ideal: 75, max: 96)
+    }
+
+    @TableColumnBuilder<AgentStorageChatRow, KeyPathComparator<AgentStorageChatRow>>
+    private var sizeColumn: some TableColumnContent<AgentStorageChatRow, KeyPathComparator<AgentStorageChatRow>> {
+        TableColumn(L10n.text("占用"), value: \.allocatedBytes) { row in
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(AgentStorageSizeFormatter.string(row.allocatedBytes))
+                    .font(.body.monospacedDigit())
+                if row.databaseAttributedBytes > 0 {
+                    Text(L10n.format(
+                        "其中数据库 %@",
+                        AgentStorageSizeFormatter.string(row.databaseAttributedBytes)
+                    ))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .modifier(AgentStorageChatCellActivation {
+                activateChatRow(row)
+            })
+        }
+        .width(min: 88, ideal: 104, max: 132)
+    }
+
+    @TableColumnBuilder<AgentStorageChatRow, Never>
+    private var reclaimableColumn: some TableColumnContent<AgentStorageChatRow, Never> {
+        TableColumn(L10n.text(selectedProvider?.usesTranscriptTrash == true ? "移到废纸篓" : "预计立即释放")) { row in
+            if row.isFamily, row.canRequestCleanup {
+                Text(AgentStorageSizeFormatter.string(cleanupReclaimableBytes(for: row)))
+                    .font(.body.weight(.medium).monospacedDigit())
+                    .foregroundStyle(cleanupReclaimableBytes(for: row) > 0 ? InstrumentInk.positive : InstrumentInk.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .modifier(AgentStorageChatCellActivation {
+                        activateChatRow(row)
+                    })
+            } else {
+                Text("-").foregroundStyle(.tertiary)
+            }
+        }
+        .width(min: 106, ideal: 122, max: 154)
+    }
+
+    @TableColumnBuilder<AgentStorageChatRow, Never>
+    private var actionsColumn: some TableColumnContent<AgentStorageChatRow, Never> {
+        TableColumn("") { row in
+            threadActions(row)
+        }
+        .width(min: 78, ideal: 88, max: 105)
+    }
+
+    @ViewBuilder
+    private func agentConversationTable(compact: Bool) -> some View {
+        if compact || selectedProvider == .ollama || geminiIsReadOnly {
+            Table(visibleChatRows, selection: $selection, sortOrder: $chatSortOrder) {
+                checkColumn
+                identityColumn
+                activityColumn
+                sizeColumn
+                actionsColumn
+            }
+        } else if selectedProvider == .antigravity {
+            Table(visibleChatRows, selection: $selection, sortOrder: $chatSortOrder) {
+                checkColumn
+                identityColumn
+                activityColumn
+                sizeColumn
+                reclaimableColumn
+                actionsColumn
+            }
+        } else {
+            Table(visibleChatRows, selection: $selection, sortOrder: $chatSortOrder) {
+                checkColumn
+                identityColumn
+                activityColumn
+                childrenColumn
+                sizeColumn
+                reclaimableColumn
+                actionsColumn
+            }
         }
     }
 
     private var chatTable: some View {
-        Group {
-            if selectedProvider?.supportsBatchCleanup == false {
-                localConversationTable
-            } else {
-                agentConversationTable
+        GeometryReader { geometry in
+            agentConversationTable(compact: geometry.size.width < 865)
+        }
+        .overlay(alignment: .topLeading) {
+            if !geminiIsReadOnly {
+                AgentStoragePageSelectionCheckbox(
+                    state: cleanupCurrentPageSelectionState,
+                    selectedCount: cleanupCurrentPageSelectedCount,
+                    totalCount: cleanupCurrentPageIDs.count,
+                    action: toggleCleanupCurrentPage
+                )
+                .padding(.leading, 16)
             }
         }
         .overlay { tableEmptyStateIfNeeded(itemsAreEmpty: visibleChatRows.isEmpty) }
@@ -2057,7 +2116,7 @@ struct AgentStorageView: View {
         .onKeyPress(.space) {
             guard let selection,
                   let row = visibleChatRows.first(where: { $0.id == selection }),
-                  row.isFamily, row.provider.supportsBatchCleanup else { return .ignored }
+                  row.isFamily, row.canRequestCleanup else { return .ignored }
             toggleCleanupSelection(row.familyID)
             return .handled
         }
@@ -2463,6 +2522,11 @@ struct AgentStorageView: View {
         case .chats(let rows, let summary, let availableProjects, let pagination):
             visibleChatRows = rows
             visibleChatSummary = summary
+            // A filter may hide previously marked rows. Keep other pages of the same
+            // result, but never silently include chats outside the current result.
+            if !cleanupSelectedIDs.isEmpty {
+                cleanupSelectedIDs.formIntersection(summary.selectableIDs)
+            }
             availableProjectsCache = availableProjects
             chatPageIndex = pagination.pageIndex
             chatPagination = pagination
@@ -2830,7 +2894,7 @@ struct AgentStorageView: View {
     private func reconcileWorkspaceState(with dataset: AgentStorageProviderDataset) {
         let validFamilies = Set(dataset.families.map(\.id))
         expandedFamilies.formIntersection(validFamilies)
-        cleanupSelectedIDs.formIntersection(validFamilies)
+        cleanupSelectedIDs.formIntersection(dataset.families.lazy.filter(\.canRequestCleanup).map(\.id))
         guard let selection else { return }
         guard detailIndex[selection] == nil else { return }
         self.selection = nil
@@ -2906,17 +2970,13 @@ struct AgentStorageView: View {
         activateDetail(id: row.id)
     }
 
-    private var cleanupSelectedFamilies: [AgentStorageThreadFamily] {
-        cleanupSelectedIDs.sorted().compactMap { familyIndex[$0] }
-    }
-
     private var pendingCleanupSynchronizationIDs: Set<String> {
         guard let selectedProvider else { return [] }
         return pendingCleanupSynchronizationIDsByProvider[selectedProvider, default: []]
     }
 
     private var cleanupCurrentPageIDs: Set<String> {
-        Set(visibleChatRows.lazy.filter(\.isFamily).map(\.familyID))
+        AgentStorageBatchSelectionEngine.pageFamilyIDs(in: visibleChatRows)
             .subtracting(pendingCleanupSynchronizationIDs)
     }
 
@@ -2937,8 +2997,8 @@ struct AgentStorageView: View {
     }
 
     private var cleanupAllMatchingIDs: Set<String> {
-        Set(visibleChatSummary.families.map(\.id))
-            .subtracting(pendingCleanupSynchronizationIDs)
+        let pending = pendingCleanupSynchronizationIDs
+        return pending.isEmpty ? visibleChatSummary.selectableIDs : visibleChatSummary.selectableIDs.subtracting(pending)
     }
 
     private var cleanupAllMatchingAreSelected: Bool {
@@ -2956,7 +3016,7 @@ struct AgentStorageView: View {
     }
 
     private func toggleCleanupSelection(_ id: String) {
-        guard !pendingCleanupSynchronizationIDs.contains(id) else { return }
+        guard familyIndex[id]?.canRequestCleanup == true, !pendingCleanupSynchronizationIDs.contains(id) else { return }
         if cleanupSelectedIDs.contains(id) {
             cleanupSelectedIDs.remove(id)
         } else {
@@ -3007,7 +3067,7 @@ struct AgentStorageView: View {
     }
 
     private func presentCleanupReview() {
-        guard let cleanupReview, !isCleanupReviewUpdating,
+        guard let cleanupReview, !isCleanupReviewUpdating, !isProjecting,
               cleanupReview.families.count == cleanupSelectedIDs.count,
               cleanupReview.families.allSatisfy({ cleanupSelectedIDs.contains($0.id) }) else { return }
         cleanupSession = AgentStorageCleanupSession(review: cleanupReview)
@@ -3772,7 +3832,7 @@ private struct AgentStorageProviderOverviewRow: View {
         case .codex: Color(red: 0.08, green: 0.55, blue: 0.43)
         case .claude: Color(red: 0.82, green: 0.39, blue: 0.18)
         case .openCode: Color(red: 0.30, green: 0.42, blue: 0.82)
-        case .pi, .gemini, .ollama, .lmStudio, .huggingFace: InstrumentInk.accent
+        case .pi, .gemini, .antigravity, .ollama, .lmStudio, .huggingFace: InstrumentInk.accent
         }
     }
 
@@ -4237,12 +4297,14 @@ struct AgentStorageChatRow: Identifiable, Hashable, Sendable {
     let provider: AgentStorageProvider
     let title: String
     let project: String
+    let subtitle: String
     let updatedAt: Date
     let subagentCount: Int
     let subagentAllocatedBytes: UInt64
     let allocatedBytes: UInt64
     let databaseAttributedBytes: UInt64
     let isFamily: Bool
+    let canRequestCleanup: Bool
     let depth: Int
 
     init(
@@ -4263,7 +4325,8 @@ struct AgentStorageChatRow: Identifiable, Hashable, Sendable {
             )
             : hidesPrivateDetails
             ? "\(family.provider.displayName) \(L10n.text("聊天")) · \(L10n.date(family.updatedAt, date: .abbreviated, time: .omitted))"
-            : family.title
+            : family.displayTitle
+        subtitle = hidesPrivateDetails ? family.provider.displayName + " · " + L10n.text("已隐藏项目") : family.conversationSubtitle
         project = hidesPrivateDetails
             ? L10n.text("已隐藏项目")
             : localizedAgentStorageProjectName(family.project)
@@ -4276,6 +4339,7 @@ struct AgentStorageChatRow: Identifiable, Hashable, Sendable {
         allocatedBytes = family.attributedBytes
         databaseAttributedBytes = family.databaseAttributedBytes
         isFamily = true
+        canRequestCleanup = family.canRequestCleanup
         depth = 0
     }
 
@@ -4299,12 +4363,14 @@ struct AgentStorageChatRow: Identifiable, Hashable, Sendable {
             )
             : hidesPrivateDetails ? L10n.text("子代理") : node.title
         project = hidesPrivateDetails ? L10n.text("已隐藏项目") : family.title
+        subtitle = L10n.text("属于") + " " + project
         updatedAt = node.updatedAt
         subagentCount = 0
         subagentAllocatedBytes = 0
         allocatedBytes = node.attributedBytes
         databaseAttributedBytes = node.databaseAttributedBytes
         isFamily = false
+        canRequestCleanup = false
         depth = max(1, node.depth)
     }
 }
@@ -4338,7 +4404,7 @@ private struct AgentStorageChatIdentityCell: View {
                 .buttonStyle(.plain)
                 .help(L10n.text(isExpanded ? "折叠子代理" : "展开子代理"))
                 .accessibilityLabel(L10n.text(isExpanded ? "折叠子代理" : "展开子代理"))
-            } else {
+            } else if row.provider != .antigravity && row.provider != .ollama {
                 Color.clear.frame(width: 18, height: 24)
                     .accessibilityHidden(true)
             }
@@ -4351,9 +4417,7 @@ private struct AgentStorageChatIdentityCell: View {
                     Text(row.title)
                         .font(row.isFamily ? .callout.weight(.medium) : .callout)
                         .lineLimit(1)
-                    Text(row.isFamily
-                        ? "\(row.provider.displayName) · \(row.project)"
-                        : "\(L10n.text("属于")) \(row.project)")
+                    Text(row.subtitle)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -4371,6 +4435,9 @@ private struct AgentStorageChatIdentityCell: View {
     }
 
     private var accessibilityLabel: String {
+        if row.isFamily, row.provider == .antigravity {
+            return "\(row.title)，\(row.subtitle)，\(AgentStorageSizeFormatter.string(row.allocatedBytes))"
+        }
         if row.isFamily {
             return "\(L10n.text("主聊天"))，\(row.title)，\(row.subagentCount) \(L10n.text("个子代理"))，\(AgentStorageSizeFormatter.string(row.allocatedBytes))"
         }
@@ -4386,7 +4453,11 @@ private struct AgentStorageChatSelectionCell: View {
 
     var body: some View {
         Group {
-            if row.isFamily {
+            if row.isFamily, !row.canRequestCleanup {
+                let reason = row.provider == .antigravity ? L10n.text("仅分析。请退出 Antigravity 后重新分析，或在原工具中管理此会话。") : L10n.text("仅分析")
+                Image(systemName: "lock").foregroundStyle(.secondary).help(reason)
+                    .accessibilityLabel(reason)
+            } else if row.isFamily {
                 if isPendingSynchronization {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 16, weight: .semibold))
@@ -4406,6 +4477,7 @@ private struct AgentStorageChatSelectionCell: View {
                     .help(L10n.text(isSelected ? "取消选择" : "选择聊天"))
                     .accessibilityLabel(L10n.text(isSelected ? "取消选择" : "选择聊天"))
                     .accessibilityValue(isSelected ? L10n.text("已选择") : L10n.text("未选择"))
+                    .accessibilityIdentifier("agent-storage-select-\(row.id)")
                 }
             } else {
                 Color.clear
@@ -4627,8 +4699,11 @@ private struct AgentStorageLocationStrip: View {
     private func location(_ source: AgentStorageSource) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
-                Image(systemName: source.kind?.locationSymbol ?? "folder")
-                    .foregroundStyle(.secondary)
+                if source.provider == .antigravity || source.provider == .gemini {
+                    googleLocationArtwork(source.displayName).illustration(18)
+                } else {
+                    Image(systemName: source.kind?.locationSymbol ?? "folder").foregroundStyle(.secondary)
+                }
                 Text(L10n.text(source.displayName))
                     .font(.caption.weight(.semibold))
                 Text(AgentStorageSizeFormatter.string(source.allocatedBytes))
@@ -4693,6 +4768,7 @@ private extension AgentStorageSourceKind {
         case .codexDesktop, .claudeDesktop: "macwindow"
         case .localChats: "bubble.left.and.bubble.right"
         case .modelLibrary: "externaldrive"
+        case .supportData: "folder"
         case .claudeDesktopAgent: "point.3.connected.trianglepath.dotted"
         case .rebuildableCache: "arrow.trianglehead.2.clockwise.rotate.90"
         }
@@ -4870,6 +4946,7 @@ private struct AgentMapControls: View {
     let provider: AgentStorageProvider
     let model: AgentStorageModel
     let hasConversations: Bool
+    let canAnalyze: Bool
     let showingUsage: Bool
     let back: () -> Void
     let toggle: () -> Void
@@ -4895,7 +4972,7 @@ private struct AgentMapControls: View {
                 Button { model.stopDetail(provider) } label: { InstrumentGlyph.stop.label(L10n.text("停止分析")) }
                     .buttonStyle(AppActionButtonStyle(kind: .secondary))
                     .accessibilityIdentifier("agent-map-stop")
-            } else {
+            } else if canAnalyze {
                 if let error = model.refreshErrorsByProvider[provider] ?? failure {
                     StatusNotice(messages: [error], summary: L10n.text("无法完成 AI 空间分析"), showsCount: false,
                                  symbol: "exclamationmark.triangle", tint: InstrumentInk.caution)
@@ -4925,6 +5002,7 @@ private struct AgentMapControls: View {
 private struct AgentMeasuredUsage: View {
     let provider: AgentStorageProvider
     let result: StorageSourceResult?
+    let canAnalyze: Bool
     @AppStorage(AgentStoragePreferences.hidePrivateDetailsKey) private var privacy = false
 
     var body: some View {
@@ -4952,7 +5030,7 @@ private struct AgentMeasuredUsage: View {
                 } else {
                     Text(L10n.text("尚未生成可显示的结果")).foregroundStyle(InstrumentInk.secondary)
                 }
-                InstrumentGlyph.shield.label(L10n.text("按聊天分析仅在本机进行，可暂停或返回空间地图。"), size: 15)
+                InstrumentGlyph.shield.label(canAnalyze ? L10n.text("按聊天分析仅在本机进行，可暂停或返回空间地图。") : L10n.text("仅检测到辅助数据，未找到本地会话目录。"), size: 15)
                     .font(.callout).foregroundStyle(InstrumentInk.secondary)
             }.padding(24).frame(maxWidth: 1080)
                 .frame(maxWidth: .infinity)
@@ -4961,9 +5039,13 @@ private struct AgentMeasuredUsage: View {
 
     private func row(_ component: StorageComponent, total: UInt64) -> some View {
         HStack(spacing: 14) {
-            (component.isProtected ? InstrumentGlyph.shield : .archive).icon(19).foregroundStyle(InstrumentInk.accent)
+            if provider == .antigravity || provider == .gemini {
+                googleLocationArtwork(component.rootDisplayName).illustration(26)
+            } else {
+                (component.isProtected ? InstrumentGlyph.shield : .archive).icon(19).foregroundStyle(InstrumentInk.accent)
+            }
             VStack(alignment: .leading, spacing: 4) {
-                Text(privacy ? L10n.text(component.title) : component.rootDisplayName).fontWeight(.medium)
+                Text(privacy ? L10n.text(component.title) : L10n.text(component.rootDisplayName)).fontWeight(.medium)
                 Text(privacy ? L10n.number(component.entryCount) + "  ·  " + L10n.text("文件系统条目") : component.rootPath ?? L10n.text(component.title))
                     .font(.caption).foregroundStyle(InstrumentInk.secondary).truncationMode(.middle)
             }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
@@ -5960,7 +6042,7 @@ private struct AgentStorageDetailView: View {
         detailHeader(
             provider: family.provider,
             title: privateTitle(
-                family.title,
+                family.displayTitle,
                 provider: family.provider,
                 nativeID: family.nativeThreadID,
                 isSubagent: false,
@@ -5968,7 +6050,7 @@ private struct AgentStorageDetailView: View {
             ),
             subtitle: hidesPrivateDetails
                 ? L10n.text("项目已隐藏")
-                : localizedAgentStorageProjectName(family.project),
+                : (family.provider == .antigravity ? family.conversationSubtitle : localizedAgentStorageProjectName(family.project)),
             path: hidesPrivateDetails ? nil : family.path
         )
         familyStorageHero(family)
@@ -6007,7 +6089,7 @@ private struct AgentStorageDetailView: View {
         evidenceSection(
             id: family.nativeThreadID,
             path: hidesPrivateDetails ? nil : family.path,
-            evidence: family.databaseAttributedBytes > 0
+            evidence: family.provider == .antigravity || family.databaseAttributedBytes > 0
                 ? databaseEvidence(for: family.provider)
                 : L10n.text("主聊天及全部递归子代理的独占文件")
         )
@@ -6017,6 +6099,8 @@ private struct AgentStorageDetailView: View {
         switch provider {
         case .codex:
             return L10n.text("包含主聊天及递归子代理的独占文件，以及按 Codex 日志记录归入此聊天的数据库估算。")
+        case .antigravity:
+            return L10n.text("按会话 ID 统计本地记录和关联产物。共享缓存与项目数据请在原工具中核对。")
         case .pi, .gemini, .lmStudio, .huggingFace:
             return L10n.text("只统计已验证的本地对话文件。模型与共享缓存单独计量。")
         case .claude, .openCode, .ollama:

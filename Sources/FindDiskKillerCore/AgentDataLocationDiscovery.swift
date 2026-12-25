@@ -166,7 +166,6 @@ public struct AgentDataLocationDiscovery {
         }
         let roots: [(AgentStorageProvider, AgentStorageSourceKind, String)] = [
             (.pi, .localChats, ".pi/agent/sessions"),
-            (.gemini, .localChats, ".gemini/tmp"), (.gemini, .modelLibrary, ".gemini/history"),
             (.ollama, .modelLibrary, ".ollama/models"),
             (.lmStudio, .modelLibrary, ".lmstudio/models"), (.lmStudio, .modelLibrary, ".cache/lm-studio/models"),
             (.huggingFace, .modelLibrary, ".cache/huggingface")
@@ -181,6 +180,7 @@ public struct AgentDataLocationDiscovery {
                 candidates.append(candidate("ollama.desktop", .ollama, .localChats, "Ollama", app, .officialDefault))
             }
         }
+        candidates.append(contentsOf: googleCandidates(home: home))
         candidates.append(contentsOf: customCandidates())
 
         candidates.append(contentsOf: rebuildableCacheCandidates(from: candidates, home: home))
@@ -208,6 +208,8 @@ public struct AgentDataLocationDiscovery {
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
               isDirectory.boolValue else { return nil }
+        if AntigravityStore.recognizes(resolved) { return .antigravity }
+        if Self.isGeminiRoot(resolved) { return .gemini }
         if let provider = LocalChatReader.provider(at: resolved) { return provider }
         if LocalChatReader.provider(at: resolved.appending(path: "sessions")) == .pi { return .pi }
         if fileManager.fileExists(atPath: resolved.appending(path: "state_5.sqlite").path)
@@ -302,7 +304,7 @@ public struct AgentDataLocationDiscovery {
                         relativePath: relativePath
                     ))
                 }
-            case .claudeCode, .claudeDesktopAgent, .openCode, .localChats, .modelLibrary, .rebuildableCache:
+            case .claudeCode, .claudeDesktopAgent, .openCode, .localChats, .modelLibrary, .supportData, .rebuildableCache:
                 break
             }
         }
@@ -390,8 +392,11 @@ public struct AgentDataLocationDiscovery {
     }
 
     private func customCandidates() -> [Candidate] {
-        configuration.additionalRoots.compactMap { url in
-            guard let provider = Self.recognizedProvider(at: url) else { return nil }
+        configuration.additionalRoots.flatMap { url -> [Candidate] in
+            guard let provider = Self.recognizedProvider(at: url) else { return [] }
+            if provider == .gemini, Self.isGeminiRoot(canonicalURL(url)) {
+                return geminiCandidates(root: url, origin: .userAdded)
+            }
             let kind: AgentStorageSourceKind
             let displayName: String
             switch provider {
@@ -401,7 +406,7 @@ public struct AgentDataLocationDiscovery {
             case .claude:
                 kind = .claudeCode
                 displayName = "Claude Code"
-            case .pi, .gemini, .ollama, .lmStudio, .huggingFace:
+            case .antigravity, .pi, .gemini, .ollama, .lmStudio, .huggingFace:
                 kind = .localChats
                 displayName = provider.productName
             case .openCode:
@@ -410,7 +415,7 @@ public struct AgentDataLocationDiscovery {
             }
             let location = provider == .pi && url.lastPathComponent != "sessions" ? url.appending(path: "sessions") : url
             let configured = configuredURL(location).path
-            return candidate(
+            return [candidate(
                 "\(provider.rawValue).custom.\(stablePathHash(configured))",
                 provider,
                 kind,
@@ -418,7 +423,7 @@ public struct AgentDataLocationDiscovery {
                 location,
                 .userAdded,
                 nil
-            )
+            )]
         }
     }
 
@@ -625,5 +630,94 @@ private extension Array where Element: Hashable {
     func uniqued() -> [Element] {
         var seen = Set<Element>()
         return filter { seen.insert($0).inserted }
+    }
+}
+
+private extension AgentDataLocationDiscovery {
+    static func isGeminiRoot(_ url: URL) -> Bool {
+        guard let directory = AgentStoreDirectory(url), directory.has("tmp") || directory.has("history") else { return false }
+        if directory.hasFile("settings.json") && (directory.hasFile("GEMINI.md")
+            || (url.lastPathComponent == ".gemini" && directory.hasFile("state.json"))) {
+            return true
+        }
+        guard directory.has("tmp"), url.lastPathComponent == ".gemini" || directory.hasFile("GEMINI.md")
+            || directory.hasFile("settings.json") || directory.hasFile("state.json") else { return false }
+        return hasGeminiChats(url.appending(path: "tmp"))
+    }
+
+    private static func hasGeminiChats(_ tmp: URL) -> Bool {
+        var detected = false
+        try? LocalChatReader.visit(tmp, provider: .gemini, maxFiles: 32) { file in
+            detected = (try? LocalChatReader.parse(file, root: tmp, provider: .gemini)) != nil
+            return !detected
+        }
+        return detected
+    }
+
+    private func geminiCandidates(root: URL, origin: AgentDataLocationDiscoveryKind) -> [Candidate] {
+        guard let directory = AgentStoreDirectory(canonicalURL(root)) else { return [] }
+        let identifier = origin == .environmentVariable ? "GEMINI_CLI_HOME" : nil
+        let paths: [(String, AgentSupportPurpose?)] = [("tmp", nil), ("history", .history), ("config", .configuration), ("cache", .cache)]
+        return paths.compactMap { path, purpose in
+            let location = root.appending(path: path)
+            if !directory.has(path) {
+                // An explicitly relocated store may be an external mount or an alias.
+                // Do not apply this exception to individual transcripts or arbitrary children.
+                let resolved = canonicalURL(location)
+                guard origin != .userAdded, AgentStoreDirectory(resolved) != nil else { return nil }
+                switch path {
+                case "tmp" where Self.hasGeminiChats(resolved): break
+                case "history" where directory.hasFile("settings.json") || directory.has("tmp"): break
+                default: return nil
+                }
+            }
+            if path == "config" || path == "cache" {
+                guard directory.hasFile("settings.json") || directory.hasFile("state.json")
+                    || directory.hasFile("GEMINI.md") else { return nil }
+            }
+            let key = origin == .officialDefault ? ".gemini/" + path : location.path
+            return candidate("gemini." + stablePathHash(key), .gemini, purpose == nil ? .localChats : .supportData,
+                             purpose?.rawValue ?? "Gemini CLI", location, origin, identifier)
+        }
+    }
+
+    private func googleCandidates(home: URL) -> [Candidate] {
+        let base = home.appending(path: ".gemini")
+        var result = geminiCandidates(root: base, origin: .officialDefault)
+        if let custom = environmentURL(named: "GEMINI_CLI_HOME", home: home), custom.path != "/" {
+            // Gemini CLI normally appends .gemini. Some launchers supply the store itself.
+            let nested = custom.appending(path: ".gemini")
+            if AgentStoreDirectory(canonicalURL(custom))?.has(".gemini") == true {
+                result += geminiCandidates(root: nested, origin: .environmentVariable)
+            } else if Self.isGeminiRoot(canonicalURL(custom)) {
+                result += geminiCandidates(root: custom, origin: .environmentVariable)
+            }
+        }
+        for name in ["antigravity", "antigravity-cli"] {
+            let url = base.appending(path: name)
+            guard AntigravityStore.recognizesDefault(canonicalURL(url)) else { continue }
+            result.append(candidate(name + ".sessions", .antigravity, .localChats,
+                name == "antigravity" ? "Antigravity" : "Antigravity CLI", url, .officialDefault))
+        }
+        guard configuration.includesDesktopData else { return result }
+        func add(_ path: String, _ purpose: AgentSupportPurpose) {
+            result.append(candidate("antigravity." + stablePathHash(path), .antigravity, .supportData,
+                purpose.rawValue, home.appending(path: path), .officialDefault))
+        }
+        let editor = "Library/Application Support/Antigravity"
+        if let data = AgentStoreDirectory(home.appending(path: editor)),
+           data.has("User/globalStorage") || data.has("User/workspaceStorage") {
+            add(editor, .editor)
+            for (path, purpose) in [("Library/Caches/Antigravity", AgentSupportPurpose.cache), ("Library/Logs/Antigravity", .logs)]
+                where AgentStoreDirectory(home.appending(path: path)) != nil { add(path, purpose) }
+        }
+        if AgentStoreDirectory(home.appending(path: ".antigravity"))?.hasFile("extensions/extensions.json") == true {
+            add(".antigravity/extensions", .extensions)
+        }
+        if let profile = AgentStoreDirectory(base.appending(path: "antigravity-browser-profile")),
+           profile.hasFile("Local State"), profile.has("Default") {
+            add(".gemini/antigravity-browser-profile", .profile)
+        }
+        return result
     }
 }

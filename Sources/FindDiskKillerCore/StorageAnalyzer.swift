@@ -93,6 +93,7 @@ public actor StorageAnalyzer {
             : refreshCandidates.filter { relatedIDs.contains($0.id) }
         return try await scan(
             candidates: candidates,
+            allLocations: refreshCandidates,
             refreshedSourceID: needsBaseline ? nil : sourceID,
             invalidatedSourceIDs: relatedIDs,
             progress: progress
@@ -101,6 +102,7 @@ public actor StorageAnalyzer {
 
     private func scan(
         candidates: [StorageSourceCandidate],
+        allLocations: [StorageSourceCandidate]? = nil,
         reused: [StorageSourceID: StorageSourceScanOutput] = [:],
         refreshedSourceID: StorageSourceID? = nil,
         invalidatedSourceIDs: Set<StorageSourceID> = [],
@@ -120,6 +122,8 @@ public actor StorageAnalyzer {
         }
         let measured = try await scanCandidates(
             candidates.filter { reused[$0.id] == nil },
+            agentPaths: Set((allLocations ?? candidates).filter { Self.isAgentStorageSource($0.id) }
+                .flatMap(\.roots).map { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().standardizedFileURL.path }),
             // Every discovered source should enter the scan immediately. The
             // cooperative runtime still controls execution. Production callers
             // can cap disk-heavy workers without changing the deterministic
@@ -195,6 +199,7 @@ public actor StorageAnalyzer {
 
     private func scanCandidates(
         _ candidates: [StorageSourceCandidate],
+        agentPaths: Set<String>,
         maximumConcurrentSources: Int,
         agentRootsAggregationOnly: Bool,
         packageManagerRootsAggregationOnly: Bool,
@@ -213,6 +218,7 @@ public actor StorageAnalyzer {
                     group.addTask {
                         try await Self.scanCandidate(
                             candidate,
+                            agentPaths: agentPaths,
                             budget: budget,
                             mountedVolumes: mountedVolumes,
                             agentRootsAggregationOnly: agentRootsAggregationOnly,
@@ -233,6 +239,7 @@ public actor StorageAnalyzer {
                     group.addTask {
                         try await Self.scanCandidate(
                             candidate,
+                            agentPaths: agentPaths,
                             budget: budget,
                             mountedVolumes: mountedVolumes,
                             agentRootsAggregationOnly: agentRootsAggregationOnly,
@@ -250,6 +257,7 @@ public actor StorageAnalyzer {
 
     private nonisolated static func scanCandidate(
         _ candidate: StorageSourceCandidate,
+        agentPaths: Set<String>,
         budget: StorageReadBudget?,
         mountedVolumes: [VolumeInfo],
         agentRootsAggregationOnly: Bool,
@@ -279,6 +287,7 @@ public actor StorageAnalyzer {
                 .path
         }
         let canonicalRootPaths = resolvedRootPaths
+        let exclusionPaths = isAgentStorageSource(candidate.id) ? agentPaths : Set(canonicalRootPaths.values)
         let rootOutputs = try await withThrowingTaskGroup(of: StorageRootScanOutput.self) { group in
             var iterator = Array(roots.enumerated()).makeIterator()
             let workerCount = min(rootWorkerCountPerSource, roots.count)
@@ -292,6 +301,7 @@ public actor StorageAnalyzer {
                             rootOffset: work.offset,
                             totalRootCount: roots.count,
                             resolvedRootPaths: canonicalRootPaths,
+                            exclusionPaths: exclusionPaths,
                             mountedVolumes: mountedVolumes,
                             agentRootsAggregationOnly: agentRootsAggregationOnly,
                             packageManagerRootsAggregationOnly: packageManagerRootsAggregationOnly,
@@ -315,6 +325,7 @@ public actor StorageAnalyzer {
                             rootOffset: work.offset,
                             totalRootCount: roots.count,
                             resolvedRootPaths: canonicalRootPaths,
+                            exclusionPaths: exclusionPaths,
                             mountedVolumes: mountedVolumes,
                             agentRootsAggregationOnly: agentRootsAggregationOnly,
                             packageManagerRootsAggregationOnly: packageManagerRootsAggregationOnly,
@@ -389,6 +400,7 @@ public actor StorageAnalyzer {
         rootOffset: Int,
         totalRootCount: Int,
         resolvedRootPaths: [String: String],
+        exclusionPaths: Set<String>,
         mountedVolumes: [VolumeInfo],
         agentRootsAggregationOnly: Bool,
         packageManagerRootsAggregationOnly: Bool,
@@ -427,10 +439,8 @@ public actor StorageAnalyzer {
             currentWorkIndex: rootOffset + 1,
             totalWorkCount: totalRootCount
         )
-        let excludedDescendantPaths = Set(candidate.roots.compactMap { other -> String? in
-            guard let otherPath = resolvedRootPaths[other.id] else { return nil }
-            guard other.id != root.id,
-                  otherPath.hasPrefix(resolvedRootPath.hasSuffix("/") ? resolvedRootPath : resolvedRootPath + "/") else {
+        let excludedDescendantPaths = Set(exclusionPaths.compactMap { otherPath -> String? in
+            guard otherPath.hasPrefix(resolvedRootPath.hasSuffix("/") ? resolvedRootPath : resolvedRootPath + "/") else {
                 return nil
             }
             return String(otherPath.dropFirst(resolvedRootPath.count))
@@ -500,7 +510,7 @@ public actor StorageAnalyzer {
 
     private nonisolated static func isAgentStorageSource(_ sourceID: StorageSourceID) -> Bool {
         switch sourceID {
-        case .codex, .claude, .openCode, .pi, .gemini, .ollama: true
+        case .codex, .claude, .openCode, .pi, .gemini, .antigravity, .ollama: true
         default: false
         }
     }
