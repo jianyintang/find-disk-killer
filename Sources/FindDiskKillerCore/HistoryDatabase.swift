@@ -919,7 +919,7 @@ public actor HistoryDatabase {
         guard expired > 0 else { return false }
         try execute("BEGIN IMMEDIATE")
         do {
-            try repairCompletedSystemRollups(endingBefore: nowEpoch)
+            try repairCompletedRollups(endingBefore: nowEpoch)
             try applyRetention(
                 nowEpoch: nowEpoch,
                 retention: configuration.retention
@@ -1091,21 +1091,17 @@ public actor HistoryDatabase {
     private func buildRollups(endingAfter minute: Int64) throws {
         let end = minute + 60
         if end.isMultiple(of: 900) {
-            try aggregateSystem(start: end - 900, end: end, resolution: 900, source: 60)
-            try aggregateApplications(start: end - 900, end: end, resolution: 900, source: 60)
-            try aggregateDevices(start: end - 900, end: end, resolution: 900, source: 60)
+            try aggregateAll(start: end - 900, end: end, resolution: 900, source: 60)
         }
         if end.isMultiple(of: 3_600) {
-            try aggregateSystem(start: end - 3_600, end: end, resolution: 3_600, source: 900)
-            try aggregateApplications(start: end - 3_600, end: end, resolution: 3_600, source: 900)
-            try aggregateDevices(start: end - 3_600, end: end, resolution: 3_600, source: 900)
+            try aggregateAll(start: end - 3_600, end: end, resolution: 3_600, source: 900)
         }
-        try repairCompletedSystemRollups(endingBefore: end)
+        try repairCompletedRollups(endingBefore: end)
     }
 
-    private func repairCompletedSystemRollups(endingBefore end: Int64) throws {
+    private func repairCompletedRollups(endingBefore end: Int64) throws {
         let quarterEnd = end - end % 900
-        let repairedQuarters = try repairMissingSystemRollups(
+        let repairedQuarters = try repairMissingRollups(
             sourceResolution: 60,
             targetResolution: 900,
             startEpoch: 0,
@@ -1113,7 +1109,7 @@ public actor HistoryDatabase {
         )
 
         let hourEnd = end - end % 3_600
-        _ = try repairMissingSystemRollups(
+        _ = try repairMissingRollups(
             sourceResolution: 900,
             targetResolution: 3_600,
             startEpoch: 0,
@@ -1124,7 +1120,7 @@ public actor HistoryDatabase {
             Self.alignedDown($0, to: 3_600)
         })
         for hourStart in affectedHours where hourStart < hourEnd {
-            try aggregateSystem(
+            try aggregateAll(
                 start: hourStart,
                 end: hourStart + 3_600,
                 resolution: 3_600,
@@ -1133,7 +1129,7 @@ public actor HistoryDatabase {
         }
     }
 
-    private func repairMissingSystemRollups(
+    private func repairMissingRollups(
         sourceResolution: Int,
         targetResolution: Int,
         startEpoch: Int64,
@@ -1160,7 +1156,7 @@ public actor HistoryDatabase {
         let missingStarts = sourceStarts.subtracting(existingStarts).sorted()
 
         for groupStart in missingStarts {
-            try aggregateSystem(
+            try aggregateAll(
                 start: groupStart,
                 end: groupStart + Int64(targetResolution),
                 resolution: targetResolution,
@@ -1168,6 +1164,12 @@ public actor HistoryDatabase {
             )
         }
         return missingStarts
+    }
+
+    private func aggregateAll(start: Int64, end: Int64, resolution: Int, source: Int) throws {
+        try aggregateSystem(start: start, end: end, resolution: resolution, source: source)
+        try aggregateApplications(start: start, end: end, resolution: resolution, source: source)
+        try aggregateDevices(start: start, end: end, resolution: resolution, source: source)
     }
 
     private func aggregateSystem(start: Int64, end: Int64, resolution: Int, source: Int) throws {
@@ -1901,4 +1903,120 @@ public actor HistoryDatabase {
       ON system_bucket(resolution_seconds, start_epoch);
     CREATE INDEX IF NOT EXISTS app_daily_time ON app_daily(day_epoch);
     """
+}
+
+extension HistoryDatabase {
+    private struct ReviewBucket {
+        let system: DiskInterval
+        var devices: [String: DiskInterval] = [:]
+
+        var balanced: Bool {
+            !devices.isEmpty && devices.values.reduce(UInt64(0)) { $0.addingClamped($1.read) } == system.read
+                && devices.values.reduce(UInt64(0)) { $0.addingClamped($1.write) } == system.write
+        }
+    }
+
+    /// An older installation may have repaired only the system summary. Use a
+    /// finer breakdown only when it accounts for the entire parent, in both directions.
+    public func diskReview(range: DiskReviewRange, now: Date = Date()) throws -> DiskReview {
+        let lower = Int64(range.start(endingAt: now).timeIntervalSince1970)
+        let upper = Int64(now.timeIntervalSince1970)
+        let step = Int64(range.step)
+        var layers: [Int64: [Int64: ReviewBucket]] = [:]
+        var occupied = Set<Int64>()
+        var devices: [String: ReviewDevice] = [:]
+        let query = try prepare("""
+            SELECT s.start_epoch,s.resolution_seconds,s.disk_read_bytes,s.disk_write_bytes,
+                   d.device_id,d.name,d.read_bytes,d.write_bytes
+            FROM system_bucket s LEFT JOIN device_bucket d
+              USING (start_epoch,resolution_seconds)
+            WHERE s.start_epoch >= ? AND s.start_epoch+s.resolution_seconds <= ?
+              AND s.resolution_seconds <= ? AND s.disk_observed_seconds > 0
+            ORDER BY s.start_epoch
+            """)
+        defer { sqlite3_finalize(query) }
+        bind([.integer(lower), .integer(upper), .integer(step)], to: query)
+        var status = sqlite3_step(query)
+        while status == SQLITE_ROW {
+            try Task.checkCancellation()
+            let epoch = sqlite3_column_int64(query, 0)
+            let width = sqlite3_column_int64(query, 1)
+            occupied.insert(epoch - epoch % step)
+            let start = Date(timeIntervalSince1970: Double(epoch))
+            let end = start.addingTimeInterval(Double(width))
+            if layers[width]?[epoch] == nil {
+                let point = DiskInterval(start: start, end: end, read: unsigned(sqlite3_column_int64(query, 2)),
+                                         write: unsigned(sqlite3_column_int64(query, 3)))
+                layers[width, default: [:]][epoch] = ReviewBucket(system: point)
+            }
+            if sqlite3_column_type(query, 4) != SQLITE_NULL {
+                let id = columnText(query, 4)
+                if devices[id].map({ $0.lastSeen < end }) ?? true {
+                    devices[id] = ReviewDevice(id: id, name: columnText(query, 5), lastSeen: end)
+                }
+                layers[width]?[epoch]?.devices[id] = DiskInterval(start: start, end: end,
+                    read: unsigned(sqlite3_column_int64(query, 6)), write: unsigned(sqlite3_column_int64(query, 7)))
+            }
+            status = sqlite3_step(query)
+        }
+        guard status == SQLITE_DONE else { throw databaseError("SQLite review failed") }
+
+        func resolve(_ epoch: Int64, _ width: Int64) -> [ReviewBucket] {
+            let parent = layers[width]?[epoch]
+            if let parent, parent.balanced { return [parent] }
+            if width == 60 { return parent.map { [$0] } ?? [] }
+            let next: Int64 = width == 3_600 ? 900 : 60
+            let parts = stride(from: epoch, to: epoch + width, by: Int(next)).flatMap { resolve($0, next) }
+            guard let parent else { return parts }
+            guard !parts.isEmpty, parts.allSatisfy(\.balanced),
+                  parts.reduce(UInt64(0), { $0.addingClamped($1.system.read) }) == parent.system.read,
+                  parts.reduce(UInt64(0), { $0.addingClamped($1.system.write) }) == parent.system.write
+            else { return [parent] }
+            return parts
+        }
+
+        var totals: [DiskInterval] = []
+        var samples: [String: [DiskInterval]] = [:]
+        var unresolved = 0
+        for t in occupied.sorted() {
+            try Task.checkCancellation()
+            for bucket in resolve(t, step) {
+                totals.append(bucket.system)
+                guard bucket.balanced else { unresolved += 1; continue }
+                for (id, row) in bucket.devices { samples[id, default: []].append(row) }
+            }
+        }
+        return DiskReview(devices: devices.values.sorted { ($0.name, $0.id) < ($1.name, $1.id) },
+                          totals: totals, samples: samples, end: now, unresolved: unresolved)
+    }
+
+    /// Only use the app buckets matching the selected intervals. These are
+    /// compact, system-wide observations and never a division of device bytes.
+    public func concurrentWriters(in intervals: [DiskInterval]) throws -> [ConcurrentWriter] {
+        guard let first = intervals.first, let last = intervals.last else { return [] }
+        let resolution = Dictionary(intervals.map {
+            (Int64($0.start.timeIntervalSince1970), Int64($0.end.timeIntervalSince($0.start)))
+        }, uniquingKeysWith: { first, _ in first })
+        let query = try prepare("""
+            SELECT start_epoch,resolution_seconds,app_id,name,write_bytes FROM app_bucket
+            WHERE start_epoch >= ? AND start_epoch < ? AND write_bytes > 0 AND app_id != 'other'
+              AND (unavailable_metrics & ?) = 0
+            """)
+        defer { sqlite3_finalize(query) }
+        bind([.integer(Int64(first.start.timeIntervalSince1970)), .integer(Int64(last.end.timeIntervalSince1970)),
+              .integer(Int64(HistoryApplicationMetricSet.write.rawValue))], to: query)
+        var totals: [String: (String, UInt64)] = [:]
+        var status = sqlite3_step(query)
+        while status == SQLITE_ROW {
+            try Task.checkCancellation()
+            if resolution[sqlite3_column_int64(query, 0)] == sqlite3_column_int64(query, 1) {
+                let key = columnText(query, 2)
+                let value = unsigned(sqlite3_column_int64(query, 4))
+                totals[key] = (columnText(query, 3), (totals[key]?.1 ?? 0).addingClamped(value))
+            }
+            status = sqlite3_step(query)
+        }
+        guard status == SQLITE_DONE else { throw databaseError("SQLite activity query failed") }
+        return ConcurrentWriter.leaders(totals)
+    }
 }

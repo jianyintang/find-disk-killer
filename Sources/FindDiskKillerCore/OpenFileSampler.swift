@@ -40,6 +40,8 @@ public struct OpenFileRecord: Identifiable, Sendable {
     public let inode: UInt64
     public let path: String
     public let fileSize: Int64
+    public let linkCount: UInt16
+    public let allocatedBytes: UInt64?
     public let vnodeType: Int32
     public let accessMode: OpenFileAccessMode
 
@@ -117,6 +119,17 @@ public actor OpenFileSampler {
     }
 
     public func sample(sessions: [ProcessSession]) -> OpenFileSnapshot {
+        collect(sessions: sessions, unlinkedOnly: false)
+    }
+
+    public func inspectDeletedFiles(sessions: [ProcessSession]) throws -> DeletedFileReport {
+        try Task.checkCancellation()
+        let snapshot = collect(sessions: sessions, unlinkedOnly: true)
+        try Task.checkCancellation()
+        return DeletedFileReport(snapshot: snapshot)
+    }
+
+    private func collect(sessions: [ProcessSession], unlinkedOnly: Bool) -> OpenFileSnapshot {
         let clock = ContinuousClock()
         let started = clock.now
         let selectedSessions = Array(sessions.prefix(budget.maximumProcesses))
@@ -129,7 +142,7 @@ public actor OpenFileSampler {
         var budgetLimited = sessions.count > selectedSessions.count
 
         for session in selectedSessions {
-            if started.duration(to: clock.now) >= budget.maximumDuration {
+            if Task.isCancelled || started.duration(to: clock.now) >= budget.maximumDuration {
                 budgetLimited = true
                 break
             }
@@ -147,6 +160,7 @@ public actor OpenFileSampler {
             let parts = remaining.components
             let remainingNanoseconds = UInt64(max(0, parts.seconds)) * 1_000_000_000
                 + UInt64(max(0, parts.attoseconds / 1_000_000_000))
+            guard remainingNanoseconds > 0 else { budgetLimited = true; break }
             let count = Int(dm_collect_open_files(
                 session.pid,
                 session.startAbstime,
@@ -168,9 +182,17 @@ public actor OpenFileSampler {
             observedVnodes += Int(vnodeCount)
             unreadable += Int(unreadableCount)
             if processBudgetExhausted != 0 { budgetLimited = true }
-            if Int(vnodeCount) > count { budgetLimited = true }
-            records.append(contentsOf: buffer.prefix(count).map(Self.record(from:)))
-            if started.duration(to: clock.now) >= budget.maximumDuration {
+            for raw in buffer.prefix(count) {
+                if unlinkedOnly {
+                    guard raw.vnode_type == 1, raw.link_count == 0 else { continue }
+                    guard raw.inode != 0 else { unreadable += 1; continue }
+                } else if raw.path.0 == 0 {
+                    unreadable += 1
+                    continue
+                }
+                records.append(Self.record(from: raw))
+            }
+            if Task.isCancelled || started.duration(to: clock.now) >= budget.maximumDuration {
                 budgetLimited = true
                 break
             }
@@ -190,7 +212,7 @@ public actor OpenFileSampler {
 
         return OpenFileSnapshot(
             capturedAt: Date(),
-            records: records.sorted {
+            records: unlinkedOnly ? records : records.sorted {
                 $0.path.localizedStandardCompare($1.path) == .orderedAscending
             },
             state: state,
@@ -212,6 +234,9 @@ public actor OpenFileSampler {
             inode: raw.inode,
             path: decodeOpenFilePath(&raw.path),
             fileSize: raw.file_size,
+            linkCount: raw.link_count,
+            allocatedBytes: raw.file_blocks >= 0 && UInt64(raw.file_blocks) <= UInt64.max / 512
+                ? UInt64(raw.file_blocks) * 512 : nil,
             vnodeType: raw.vnode_type,
             accessMode: accessMode(for: raw.open_flags)
         )
@@ -232,5 +257,59 @@ private func decodeOpenFilePath<T>(_ value: inout T) -> String {
     withUnsafeBytes(of: &value) { rawBuffer in
         let bytes = rawBuffer.prefix { $0 != 0 }
         return String(decoding: bytes, as: UTF8.self)
+    }
+}
+
+public struct DeletedFileReport: Sendable {
+    public struct File: Identifiable, Sendable {
+        public struct ID: Hashable, Sendable {
+            public let device: UInt32
+            public let inode: UInt64
+        }
+        public let id: ID
+        public let name: String
+        public let pids: [Int32]
+        public let descriptors: Int
+        public let logical: UInt64?
+        public let allocated: UInt64?
+    }
+
+    public let files: [File]
+    public let sampled: Int
+    public let requested: Int
+    public let capturedAt: Date
+    public let state: OpenFileSnapshotState
+    public let permissionLimited: Bool
+    public let budgetLimited: Bool
+    public let logical: UInt64?
+    public let allocated: UInt64?
+
+    init(snapshot: OpenFileSnapshot) {
+        let grouped = Dictionary(grouping: snapshot.records) { File.ID(device: $0.device, inode: $0.inode) }
+        files = grouped.compactMap { id, records -> File? in
+            guard let first = records.first else { return nil }
+            let stableSize = first.fileSize >= 0 && records.allSatisfy { $0.fileSize == first.fileSize }
+            let stableBlocks = records.allSatisfy { $0.allocatedBytes == first.allocatedBytes }
+            return File(id: id, name: (first.path as NSString).lastPathComponent,
+                        pids: Set(records.map(\.pid)).sorted(), descriptors: records.count,
+                        logical: stableSize ? UInt64(first.fileSize) : nil,
+                        allocated: stableBlocks ? first.allocatedBytes : nil)
+        }.sorted { ($0.allocated ?? 0, $0.id.device, $0.id.inode) > ($1.allocated ?? 0, $1.id.device, $1.id.inode) }
+        func total(_ files: [File], _ key: KeyPath<File, UInt64?>) -> UInt64? {
+            var sum: UInt64 = 0
+            for file in files {
+                guard let value = file[keyPath: key], value <= UInt64.max - sum else { return nil }
+                sum += value
+            }
+            return sum
+        }
+        sampled = snapshot.sampledProcessCount
+        requested = snapshot.requestedProcessCount
+        capturedAt = snapshot.capturedAt
+        permissionLimited = snapshot.permissionLimited
+        budgetLimited = snapshot.budgetLimited
+        allocated = total(files, \.allocated)
+        logical = total(files, \.logical)
+        state = snapshot.state == .complete && (allocated == nil || logical == nil) ? .partial : snapshot.state
     }
 }

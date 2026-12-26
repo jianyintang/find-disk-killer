@@ -145,20 +145,22 @@ struct StorageMapFirstRunView: View {
                 }
 
                 Spacer(minLength: 12)
-                analysisButton
+                DeletedFileButton()
+                analysisButton.fixedSize()
             }
 
-            HStack(spacing: 12) {
+            VStack(spacing: 9) {
                 InstrumentGlyph.shield.label(L10n.text("本机只读分析，不执行清理"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                analysisButton
-            }
+                HStack(spacing: 14) {
+                    DeletedFileButton()
+                    analysisButton.fixedSize()
+                }
+            }.padding(.vertical, 12)
         }
         .padding(.horizontal, 24)
-        .frame(minHeight: 66)
+        .frame(maxWidth: .infinity, minHeight: 66)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
     }

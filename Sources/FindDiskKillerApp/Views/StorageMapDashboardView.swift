@@ -529,6 +529,7 @@ struct StorageMapDashboardHeader: View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 InstrumentPageTitle("空间地图").minimumScaleFactor(0.78).layoutPriority(2)
+                DeletedFileButton()
                 Spacer(minLength: 0)
                 ViewThatFits(in: .horizontal) {
                     actions(compact: false).fixedSize()

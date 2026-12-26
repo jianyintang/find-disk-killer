@@ -70,6 +70,8 @@ typedef struct {
     uint64_t inode;
     int32_t vnode_type;
     int64_t file_size;
+    int64_t file_blocks;
+    uint16_t link_count;
     char path[DM_OPEN_FILE_PATH_MAX];
 } DMOpenFile;
 

@@ -33,6 +33,8 @@ struct DiskTopology {
 
 struct DisksView: View {
     let store: MonitorStore
+    let history: HistoryModel
+    var preparing = false
     @State private var showHardwareDetails = true
     @State private var selectedMode: DiskPageMode = .activity
     @State private var selectedHealthDisk: String?
@@ -66,6 +68,7 @@ struct DisksView: View {
             }
         }
         .task(id: healthDevices) {
+            guard !preparing else { return }
             if selectedHealthDisk == nil {
                 selectedHealthDisk = healthDeviceNames.first
             }
@@ -78,43 +81,7 @@ struct DisksView: View {
         let topology = topology
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 16) {
-                    MetricValue(
-                        title: "读取 · 最近 5 秒",
-                        value: store.isDiskAvailable
-                            ? ByteRateFormatter.rate(store.currentReadRate)
-                            : "采样缺口",
-                        glyph: .read
-                    )
-                    Divider().frame(height: 38)
-                    MetricValue(
-                        title: "写入 · 最近 5 秒",
-                        value: store.isDiskAvailable
-                            ? ByteRateFormatter.rate(store.currentWriteRate)
-                            : "采样缺口",
-                        glyph: .write
-                    )
-                    Divider().frame(height: 38)
-                    MetricValue(
-                        title: "已挂载卷",
-                        value: L10n.number(store.volumes.count),
-                        glyph: .portable
-                    )
-                }
-                .glassSurface(padding: 16)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionHeading("物理设备总吞吐", subtitle: "虚拟磁盘不计入总量")
-                    LiveDiskWindow(points: store.points, key: .init(sample: store.sampleRevision, range: store.selectedRange)) { window in
-                        if let window {
-                            MonitorChart(window: window, height: 220, warningThreshold: MonitorStore.elevatedDeviceWriteRate).equatable()
-                        } else {
-                            RoundedRectangle(cornerRadius: 8).fill(.secondary.opacity(0.08)).frame(height: 220)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                }
-                .glassSurface(padding: 16)
+                DiskReviewPanel(store: store, history: history, preparing: preparing)
 
                 VStack(alignment: .leading, spacing: 8) {
                     SectionHeading("已挂载卷", subtitle: "卷名直接对应底层设备的实时吞吐")

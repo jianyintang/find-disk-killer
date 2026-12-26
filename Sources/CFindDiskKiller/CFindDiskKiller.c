@@ -23,6 +23,7 @@
 #include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <sys/proc_info.h>
+#include <sys/vnode.h>
 #include <time.h>
 
 #define DM_FILE_EVENT_RING_CAPACITY 512
@@ -627,8 +628,10 @@ int dm_collect_open_files(
         sample.inode = details.pvip.vip_vi.vi_stat.vst_ino;
         sample.vnode_type = details.pvip.vip_vi.vi_type;
         sample.file_size = details.pvip.vip_vi.vi_stat.vst_size;
+        sample.file_blocks = details.pvip.vip_vi.vi_stat.vst_blocks;
+        sample.link_count = details.pvip.vip_vi.vi_stat.vst_nlink;
         snprintf(sample.path, sizeof(sample.path), "%s", details.pvip.vip_path);
-        if (sample.path[0] == '\0') {
+        if (sample.path[0] == '\0' && !(sample.vnode_type == VREG && sample.link_count == 0)) {
             observed_unreadable++;
             continue;
         }
@@ -1016,7 +1019,6 @@ invalid:
     close(fd);
     return 0;
 }
-#include <sys/vnode.h>
 #include <dirent.h>
 
 // Read common metadata in one syscall per batch. Do not assume a fixed-size

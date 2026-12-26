@@ -248,7 +248,7 @@ struct RootView: View {
                     selectedRange: Bindable(store).selectedRange,
                     visibleProcessCount: store.processes.count,
                     searchText: processSearchText,
-                    allVolumeCount: store.volumes.count
+                    store: store, history: history
                 )
             }
         case .settings:
@@ -271,7 +271,7 @@ struct RootView: View {
         case .overview:
             OverviewView(store: store, state: dashboard, navigation: navigation, processDetailWindows: processDetailWindows)
         case .disks:
-            DisksView(store: store)
+            DisksView(store: store, history: history)
         case .processes:
             ProcessesView(
                 store: store,
@@ -283,6 +283,7 @@ struct RootView: View {
             DirectoryWorkspaceView(store: store, runtime: directoryWorkspace)
         case .agentStorage:
             StorageMapView(
+                store: store,
                 model: storageMap,
                 agentStorage: agentStorage,
                 nodeRuntime: claudeNodeRuntime
@@ -655,7 +656,8 @@ private struct SectionNavigationPlaceholder: View {
     @Binding var selectedRange: SampleRange
     let visibleProcessCount: Int
     let searchText: String
-    let allVolumeCount: Int
+    let store: MonitorStore
+    let history: HistoryModel
     @State private var placeholderHover = ProcessHoverCoordinator()
 
     var body: some View {
@@ -674,26 +676,6 @@ private struct SectionNavigationPlaceholder: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private var statusLabel: some View {
-        HStack(spacing: 8) {
-            Image(systemName: snapshot == nil ? "clock" : "clock.arrow.circlepath")
-                .foregroundStyle(.secondary)
-            if let snapshot {
-                Text(L10n.format(
-                    "正在刷新 · 上次结果 %@",
-                    L10n.date(snapshot.capturedAt, date: .omitted, time: .standard)
-                ))
-            } else {
-                Text(section == .processes
-                    ? L10n.text("正在读取应用活动…")
-                    : L10n.format("正在准备%@…", section.title))
-            }
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .combine)
     }
 
     private var overviewPlaceholder: some View {
@@ -729,93 +711,10 @@ private struct SectionNavigationPlaceholder: View {
     }
 
     private var resourcePlaceholder: some View {
-        VStack(spacing: 0) {
-            InstrumentPageHeader("磁盘") {
-                PageSegments(title: "磁盘视图", selection: .constant(.activity), values: DiskPageMode.allCases) { $0.title }
-                    .frame(width: 260)
-            }
+        DisksView(store: store, history: history, preparing: true)
             .allowsHitTesting(false)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 16) {
-                        diskMetricPlaceholder("读取 · 最近 5 秒", glyph: .read)
-                        Divider().frame(height: 38)
-                        diskMetricPlaceholder("写入 · 最近 5 秒", glyph: .write)
-                        Divider().frame(height: 38)
-                        diskMetricPlaceholder("已挂载卷", glyph: .portable)
-                    }
-                    .glassSurface(padding: 16)
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        SectionHeading("物理设备总吞吐", subtitle: "虚拟磁盘不计入总量")
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(.quaternary.opacity(0.55))
-                            .frame(height: 220)
-                    }
-                    .glassSurface(padding: 16)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        SectionHeading("已挂载卷", subtitle: "卷名直接对应底层设备的实时吞吐")
-                        ForEach(0..<previewVolumeCount, id: \.self) { _ in
-                            HStack(spacing: 12) {
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(.quaternary)
-                                    .frame(width: 26, height: 26)
-                                VStack(alignment: .leading, spacing: 5) {
-                                    RoundedRectangle(cornerRadius: 2.5)
-                                        .fill(.quaternary.opacity(0.8))
-                                        .frame(width: 120, height: 10)
-                                    RoundedRectangle(cornerRadius: 2)
-                                        .fill(.quaternary.opacity(0.55))
-                                        .frame(width: 90, height: 8)
-                                }
-                                Spacer(minLength: 8)
-                                RoundedRectangle(cornerRadius: 2.5)
-                                    .fill(.quaternary.opacity(0.65))
-                                    .frame(width: 64, height: 10)
-                                RoundedRectangle(cornerRadius: 2.5)
-                                    .fill(.quaternary.opacity(0.65))
-                                    .frame(width: 64, height: 10)
-                                RoundedRectangle(cornerRadius: 5)
-                                    .fill(.quaternary.opacity(0.7))
-                                    .frame(width: 26, height: 26)
-                            }
-                            .frame(height: 52)
-                            Divider()
-                        }
-                    }
-                    .glassSurface(padding: 16)
-                }
-                .padding([.horizontal, .bottom], InstrumentDesign.Spacing.page)
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            statusLabel.padding(22)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(sectionLoadingAccessibilityLabel)
-    }
-
-    private func diskMetricPlaceholder(_ title: String, glyph: InstrumentGlyph) -> some View {
-        HStack(spacing: 10) {
-            glyph.icon(18).foregroundStyle(.secondary).frame(width: 22, height: 22)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(L10n.text(title))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(.quaternary)
-                    .frame(width: 84, height: 20)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var previewVolumeCount: Int {
-        max(allVolumeCount, 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(sectionLoadingAccessibilityLabel)
     }
 
     private var sectionLoadingAccessibilityLabel: String {

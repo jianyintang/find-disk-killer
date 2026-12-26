@@ -599,7 +599,8 @@ private extension SystemSnapshot {
     static func identityFixture(at date: Date, counter: UInt64, executablePath: String) -> Self {
         Self(
             date: date,
-            uptime: TimeInterval(counter),
+            // Disk counters and elapsed time advance independently.
+            uptime: date.timeIntervalSinceReferenceDate,
             processes: [RawProcessCounter(
                 pid: 42,
                 startAbstime: 7,

@@ -25,7 +25,8 @@ final class HistoryModel {
 
     let recorder: HistoryRecorder?
     private(set) var databaseURL: URL?
-    private let database: HistoryDatabase?
+    private(set) var clearRevision = 0
+    let database: HistoryDatabase?
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard, databaseURL: URL? = nil) {
@@ -173,6 +174,7 @@ final class HistoryModel {
             } else {
                 try await database.clear()
             }
+            clearRevision &+= 1
             reportState = .idle
             storageInfo = await database.storageInfo(configuration: configuration)
         } catch {

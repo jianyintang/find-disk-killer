@@ -215,9 +215,11 @@
 		EC72CA4E6E3B8222A0BBB747 /* SnapshotCacheWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06CF61D4CBEE3ACB29380FA1 /* SnapshotCacheWriter.swift */; };
 		ECA3A89E49AE30BB023792AF /* fdk-monitor.svg in Resources */ = {isa = PBXBuildFile; fileRef = 2BDEA6718DA259225DEDB0AC /* fdk-monitor.svg */; };
 		ED209ED3CF45CF9917F29283 /* python.png in Resources */ = {isa = PBXBuildFile; fileRef = 4C2759D16DC408C86467A71D /* python.png */; };
+		EE5939971DC46A9625C45182 /* DeletedFileInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD3091CA34D7B58A7C1818C7 /* DeletedFileInspector.swift */; };
 		EF6DAE39F8F645F6BAFD409D /* visual-studio-code.svg in Resources */ = {isa = PBXBuildFile; fileRef = 9CCF4C4802F98049BEF44A66 /* visual-studio-code.svg */; };
 		F0648B4B7F83BCD309BF5AAC /* StorageInsights.swift in Sources */ = {isa = PBXBuildFile; fileRef = 703D7CDE24B9E1B6E250567E /* StorageInsights.swift */; };
 		F1FD191AAA8F83E434945371 /* firefox-browser.svg in Resources */ = {isa = PBXBuildFile; fileRef = 2AE2C72C29AC873DFFB8D4F2 /* firefox-browser.svg */; };
+		F3B6C11109C90DA3B9D60558 /* DiskReviewPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FB2257C38C833AD19F1E7AD /* DiskReviewPanel.swift */; };
 		F3D38434BB5CB2A2FB8B536F /* podman.png in Resources */ = {isa = PBXBuildFile; fileRef = 126E81700516F3763A1FA0CC /* podman.png */; };
 		F53598DB904CD35B24901605 /* DiskTraceCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CD4EDA5A198075F4BCF66E3 /* DiskTraceCapture.swift */; };
 		F56D28AD59EEE6EAF5521F2A /* FindDiskKillerClaudeCleanupHelper in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = 6568E687FF296CBF043BF903 /* FindDiskKillerClaudeCleanupHelper */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -438,6 +440,7 @@
 		9DFA3C21BAD092DC76B9EA28 /* nuxt.svg */ = {isa = PBXFileReference; path = nuxt.svg; sourceTree = "<group>"; };
 		9EF3EB111170248B28B520DE /* HistoryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryModel.swift; sourceTree = "<group>"; };
 		9F48B56295C208884532F83A /* fdk-inbox-page.svg */ = {isa = PBXFileReference; path = "fdk-inbox-page.svg"; sourceTree = "<group>"; };
+		9FB2257C38C833AD19F1E7AD /* DiskReviewPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskReviewPanel.swift; sourceTree = "<group>"; };
 		9FC40456C0032BBAB5FA87E3 /* ClaudeNodeRuntimeStatusModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeNodeRuntimeStatusModel.swift; sourceTree = "<group>"; };
 		9FF21D948283C6A796CB638D /* microsoft-edge.svg */ = {isa = PBXFileReference; path = "microsoft-edge.svg"; sourceTree = "<group>"; };
 		A1D7364ADF2C7292F450C2D2 /* android-studio.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "android-studio.png"; sourceTree = "<group>"; };
@@ -479,6 +482,7 @@
 		CACD199CD7651747F61EBE06 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
 		CC46870FAD953D9ECD802A09 /* cocoapods.svg */ = {isa = PBXFileReference; path = cocoapods.svg; sourceTree = "<group>"; };
 		CD0087B50D7FDEB4A39473C7 /* microsoft-edge.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "microsoft-edge.png"; sourceTree = "<group>"; };
+		CD3091CA34D7B58A7C1818C7 /* DeletedFileInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeletedFileInspector.swift; sourceTree = "<group>"; };
 		CD846A58A1817A4FAF89C31A /* fdk-memory.svg */ = {isa = PBXFileReference; path = "fdk-memory.svg"; sourceTree = "<group>"; };
 		CE55FF164FA95751B15D33DF /* UpdaterSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdaterSettingsSection.swift; sourceTree = "<group>"; };
 		D1C625637CCA25345124CE92 /* pt-BR */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "pt-BR"; path = "pt-BR.lproj/Localizable.strings"; sourceTree = "<group>"; };
@@ -753,7 +757,9 @@
 				2B6407D04086DD337BBFE898 /* AgentStorageView.swift */,
 				4FF7F400F82AF20E6EF00FD4 /* CachedPageHost.swift */,
 				84723991947A93C2FE45DDB0 /* ContainerEngineDetailView.swift */,
+				CD3091CA34D7B58A7C1818C7 /* DeletedFileInspector.swift */,
 				013B91EA6CB6A6235798F5F7 /* DirectoryView.swift */,
+				9FB2257C38C833AD19F1E7AD /* DiskReviewPanel.swift */,
 				7F13AE24E17E72270635D523 /* DisksView.swift */,
 				D6690AF05570023983EEEC03 /* DiskTraceReportView.swift */,
 				5A3C91E9D097BF60792BFA1D /* FileAccessTraceView.swift */,
@@ -1177,7 +1183,9 @@
 				7A7774EA60797A2624C986C7 /* ClaudeNodeRuntime.swift in Sources */,
 				8A8B67D82F0B7F40B6D2EBEF /* ClaudeNodeRuntimeStatusModel.swift in Sources */,
 				33CFADCA0FD8465B17C1AA8F /* ContainerEngineDetailView.swift in Sources */,
+				EE5939971DC46A9625C45182 /* DeletedFileInspector.swift in Sources */,
 				88A07FA7D55A25EE84B1E769 /* DirectoryView.swift in Sources */,
+				F3B6C11109C90DA3B9D60558 /* DiskReviewPanel.swift in Sources */,
 				F53598DB904CD35B24901605 /* DiskTraceCapture.swift in Sources */,
 				257865D344146051C9293ADA /* DiskTraceExporter.swift in Sources */,
 				B35C077A3C88C058FA42D8E8 /* DiskTraceReportModel.swift in Sources */,

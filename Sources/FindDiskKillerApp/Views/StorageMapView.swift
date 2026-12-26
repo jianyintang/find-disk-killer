@@ -87,6 +87,8 @@ struct StorageMapSourcePresentation: Identifiable {
 }
 
 struct StorageMapView: View {
+    let store: MonitorStore
+    @State private var inspectingFiles = false
     @Environment(\.isCachedPageActive) private var isPageActive
     let model: StorageMapModel
     let agentStorage: AgentStorageModel
@@ -120,6 +122,8 @@ struct StorageMapView: View {
                 agentAnalysis(provider: provider)
             }
         }
+        .environment(\.openDeletedFileInspector, { inspectingFiles = true })
+        .sheet(isPresented: $inspectingFiles) { DeletedFileInspector(store: store) }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.17), value: route)
         .task {
             await model.prepare()

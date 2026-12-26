@@ -78,6 +78,10 @@ Start a time-bounded folder or file trace explicitly. The trace reports requeste
 - **Storage Map** explains how space is distributed across volumes, applications, developer tools, simulators, containers, and AI Agent data.
 - **Disks and History** connect mounted volumes to physical-device activity and preserve longer-term trends.
 
+In **Disks**, choose a physical drive and review live activity, the last 10 minutes, today, 7 days or 30 days. Longer ranges use the optional saved history. Drag across the chart to freeze a selection. Use the arrow keys to step through recorded intervals, hold Shift to extend the range and press Escape to resume. App writes cover all drives. Gaps mark missing observations.
+
+If space stays occupied after a deletion, open **Storage Map → Inspect deleted files**. Choose an app and run a read-only check. The result distinguishes logical file size from allocated space. Shared blocks, snapshots and other open handles may keep that space in use.
+
 AI Storage is explicit and reviewable. Codex and Claude data is measured only after you ask for analysis, attributed where the provider exposes a reliable identity, and never deleted by guessing from a path or writing directly to a database. Active or changed sessions remain protected.
 
 For local Antigravity chats you can review multiple desktop and CLI records and move their standalone files to Trash. For compatible Ollama desktop databases you can permanently remove selected conversations and their dependent rows after quitting Ollama. See [local chat review](PRIVACY.md#local-chat-review) for the exact scope.

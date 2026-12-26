@@ -52,6 +52,10 @@ Each source retains up to 2,400 samples. Recording a complete scan of that
 source discards samples older than 32 days. These comparisons are independent
 of the optional live monitoring history. The app does not upload this data.
 
+### Deleted files still in use
+
+When you select an application and start an inspection, FindDiskKiller asks macOS for open file metadata for that application's visible processes. It checks process start identifiers and file link counts, groups repeated handles by device and file identity, and displays available names, process IDs and sizes. This inspection reads no file contents and requests no elevated privileges. The results stay in memory for the inspection and are excluded from monitoring history and Space Map snapshots. Closing the inspector discards them.
+
 ### Local chat review
 
 Antigravity labels may come from a local title, index preview or task summary.
