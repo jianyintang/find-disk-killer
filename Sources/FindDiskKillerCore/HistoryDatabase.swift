@@ -1927,7 +1927,7 @@ extension HistoryDatabase {
         var devices: [String: ReviewDevice] = [:]
         let query = try prepare("""
             SELECT s.start_epoch,s.resolution_seconds,s.disk_read_bytes,s.disk_write_bytes,
-                   d.device_id,d.name,d.read_bytes,d.write_bytes
+                   d.device_id,d.name,d.read_bytes,d.write_bytes,s.disk_observed_seconds
             FROM system_bucket s LEFT JOIN device_bucket d
               USING (start_epoch,resolution_seconds)
             WHERE s.start_epoch >= ? AND s.start_epoch+s.resolution_seconds <= ?
@@ -1946,7 +1946,7 @@ extension HistoryDatabase {
             let end = start.addingTimeInterval(Double(width))
             if layers[width]?[epoch] == nil {
                 let point = DiskInterval(start: start, end: end, read: unsigned(sqlite3_column_int64(query, 2)),
-                                         write: unsigned(sqlite3_column_int64(query, 3)))
+                                         write: unsigned(sqlite3_column_int64(query, 3)), observedSeconds: sqlite3_column_double(query, 8))
                 layers[width, default: [:]][epoch] = ReviewBucket(system: point)
             }
             if sqlite3_column_type(query, 4) != SQLITE_NULL {
@@ -1955,7 +1955,8 @@ extension HistoryDatabase {
                     devices[id] = ReviewDevice(id: id, name: columnText(query, 5), lastSeen: end)
                 }
                 layers[width]?[epoch]?.devices[id] = DiskInterval(start: start, end: end,
-                    read: unsigned(sqlite3_column_int64(query, 6)), write: unsigned(sqlite3_column_int64(query, 7)))
+                    read: unsigned(sqlite3_column_int64(query, 6)), write: unsigned(sqlite3_column_int64(query, 7)),
+                    observedSeconds: sqlite3_column_double(query, 8))
             }
             status = sqlite3_step(query)
         }
@@ -1981,8 +1982,14 @@ extension HistoryDatabase {
         for t in occupied.sorted() {
             try Task.checkCancellation()
             for bucket in resolve(t, step) {
+                guard bucket.balanced else {
+                    let row = bucket.system
+                    totals.append(DiskInterval(start: row.start, end: row.end, read: row.read, write: row.write,
+                                               observedSeconds: row.observedSeconds, reconciled: false))
+                    unresolved += 1
+                    continue
+                }
                 totals.append(bucket.system)
-                guard bucket.balanced else { unresolved += 1; continue }
                 for (id, row) in bucket.devices { samples[id, default: []].append(row) }
             }
         }

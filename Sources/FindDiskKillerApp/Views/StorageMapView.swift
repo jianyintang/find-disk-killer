@@ -122,6 +122,13 @@ struct StorageMapView: View {
                 agentAnalysis(provider: provider)
             }
         }
+        .onChange(of: model.isReviewingDisk, initial: true) { _, reviewing in
+            if reviewing { route = .overview }
+        }
+        .onChange(of: isPageActive) { _, active in
+            if !active { model.leaveDiskOverview() }
+            else if shouldStartInitialAnalysis { startFullAnalysis() }
+        }
         .environment(\.openDeletedFileInspector, { inspectingFiles = true })
         .sheet(isPresented: $inspectingFiles) { DeletedFileInspector(store: store) }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.17), value: route)
@@ -529,7 +536,7 @@ struct StorageMapView: View {
     }
 
     private var shouldStartInitialAnalysis: Bool {
-        model.shouldStartInitialAnalysis(including: agentStorage)
+        isPageActive && model.shouldStartInitialAnalysis(including: agentStorage)
     }
 
     private func agentSummary(

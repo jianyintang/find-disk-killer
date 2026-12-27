@@ -43,13 +43,26 @@ public struct DiskInterval: Sendable, Equatable {
     public let read: UInt64
     public let write: UInt64
     public let operations: UInt64?
+    public let readOperations: UInt64?
+    public let writeOperations: UInt64?
+    /// History records system observation time, never per-device coverage.
+    public let observedSeconds: Double?
+    public let reconciled: Bool
 
-    public init(start: Date, end: Date, read: UInt64, write: UInt64, operations: UInt64? = nil) {
+    public init(start: Date, end: Date, read: UInt64, write: UInt64, operations: UInt64? = nil,
+                readOperations: UInt64? = nil, writeOperations: UInt64? = nil,
+                observedSeconds: Double? = nil, reconciled: Bool = true) {
         self.start = start
         self.end = end
         self.read = read
         self.write = write
-        self.operations = operations
+        self.readOperations = readOperations
+        self.writeOperations = writeOperations
+        if let readOperations, let writeOperations {
+            self.operations = readOperations + min(writeOperations, UInt64.max - readOperations)
+        } else { self.operations = operations }
+        self.observedSeconds = observedSeconds
+        self.reconciled = reconciled
     }
 }
 
@@ -59,9 +72,11 @@ public struct DiskReview: Sendable {
     public let samples: [String: [DiskInterval]]
     public let end: Date
     public let unresolved: Int
+    public let volumes: [VolumeSeries]
 
     public init(devices: [ReviewDevice], totals: [DiskInterval], samples: [String: [DiskInterval]],
-                end: Date, unresolved: Int = 0) {
+                end: Date, unresolved: Int = 0, volumes: [VolumeSeries] = []) {
+        self.volumes = volumes
         self.devices = devices
         self.totals = totals
         self.samples = samples
@@ -122,11 +137,11 @@ struct DiskReviewBuffer {
         series[device.id, default: Ring()].append(row)
     }
 
-    func snapshot(since cutoff: Date, end: Date) -> DiskReview {
+    func snapshot(since cutoff: Date, end: Date, volumes: [VolumeSeries] = []) -> DiskReview {
         let visible = devices.values.filter { $0.lastSeen > end.addingTimeInterval(-600) }
             .sorted { ($0.name, $0.id) < ($1.name, $1.id) }
         var values: [String: [DiskInterval]] = [:]
         for device in visible { values[device.id] = series[device.id]?.values(after: cutoff) }
-        return DiskReview(devices: visible, totals: all.values(after: cutoff), samples: values, end: end)
+        return DiskReview(devices: visible, totals: all.values(after: cutoff), samples: values, end: end, volumes: volumes)
     }
 }

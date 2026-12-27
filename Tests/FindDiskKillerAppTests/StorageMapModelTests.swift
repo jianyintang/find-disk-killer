@@ -1003,6 +1003,23 @@ import Testing
 }
 
 @MainActor
+@Test func diskReviewMapNavigationDoesNotStartInitialScan() async {
+    let candidate = storageMapAgentCandidate()
+    let map = StorageMapModel(cacheURL: nil, detect: { [candidate] }, scan: { _ in
+        Issue.record("Unexpected scan on navigation")
+        return storageMapAccessSnapshot(sourceIDs: [.codex])
+    })
+    let agents = AgentStorageModel { _ in throw CancellationError() }
+    let navigation = AppNavigationCoordinator()
+    navigation.showStorageMapFromDisk(map)
+    await map.prepare()
+    #expect(navigation.destination == .monitoring(.agentStorage))
+    #expect(!map.shouldStartInitialAnalysis(including: agents))
+    map.leaveDiskOverview()
+    #expect(map.shouldStartInitialAnalysis(including: agents))
+}
+
+@MainActor
 @Test(arguments: [false, true])
 func storageMapStoppedInitialAnalysisRemainsRestartableWithoutReturningToDiscovery(
     completesStorage: Bool

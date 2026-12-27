@@ -271,7 +271,9 @@ struct RootView: View {
         case .overview:
             OverviewView(store: store, state: dashboard, navigation: navigation, processDetailWindows: processDetailWindows)
         case .disks:
-            DisksView(store: store, history: history)
+            DisksView(store: store, history: history, openMap: {
+                navigation.showStorageMapFromDisk(storageMap)
+            })
         case .processes:
             ProcessesView(
                 store: store,

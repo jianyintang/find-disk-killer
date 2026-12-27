@@ -155,6 +155,17 @@ public final class MonitorStore {
 
     @ObservationIgnored private var review = DiskReviewBuffer()
     public private(set) var reviewGeneration = 0
+    @ObservationIgnored private var space = SpaceBuffer()
+    @ObservationIgnored private var spaceObservers: Set<UUID> = []
+    var isObservingSpace: Bool { !spaceObservers.isEmpty }
+
+    public func observeSpace(_ observer: UUID, enabled: Bool) {
+        if enabled { spaceObservers.insert(observer) }
+        else {
+            spaceObservers.remove(observer)
+            if spaceObservers.isEmpty { space.interrupt() }
+        }
+    }
 
     public struct InspectionTarget: Identifiable, Sendable {
         public let id: String
@@ -187,9 +198,18 @@ public final class MonitorStore {
         return sessions.sorted { $0.pid < $1.pid }
     }
 
-    public func diskReview(range: DiskReviewRange) -> DiskReview {
+    public func diskReview(range: DiskReviewRange, includeSpace: Bool = false) -> DiskReview {
         let end = lastUpdatedAt ?? Date()
-        return review.snapshot(since: range.start(endingAt: end), end: end)
+        let cutoff = range.start(endingAt: end)
+        return review.snapshot(since: cutoff, end: end, volumes: includeSpace ? space.snapshot(since: cutoff) : [])
+    }
+
+    // Attach only already observed intervals when freezing a non-space plot.
+    // Never start volume collection or add samples beyond that plot's end.
+    public func includingSpace(in report: DiskReview, range: DiskReviewRange) -> DiskReview {
+        guard !range.isHistory, report.volumes.isEmpty, report.end == lastUpdatedAt else { return report }
+        return DiskReview(devices: report.devices, totals: report.totals, samples: report.samples, end: report.end,
+                          unresolved: report.unresolved, volumes: space.snapshot(since: range.start(endingAt: report.end)))
     }
 
     public func concurrentWriters(in intervals: [DiskInterval]) async -> [ConcurrentWriter] {
@@ -219,6 +239,7 @@ public final class MonitorStore {
         let written: UInt64
         let readOperations: UInt64
         let writeOperations: UInt64
+        let hasOperationCounts: Bool
     }
 
     private struct DiskWindowSample {
@@ -228,6 +249,7 @@ public final class MonitorStore {
         let bytesWritten: UInt64
         let readOperations: UInt64
         let writeOperations: UInt64
+        let hasOperationCounts: Bool
     }
 
     private struct GroupMetadata: Sendable {
@@ -319,13 +341,13 @@ public final class MonitorStore {
     public var diskTraceSnapshotHandler: (@MainActor (SystemSnapshot) -> Void)?
     private var historyRecorder: HistoryRecorder?
     private var historyRecordingTask: Task<Void, Never>?
-    private let sampleProvider: @Sendable () async -> SystemSnapshot
+    private let sampleProvider: @Sendable (Bool) async -> SystemSnapshot
     private let historyIdentityProvider: any HistoryIdentityProviding
     private let logicalProcessorCount: Int
 
     public init(historyRecorder: HistoryRecorder? = nil) {
         self.historyRecorder = historyRecorder
-        sampleProvider = { await SystemSampler.shared.collect() }
+        sampleProvider = { space in await SystemSampler.shared.collect(includeSpace: space) }
         historyIdentityProvider = HistoryIdentityProvider.shared
         logicalProcessorCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
     }
@@ -337,7 +359,7 @@ public final class MonitorStore {
         logicalProcessorCount: Int = ProcessInfo.processInfo.activeProcessorCount
     ) {
         self.historyRecorder = historyRecorder
-        self.sampleProvider = sampleProvider
+        self.sampleProvider = { _ in await sampleProvider() }
         self.historyIdentityProvider = historyIdentityProvider
         self.logicalProcessorCount = max(1, logicalProcessorCount)
     }
@@ -378,7 +400,7 @@ public final class MonitorStore {
         samplingTask = Task { [weak self] in
             while !Task.isCancelled {
                 let baselineGeneration = self?.counterBaselineGeneration
-                let snapshot = await sampleProvider()
+                let snapshot = await sampleProvider(self?.isObservingSpace == true)
                 guard !Task.isCancelled else { return }
                 guard let cached = self?.processClassifications else { return }
                 let worker = Task.detached(priority: .utility) {
@@ -457,6 +479,7 @@ public final class MonitorStore {
         processSummaryGeneration &+= 1
         processSummaryTask?.cancel()
         processSummaryRevision &+= 1
+        space.interrupt()
         counterBaselineGeneration &+= 1
         priorProcesses.removeAll(keepingCapacity: true)
         processClassifications.removeAll(keepingCapacity: true)
@@ -508,6 +531,7 @@ public final class MonitorStore {
         disks.removeAll(keepingCapacity: true)
         priorDisks.removeAll(keepingCapacity: true)
         review = DiskReviewBuffer()
+        space = SpaceBuffer()
         reviewGeneration &+= 1
         recentDiskSamples.removeAll(keepingCapacity: true)
         groupHistory.removeAll(keepingCapacity: true)
@@ -550,7 +574,7 @@ public final class MonitorStore {
             if wallTime <= 0 || duration > max(10, samplingInterval * 3) || abs(wallTime - duration) > 2 {
                 priorDisks.removeAll(keepingCapacity: true)
                 recentDiskSamples.removeAll(keepingCapacity: true)
-                if wallTime <= 0 { review = DiskReviewBuffer(); reviewGeneration &+= 1 }
+                if wallTime <= 0 { review = DiskReviewBuffer(); space = SpaceBuffer(); reviewGeneration &+= 1 }
             }
         }
         lastUpdatedAt = snapshot.date
@@ -565,7 +589,7 @@ public final class MonitorStore {
             isProcessNetworkAvailable = snapshot.processNetworkAvailable
         }
 
-        let diskHistory = ingestDisks(snapshot.disks, from: reviewStart, at: snapshot.date, duration: duration)
+        let diskHistory = ingestDisks(snapshot.disks, volumes: snapshot.volumeSamples, from: reviewStart, at: snapshot.date, duration: duration)
         let systemHistory = ingestSystem(snapshot, duration: duration)
         let processResult = ingestProcesses(
             snapshot.processes,
@@ -747,7 +771,7 @@ public final class MonitorStore {
     }
 
     private func ingestDisks(
-        _ counters: [RawDiskCounter],
+        _ counters: [RawDiskCounter], volumes: [VolumeSample],
         from start: Date,
         at date: Date,
         duration: TimeInterval
@@ -759,7 +783,9 @@ public final class MonitorStore {
         var totalReadBytes: UInt64 = 0
         var totalWriteBytes: UInt64 = 0
         var historyDevices: [HistoryDeviceSample] = []
-        var totalOperations: UInt64 = 0
+        var matched: [UInt64: (String, DiskInterval)] = [:]
+        var totalReads: UInt64 = 0, totalWrites: UInt64 = 0
+        var allCounts = true
         let present = Set(counters.map(\.registryID))
         priorDisks = priorDisks.filter { present.contains($0.key) }
         recentDiskSamples = recentDiskSamples.filter { present.contains($0.key) }
@@ -770,21 +796,22 @@ public final class MonitorStore {
                 read: counter.bytesRead,
                 written: counter.bytesWritten,
                 readOperations: counter.readOperations,
-                writeOperations: counter.writeOperations
+                writeOperations: counter.writeOperations, hasOperationCounts: counter.hasOperationCounts
             )
             defer { priorDisks[counter.registryID] = current }
             guard let prior = priorDisks[counter.registryID], prior.bsdName == counter.bsdName,
                   prior.physical == counter.isPhysical, counter.bytesRead >= prior.read,
-                  counter.bytesWritten >= prior.written, counter.readOperations >= prior.readOperations,
-                  counter.writeOperations >= prior.writeOperations else {
+                  counter.bytesWritten >= prior.written else {
                 recentDiskSamples[counter.registryID] = nil
                 continue
             }
 
             let readDelta = safeDelta(counter.bytesRead, prior.read)
             let writeDelta = safeDelta(counter.bytesWritten, prior.written)
-            let readOperations = safeDelta(counter.readOperations, prior.readOperations)
-            let writeOperations = safeDelta(counter.writeOperations, prior.writeOperations)
+            let valid = prior.hasOperationCounts && counter.hasOperationCounts
+                && counter.readOperations >= prior.readOperations && counter.writeOperations >= prior.writeOperations
+            let readOperations = valid ? counter.readOperations - prior.readOperations : 0
+            let writeOperations = valid ? counter.writeOperations - prior.writeOperations : 0
             let readRate = Double(readDelta) / duration
             let writeRate = Double(writeDelta) / duration
 
@@ -795,7 +822,7 @@ public final class MonitorStore {
                 bytesRead: readDelta,
                 bytesWritten: writeDelta,
                 readOperations: readOperations,
-                writeOperations: writeOperations
+                writeOperations: writeOperations, hasOperationCounts: valid
             ))
             recent.removeAll { $0.timestamp < date.addingTimeInterval(-5) }
             recentDiskSamples[counter.registryID] = recent
@@ -807,10 +834,14 @@ public final class MonitorStore {
                 totalReadBytes = Self.addingClamped(totalReadBytes, readDelta)
                 totalWriteBytes = Self.addingClamped(totalWriteBytes, writeDelta)
                 let identity = historyIdentityProvider.deviceIdentity(registryID: counter.registryID, bsdName: counter.bsdName)
-                let operations = Self.addingClamped(readOperations, writeOperations)
-                totalOperations = Self.addingClamped(totalOperations, operations)
-                review.append(DiskInterval(start: start, end: date, read: readDelta, write: writeDelta, operations: operations),
-                              for: ReviewDevice(id: identity, name: counter.name, bsdName: counter.bsdName, lastSeen: date))
+                allCounts = allCounts && valid
+                totalReads = Self.addingClamped(totalReads, readOperations)
+                totalWrites = Self.addingClamped(totalWrites, writeOperations)
+                let row = DiskInterval(start: start, end: date, read: readDelta, write: writeDelta,
+                                       readOperations: valid ? readOperations : nil, writeOperations: valid ? writeOperations : nil,
+                                       observedSeconds: duration)
+                if !volumes.isEmpty { matched[counter.registryID] = (identity, row) }
+                review.append(row, for: ReviewDevice(id: identity, name: counter.name, bsdName: counter.bsdName, lastSeen: date))
                 historyDevices.append(HistoryDeviceSample(
                     identity: identity,
                     name: counter.name,
@@ -835,12 +866,16 @@ public final class MonitorStore {
                 },
                 capacity: counter.capacity,
                 bsdName: counter.bsdName,
-                isPhysical: counter.isPhysical
+                isPhysical: counter.isPhysical, hasOperationCounts: recent.allSatisfy(\.hasOperationCounts)
             ))
         }
 
+        if isObservingSpace { space.record(volumes, at: date, devices: matched) }
+        else { space.expire(at: date) }
         if hasPhysicalSample {
-            review.append(DiskInterval(start: start, end: date, read: totalReadBytes, write: totalWriteBytes, operations: totalOperations))
+            review.append(DiskInterval(start: start, end: date, read: totalReadBytes, write: totalWriteBytes,
+                                       readOperations: allCounts ? totalReads : nil, writeOperations: allCounts ? totalWrites : nil,
+                                       observedSeconds: duration))
         }
         disks = diskRows.sorted { $0.writeBytesPerSecond > $1.writeBytesPerSecond }
         isDiskAvailable = hasPhysicalSample

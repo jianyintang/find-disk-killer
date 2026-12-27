@@ -20,6 +20,13 @@ The app may observe the following information locally to provide its features:
 This information is not uploaded. Live charts remain in bounded memory and are
 cleared when you quit the app or choose **Clear Live Session Data**.
 
+Disk highlights are computed locally from existing history. Operation counts by
+direction and average operation sizes stay in memory. While Free space is
+visible, the normal sampling cycle also checks available space and supported
+APFS counters for local writable volumes. Volume samples stay in the bounded
+live buffer for the ten-minute view. No file contents are inspected by these
+metrics. Leaving the view stops this additional sampling.
+
 Saving monitoring history is optional and disabled by default. When you enable
 it, FindDiskKiller writes one local SQLite transaction per minute containing
 aggregate system, device, and optional application activity. The history

@@ -80,6 +80,10 @@ Start a time-bounded folder or file trace explicitly. The trace reports requeste
 
 In **Disks**, choose a physical drive and review live activity, the last 10 minutes, today, 7 days or 30 days. Longer ranges use the optional saved history. Drag across the chart to freeze a selection. Use the arrow keys to step through recorded intervals, hold Shift to extend the range and press Escape to resume. App writes cover all drives. Gaps mark missing observations.
 
+In saved history, **Highlights** ranks up to five non-overlapping windows by bytes read or written. Today uses five-minute windows and longer ranges use one hour. Only complete intervals with 95–105% system coverage and reconciled drive totals qualify. Shares use qualifying activity in the chosen direction. The **Sustained writes** ranking requires eight eligible intervals and finds runs of at least three at or above the 75th percentile of nonzero writes. Select a result to compare drives over the same time span. System coverage cannot guarantee continuous observation of each drive.
+
+In Live or 10 min, switch between throughput, operations per second and average bytes per operation. **Free space** starts observing writable local volumes mapped to physical drives. Compare device writes with a single volume’s free space, inspect the largest drop and subsequent recovery, and expand APFS counters where available. Other tasks, snapshots and shared blocks can affect free space. Open Storage Map to check folders of interest.
+
 If space stays occupied after a deletion, open **Storage Map → Inspect deleted files**. Choose an app and run a read-only check. The result distinguishes logical file size from allocated space. Shared blocks, snapshots and other open handles may keep that space in use.
 
 AI Storage is explicit and reviewable. Codex and Claude data is measured only after you ask for analysis, attributed where the provider exposes a reliable identity, and never deleted by guessing from a path or writing directly to a database. Active or changed sessions remain protected.
@@ -90,7 +94,7 @@ For local Antigravity chats you can review multiple desktop and CLI records and 
 
 FindDiskKiller keeps measurements with different meanings separate:
 
-- Application I/O is process-requested traffic; it is not the same as physical NAND traffic.
+- Application I/O uses macOS process counters. Caching and coalescing can make these differ from file requests and physical device writes.
 - Physical-device throughput cannot be assigned exactly to one process, so app totals do not need to equal device totals.
 - A recently changed location proves that macOS observed a change, not who caused it.
 - AI storage attribution is a labelled logical estimate, not a promise of immediate physical reclaim.

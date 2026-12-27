@@ -21,6 +21,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/resource.h>
+#include <sys/mount.h>
 #include <sys/sysctl.h>
 #include <sys/proc_info.h>
 #include <sys/vnode.h>
@@ -275,21 +276,26 @@ void dm_fsevent_watcher_destroy(DMFSEventWatcher *watcher) {
     free(watcher);
 }
 
-static uint64_t dm_dictionary_number(CFDictionaryRef dictionary, CFStringRef key) {
+static int64_t dm_optional_counter(CFDictionaryRef dictionary, CFStringRef key) {
     if (dictionary == NULL) {
-        return 0;
+        return -1;
     }
 
     CFTypeRef value = CFDictionaryGetValue(dictionary, key);
     if (value == NULL || CFGetTypeID(value) != CFNumberGetTypeID()) {
-        return 0;
+        return -1;
     }
 
     int64_t result = 0;
     if (!CFNumberGetValue((CFNumberRef)value, kCFNumberSInt64Type, &result) || result < 0) {
-        return 0;
+        return -1;
     }
-    return (uint64_t)result;
+    return result;
+}
+
+static uint64_t dm_dictionary_number(CFDictionaryRef dictionary, CFStringRef key) {
+    int64_t value = dm_optional_counter(dictionary, key);
+    return value < 0 ? 0 : (uint64_t)value;
 }
 
 static void dm_copy_registry_name(
@@ -753,14 +759,13 @@ int dm_collect_disk_io(DMDiskIO *buffer, int capacity) {
                 statistics,
                 CFSTR(kIOBlockStorageDriverStatisticsBytesWrittenKey)
             );
-            sample.read_operations = dm_dictionary_number(
-                statistics,
-                CFSTR(kIOBlockStorageDriverStatisticsReadsKey)
-            );
-            sample.write_operations = dm_dictionary_number(
-                statistics,
-                CFSTR(kIOBlockStorageDriverStatisticsWritesKey)
-            );
+            int64_t reads = dm_optional_counter(statistics, CFSTR(kIOBlockStorageDriverStatisticsReadsKey));
+            int64_t writes = dm_optional_counter(statistics, CFSTR(kIOBlockStorageDriverStatisticsWritesKey));
+            sample.has_operation_counts = reads >= 0 && writes >= 0;
+            if (sample.has_operation_counts) {
+                sample.read_operations = (uint64_t)reads;
+                sample.write_operations = (uint64_t)writes;
+            }
             dm_copy_registry_name(
                 service,
                 sample.name,
@@ -1169,4 +1174,84 @@ int dm_storage_next(DMStorageReader *r, struct stat *s, const char **name) {
 #undef DM_TAKE
     }
     return fstatat(r->fd, *name, s, AT_SYMLINK_NOFOLLOW) == 0 ? 1 : -2;
+}
+
+// Reject ambiguous ancestry, including multiple physical stores. The caller
+// further limits the result to drivers classified as physical in this sample.
+static uint64_t dm_single_storage_driver(io_registry_entry_t media) {
+    io_registry_entry_t node = media;
+    IOObjectRetain(node);
+    uint64_t identity = 0;
+    for (unsigned depth = 0; depth < 24; depth++) {
+        if (IOObjectConformsTo(node, kIOBlockStorageDriverClass)) {
+            if (IORegistryEntryGetRegistryEntryID(node, &identity) != KERN_SUCCESS) identity = 0;
+            break;
+        }
+        io_iterator_t parents = IO_OBJECT_NULL;
+        if (IORegistryEntryGetParentIterator(node, kIOServicePlane, &parents) != KERN_SUCCESS) break;
+        io_registry_entry_t parent = IOIteratorNext(parents);
+        io_registry_entry_t other = IOIteratorNext(parents);
+        bool valid = parent && !other && IOIteratorIsValid(parents);
+        IOObjectRelease(parents);
+        if (other) IOObjectRelease(other);
+        if (!valid) {
+            if (parent) IOObjectRelease(parent);
+            break;
+        }
+        IOObjectRelease(node);
+        node = parent;
+    }
+    IOObjectRelease(node);
+    return identity;
+}
+
+int dm_collect_volume_activity(DMVolumeActivity *buffer, int capacity) {
+    if (!buffer || capacity <= 0) return 0;
+    int count = getfsstat(NULL, 0, MNT_NOWAIT);
+    if (count <= 0 || count > 4096) return 0;
+    struct statfs *mounts = calloc((size_t)count, sizeof(*mounts));
+    if (!mounts) return 0;
+    int found = getfsstat(mounts, (int)(count * sizeof(*mounts)), MNT_NOWAIT);
+    int written = 0;
+    for (int i = 0; i < found && i < count && written < capacity; i++) {
+        const struct statfs *mount = &mounts[i];
+        const char *path = mount->f_mntonname;
+        if (!(mount->f_flags & MNT_LOCAL) || (mount->f_flags & MNT_RDONLY)
+            || strncmp(mount->f_mntfromname, "/dev/disk", 9) != 0) continue;
+        if (strcmp(path, "/System/Volumes/Data") && strcmp(path, "/System/Volumes/VM")
+            && strncmp(path, "/Volumes/", 9) && strcmp(path, "/")) continue;
+        const char *bsd = mount->f_mntfromname + 5;
+        CFMutableDictionaryRef match = IOBSDNameMatching(kIOMainPortDefault, 0, bsd);
+        if (!match) continue;
+        io_service_t media = IOServiceGetMatchingService(kIOMainPortDefault, match);
+        if (!media) continue;
+        DMVolumeActivity sample = {0};
+        sample.driver_id = dm_single_storage_driver(media);
+        struct statfs fresh;
+        if (!sample.driver_id || IORegistryEntryGetRegistryEntryID(media, &sample.media_id) != KERN_SUCCESS
+            || statfs(path, &fresh) != 0 || memcmp(&fresh.f_fsid, &mount->f_fsid, sizeof(fsid_t))
+            || strcmp(fresh.f_mntfromname, mount->f_mntfromname) || strcmp(fresh.f_mntonname, path)
+            || fresh.f_bsize == 0 || fresh.f_bavail > INT64_MAX / fresh.f_bsize) {
+            IOObjectRelease(media);
+            continue;
+        }
+        memcpy(&sample.mount_id, &fresh.f_fsid, sizeof(fresh.f_fsid));
+        sample.available = (int64_t)(fresh.f_bavail * fresh.f_bsize);
+        strlcpy(sample.name, strrchr(path, '/') + 1, sizeof(sample.name));
+        strlcpy(sample.bsd_name, bsd, sizeof(sample.bsd_name));
+        sample.block_writes = sample.metadata_writes = -1;
+        if (IOObjectConformsTo(media, "AppleAPFSVolume")) {
+            sample.apfs = 1;
+            CFTypeRef stats = IORegistryEntryCreateCFProperty(media, CFSTR("Statistics"), NULL, 0);
+            if (stats && CFGetTypeID(stats) == CFDictionaryGetTypeID()) {
+                sample.block_writes = dm_optional_counter(stats, CFSTR("Bytes written to block device"));
+                sample.metadata_writes = dm_optional_counter(stats, CFSTR("Metadata: Number of bytes written"));
+            }
+            if (stats) CFRelease(stats);
+        }
+        IOObjectRelease(media);
+        buffer[written++] = sample;
+    }
+    free(mounts);
+    return written;
 }

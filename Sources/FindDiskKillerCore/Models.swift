@@ -89,6 +89,7 @@ public struct DiskActivity: Identifiable, Sendable {
     public let capacity: UInt64
     public let bsdName: String
     public let isPhysical: Bool
+    public var hasOperationCounts = true
 }
 
 public struct VolumeInfo: Identifiable, Equatable, Sendable {

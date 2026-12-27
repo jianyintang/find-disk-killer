@@ -70,6 +70,7 @@ public struct RawDiskCounter: Sendable {
     public let capacity: UInt64
     public let bsdName: String
     public let isPhysical: Bool
+    public var hasOperationCounts = true
 }
 
 public struct RawNetworkInterfaceCounter: Sendable {
@@ -116,6 +117,7 @@ public struct SystemSnapshot: Sendable {
     public let cpuStatsAvailable: Bool
     public let networkInterfacesAvailable: Bool
     public let processNetworkAvailable: Bool
+    public let volumeSamples: [VolumeSample]
     public let memory: SystemMemorySnapshot?
 
     public init(
@@ -133,6 +135,7 @@ public struct SystemSnapshot: Sendable {
         cpuStatsAvailable: Bool,
         networkInterfacesAvailable: Bool,
         processNetworkAvailable: Bool,
+        volumeSamples: [VolumeSample] = [],
         memory: SystemMemorySnapshot? = nil
     ) {
         self.date = date
@@ -149,6 +152,7 @@ public struct SystemSnapshot: Sendable {
         self.cpuStatsAvailable = cpuStatsAvailable
         self.networkInterfacesAvailable = networkInterfacesAvailable
         self.processNetworkAvailable = processNetworkAvailable
+        self.volumeSamples = volumeSamples
         self.memory = memory
     }
 }
@@ -314,7 +318,7 @@ public actor SystemSampler {
         lastVolumeRefreshUptime = uptimeProvider()
     }
 
-    public func collect() -> SystemSnapshot {
+    public func collect(includeSpace: Bool = false) -> SystemSnapshot {
         let uptime = uptimeProvider()
         if cachedVolumes.isEmpty {
             cachedVolumes = Self.collectMountedVolumes().map(\.info)
@@ -347,6 +351,7 @@ public actor SystemSampler {
             cpuStatsAvailable: stats.isAvailable,
             networkInterfacesAvailable: interfaces.isAvailable,
             processNetworkAvailable: processNetwork.sample.isAvailable,
+            volumeSamples: includeSpace ? Self.volumeActivity() : [],
             memory: stats.memory
         )
     }
@@ -805,6 +810,20 @@ public actor SystemSampler {
         )
     }
 
+    static func volumeActivity() -> [VolumeSample] {
+        var buffer = Array(repeating: DMVolumeActivity(), count: 32)
+        let count = dm_collect_volume_activity(&buffer, 32)
+        return buffer.prefix(Int(count)).map { raw in
+            var value = raw
+            let bsd = decodeCString(&value.bsd_name)
+            let name = decodeCString(&value.name)
+            return VolumeSample(identity: .init(driver: raw.driver_id, media: raw.media_id, mount: raw.mount_id),
+                                name: name.isEmpty ? bsd : name, bsdName: bsd, isAPFS: raw.apfs != 0,
+                                available: raw.available, blockWrites: raw.block_writes >= 0 ? raw.block_writes : nil,
+                                metadataWrites: raw.metadata_writes >= 0 ? raw.metadata_writes : nil)
+        }
+    }
+
     private func collectDisks() -> [RawDiskCounter] {
         let capacity = 64
         var buffer = Array(repeating: DMDiskIO(), count: capacity)
@@ -821,7 +840,8 @@ public actor SystemSampler {
                 writeOperations: sample.write_operations,
                 capacity: sample.capacity,
                 bsdName: decodeCString(&sample.bsd_name),
-                isPhysical: sample.is_physical != 0
+                isPhysical: sample.is_physical != 0,
+                hasOperationCounts: sample.has_operation_counts != 0
             )
         }
     }

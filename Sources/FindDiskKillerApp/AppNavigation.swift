@@ -58,6 +58,11 @@ final class AppNavigationCoordinator {
         }
     }
 
+    func showStorageMapFromDisk(_ model: StorageMapModel) {
+        model.showOverviewFromDisk()
+        select(.monitoring(.agentStorage))
+    }
+
     func showSettings(_ pane: SettingsPane? = nil, preserveCurrentPane: Bool = false) {
         if let pane {
             settingsPane = pane

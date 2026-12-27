@@ -28,6 +28,11 @@ final class StorageMapModel {
     typealias RepositoryAccessCheck = @Sendable () -> Bool
 
     let explorer = StorageExplorerModel()
+    private(set) var isReviewingDisk = false
+
+    func showOverviewFromDisk() { isReviewingDisk = true }
+    func leaveDiskOverview() { isReviewingDisk = false }
+
     private(set) var phase: Phase = .idle
     private(set) var candidates: [StorageSourceCandidate] = []
     private(set) var snapshot: StorageAnalysisSnapshot?
@@ -578,7 +583,7 @@ final class StorageMapModel {
     }
 
     func shouldStartInitialAnalysis(including agentStorage: AgentStorageModel) -> Bool {
-        guard phase == .ready, !hasStartedUnifiedAnalysis,
+        guard phase == .ready, !isReviewingDisk, !hasStartedUnifiedAnalysis,
               (!candidates.isEmpty || productionSession != nil), errorMessage == nil,
               !isFullAnalysisRunning(including: agentStorage) else { return false }
         if needsValidation { return true }

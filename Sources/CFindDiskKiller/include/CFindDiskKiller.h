@@ -30,6 +30,7 @@ typedef struct {
     uint64_t write_operations;
     uint64_t capacity;
     uint8_t is_physical;
+    uint8_t has_operation_counts;
     char name[DM_DISK_NAME_MAX];
     char bsd_name[DM_BSD_NAME_MAX];
 } DMDiskIO;
@@ -85,6 +86,19 @@ typedef struct DMFSEventWatcher DMFSEventWatcher;
 
 int dm_collect_process_io(DMProcessIO *buffer, int capacity);
 int dm_collect_process_path(int32_t pid, char *buffer, int capacity);
+typedef struct {
+    uint64_t driver_id;
+    uint64_t media_id;
+    uint64_t mount_id;
+    int64_t available;
+    int64_t block_writes;
+    int64_t metadata_writes;
+    uint8_t apfs;
+    char name[DM_DISK_NAME_MAX];
+    char bsd_name[DM_BSD_NAME_MAX];
+} DMVolumeActivity;
+
+int dm_collect_volume_activity(DMVolumeActivity *buffer, int capacity);
 int dm_collect_disk_io(DMDiskIO *buffer, int capacity);
 int dm_collect_system_stats(DMSystemStats *stats);
 int dm_collect_cpu_core_stats(DMCPUCoreStats *buffer, int capacity);

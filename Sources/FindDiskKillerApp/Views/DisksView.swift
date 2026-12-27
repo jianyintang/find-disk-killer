@@ -35,6 +35,7 @@ struct DisksView: View {
     let store: MonitorStore
     let history: HistoryModel
     var preparing = false
+    var openMap: (() -> Void)?
     @State private var showHardwareDetails = true
     @State private var selectedMode: DiskPageMode = .activity
     @State private var selectedHealthDisk: String?
@@ -81,7 +82,7 @@ struct DisksView: View {
         let topology = topology
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                DiskReviewPanel(store: store, history: history, preparing: preparing)
+                DiskReviewPanel(store: store, history: history, preparing: preparing, openMap: openMap)
 
                 VStack(alignment: .leading, spacing: 8) {
                     SectionHeading("已挂载卷", subtitle: "卷名直接对应底层设备的实时吞吐")
@@ -876,10 +877,10 @@ private struct DiskRow: View {
                 color: InstrumentDesign.ColorRole.diskWrite
             )
             VStack(alignment: .trailing, spacing: 2) {
-                Text(L10n.format(
+                Text(disk.hasOperationCounts ? L10n.format(
                     "%d 次/秒",
                     Int(disk.readOperationsPerSecond + disk.writeOperationsPerSecond)
-                ))
+                ) : "—")
                     .monospacedDigit()
                 Text(L10n.text("设备操作"))
                     .font(.caption2)
