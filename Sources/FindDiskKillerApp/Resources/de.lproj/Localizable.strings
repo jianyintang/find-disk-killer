@@ -1527,6 +1527,8 @@
 
 "非分析系统调用 · 已排除" = "Nicht analysierte Systemaufrufe · ausgeschlossen";
 "刷新历史分析" = "Verlauf aktualisieren";
+"显示侧栏" = "Seitenleiste einblenden";
+"隐藏侧栏" = "Seitenleiste ausblenden";
 "实时监测" = "Live-Monitoring";
 "存储与分析" = "Speicher & Analyse";
 "有可清理项" = "Nur bereinigbare";

@@ -31,7 +31,16 @@ private struct HistoryRefreshActionKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
+private struct MainSidebarVisibilityKey: FocusedValueKey {
+    typealias Value = Binding<Bool>
+}
+
 extension FocusedValues {
+    var mainSidebarVisibility: Binding<Bool>? {
+        get { self[MainSidebarVisibilityKey.self] }
+        set { self[MainSidebarVisibilityKey.self] = newValue }
+    }
+
     var findProcessAction: (() -> Void)? {
         get { self[FindProcessActionKey.self] }
         set { self[FindProcessActionKey.self] = newValue }
@@ -53,6 +62,7 @@ extension FocusedValues {
 
 private struct MonitoringCommands: Commands {
     let store: MonitorStore
+    @FocusedBinding(\.mainSidebarVisibility) private var sidebarVisible
     @FocusedValue(\.findProcessAction) private var findProcess
     @FocusedValue(\.historyRefreshAction) private var refreshHistory
     @FocusedValue(\.agentStorageRefreshAction) private var refreshAgentStorage
@@ -77,7 +87,13 @@ private struct MonitoringCommands: Commands {
                     .keyboardShortcut("f", modifiers: .command)
             }
         }
-        CommandGroup(after: .sidebar) {
+        CommandGroup(replacing: .sidebar) {
+            Button(MainSidebar.toggleTitle(visible: sidebarVisible == true)) {
+                sidebarVisible?.toggle()
+            }
+            .keyboardShortcut("s", modifiers: [.control, .command])
+            .disabled(sidebarVisible == nil)
+            Divider()
             Button(L10n.text("返回 AI 工具")) {
                 leaveAgentStorageProvider?()
             }
@@ -128,7 +144,6 @@ struct FindDiskKillerApp: App {
         }
         .defaultSize(width: MainWindowMetrics.defaultWidth, height: MainWindowMetrics.defaultHeight)
         .commands {
-            SidebarCommands()
             FindDiskKillerCommands(runtime: runtime)
             MonitoringCommands(store: runtime.store)
             WindowCloseCommands()

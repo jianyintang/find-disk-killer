@@ -1525,6 +1525,8 @@
 
 "非分析系统调用 · 已排除" = "Non-analysis system calls · excluded";
 "刷新历史分析" = "Refresh history";
+"显示侧栏" = "Show Sidebar";
+"隐藏侧栏" = "Hide Sidebar";
 "实时监测" = "Live monitoring";
 "存储与分析" = "Storage & analysis";
 "有可清理项" = "Reclaimable only";

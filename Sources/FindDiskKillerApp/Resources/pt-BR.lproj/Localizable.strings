@@ -1527,6 +1527,8 @@
 
 "非分析系统调用 · 已排除" = "Chamadas de sistema fora da análise · excluídas";
 "刷新历史分析" = "Atualizar histórico";
+"显示侧栏" = "Mostrar Barra Lateral";
+"隐藏侧栏" = "Ocultar Barra Lateral";
 "实时监测" = "Em tempo real";
 "存储与分析" = "Espaço e análise";
 "有可清理项" = "Só com itens removíveis";

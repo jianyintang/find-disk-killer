@@ -91,6 +91,32 @@ import Testing
     #expect(AppSection.reports.showsMonitoringToolbar)
 }
 
+@Test func sidebarToolbarFollowsTheDividerWhilePreservingWindowControls() {
+    let minimum = MainWindowMetrics.sidebarMinimumWidth
+    let ideal = MainWindowMetrics.sidebarIdealWidth
+    let maximum = MainWindowMetrics.sidebarMaximumWidth
+    let initial = MainSidebar.toolbarSpacing(for: nil)
+    #expect(initial == MainSidebar.toolbarSpacing(for: ideal))
+    for width in [minimum, ideal, maximum] {
+        #expect(width - MainSidebar.toolbarSpacing(for: width) == ideal - initial)
+    }
+    #expect(MainSidebar.toolbarSpacing(for: 0) == MainSidebar.toolbarSpacing(for: minimum))
+}
+
+@Test func sidebarRetainsOriginalIllustrationsInNavigationOrder() {
+    let icons = AppSection.allCases.map(\.navigationIcon) + [.preferences, .information]
+    #expect(icons.compactMap(\.artwork) == ["monitor", "apps", "folder", "scan", "storage", "timeline", "adjust", "info"])
+}
+
+@Test func sidebarMaterialHonorsAccessibilityAndLowEffects() {
+    for effects in VisualEffectLevel.allCases {
+        #expect(MainSidebar.usesMaterial(effects: effects, reduceTransparency: false, increasedContrast: false)
+            == (effects != .low))
+        #expect(!MainSidebar.usesMaterial(effects: effects, reduceTransparency: true, increasedContrast: false))
+        #expect(!MainSidebar.usesMaterial(effects: effects, reduceTransparency: false, increasedContrast: true))
+    }
+}
+
 @Test func defaultWindowWidthSupportsTheTwoProviderOverview() {
     #expect(
         MainWindowMetrics.defaultWidth

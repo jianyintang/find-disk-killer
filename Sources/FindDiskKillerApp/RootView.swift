@@ -46,6 +46,23 @@ enum SectionNavigationPlaceholderKind: Equatable, Sendable {
     case resources
 }
 
+enum MainSidebar {
+    static func toolbarSpacing(for width: CGFloat?) -> CGFloat {
+        // A 36 pt spacer in the unified compact toolbar puts the control's center
+        // 25 pt from the divider at minimum width. Follow the divider point for point.
+        let current = width ?? MainWindowMetrics.sidebarIdealWidth
+        return 36 + max(0, current - MainWindowMetrics.sidebarMinimumWidth)
+    }
+
+    static func toggleTitle(visible: Bool) -> String {
+        visible ? L10n.text("隐藏侧栏") : L10n.text("显示侧栏")
+    }
+
+    static func usesMaterial(effects: VisualEffectLevel, reduceTransparency: Bool, increasedContrast: Bool) -> Bool {
+        effects.usesSurfaceMaterial && !reduceTransparency && !increasedContrast
+    }
+}
+
 struct RootView: View {
     let store: MonitorStore
     let processDetailWindows: ProcessDetailWindowCoordinator
@@ -58,6 +75,10 @@ struct RootView: View {
     let directoryWorkspace: DirectoryWorkspaceRuntime
     @Environment(\.instrumentReduceMotion) private var reduced
     @Namespace private var navigationSelection
+    @AppStorage("main.sidebarVisible") private var sidebarVisible = true
+    @State private var sidebarWidth = SidebarWidth()
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var dashboard = DashboardState()
     @State private var processSearchText = ""
     @State private var findProcessRequest = 0
@@ -87,14 +108,8 @@ struct RootView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
-            ZStack {
-                InstrumentDesign.Palette.sidebarTint
-                if visualEffectLevel.usesSurfaceMaterial {
-                    StaticGlassMaterial()
-                        .opacity(0.80)
-                }
-
+        HSplitView {
+            if sidebarVisible {
                 VStack(spacing: 0) {
                     sidebarBrand
                     ScrollView {
@@ -116,10 +131,20 @@ struct RootView: View {
                         sidebarRow(title: L10n.text("关于"), glyph: .information, destination: .about)
                     }.padding(12)
                 }
+                .frame(
+                    minWidth: MainWindowMetrics.sidebarMinimumWidth,
+                    idealWidth: MainWindowMetrics.sidebarIdealWidth,
+                    maxWidth: MainWindowMetrics.sidebarMaximumWidth,
+                    maxHeight: .infinity
+                )
+                .background(usesSidebarMaterial ? Color.clear : InstrumentDesign.Palette.sidebarTint)
+                .background {
+                    SidebarBackdrop(translucent: usesSidebarMaterial, width: sidebarWidth)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationSplitViewColumnWidth(min: MainWindowMetrics.sidebarMinimumWidth, ideal: MainWindowMetrics.sidebarIdealWidth, max: MainWindowMetrics.sidebarMaximumWidth)
-        } detail: {
             ZStack {
                 InstrumentCanvas()
                 CachedPageHost(key: navigation.destination, hasPlaceholder: navigation.destination.hasPagePlaceholder) {
@@ -129,8 +154,15 @@ struct RootView: View {
                 }
             }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Let the detail pane absorb window resizes, preserving the user's sidebar width.
+                .layoutPriority(1)
                 .navigationTitle("")
                 .toolbar {
+                    if #available(macOS 26.0, *) {
+                        sidebarControls.sharedBackgroundVisibility(.hidden)
+                    } else {
+                        sidebarControls
+                    }
                     if isShowingAuxiliaryPage || navigation.lastMonitoringDestination.showsMonitoringToolbar {
                         StatusToolbar(store: store)
                     } else {
@@ -146,6 +178,7 @@ struct RootView: View {
                     }
                 }
         }
+        .focusedSceneValue(\.mainSidebarVisibility, $sidebarVisible)
         .focusedSceneValue(\.findProcessAction, navigation.destination == .monitoring(.processes) ? {
             findProcessRequest &+= 1
         } : nil)
@@ -166,6 +199,21 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    private var sidebarControls: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            if sidebarVisible {
+                SidebarSpacer(width: sidebarWidth)
+            }
+            SidebarToggle(visible: $sidebarVisible)
+        }
+    }
+
+    private var usesSidebarMaterial: Bool {
+        MainSidebar.usesMaterial(
+            effects: visualEffectLevel, reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased
+        )
     }
 
     private func updateWindowLiveResizeState(_ isResizing: Bool) {
@@ -591,6 +639,122 @@ private struct AboutPagePlaceholder: View {
     }
 }
 
+private struct SidebarSpacer: View {
+    let width: SidebarWidth
+
+    var body: some View {
+        // Keep the blank titlebar draggable and out of the button's accessibility frame.
+        Color.clear.frame(width: MainSidebar.toolbarSpacing(for: width.current), height: 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct SidebarToggle: View {
+    @Binding var visible: Bool
+
+    var body: some View {
+        let title = MainSidebar.toggleTitle(visible: visible)
+        Button { visible.toggle() } label: {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .strokeBorder(lineWidth: 1.4)
+                Rectangle().frame(width: 1.2, height: 12).offset(x: 5.5)
+                Image(systemName: visible ? "chevron.left" : "chevron.right")
+                    .font(.system(size: 7, weight: .bold))
+                    .frame(width: 10)
+                    .offset(x: 6.5)
+            }
+            .frame(width: 18, height: 14)
+            .frame(width: 30, height: 26)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SidebarToggleStyle())
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("main.toggleSidebar")
+    }
+}
+
+private struct SidebarToggleStyle: ButtonStyle {
+    @State private var hovered = false
+    @Environment(\.instrumentReduceMotion) private var reduced
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func makeBody(configuration: Configuration) -> some View {
+        let active = hovered || configuration.isPressed || contrast == .increased
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        configuration.label
+            .foregroundStyle(InstrumentInk.strong.opacity(active ? 1 : 0.78))
+            .background(shape.fill(InstrumentInk.strong.opacity(configuration.isPressed ? 0.17 : hovered ? 0.09 : 0)))
+            .contentShape(.focusEffect, shape)
+            .onHover { hovered = $0 }
+            .animation(reduced ? nil : InstrumentDesign.Motion.feedback, value: hovered)
+    }
+}
+
+// A plain split pane has no floating glass enclosure. Keep its divider native, and
+// restore it on attachment without invalidating the detail page during a drag.
+@Observable private final class SidebarWidth {
+    var current: CGFloat?
+}
+
+private struct SidebarBackdrop: NSViewRepresentable {
+    let translucent: Bool
+    let width: SidebarWidth
+    @SceneStorage("main.sidebarWidth") private var restoredWidth = Double(MainWindowMetrics.sidebarIdealWidth)
+
+    func makeNSView(context: Context) -> Backdrop {
+        let material = Backdrop()
+        material.material = .sidebar
+        material.blendingMode = .behindWindow
+        material.preferredWidth = width.current ?? restoredWidth
+        material.widthChanged = { [width, $restoredWidth] value in
+            width.current = value
+            $restoredWidth.wrappedValue = value
+        }
+        return material
+    }
+
+    func updateNSView(_ view: Backdrop, context: Context) {
+        view.isHidden = !translucent
+    }
+
+    final class Backdrop: NSVisualEffectView {
+        private var restored = false
+        var preferredWidth = MainWindowMetrics.sidebarIdealWidth
+        var widthChanged: ((CGFloat) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            restored = false
+            guard window != nil else { return }
+            // HSplitView lays out the first divider at the minimum with a flexible detail pane.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, window != nil else { return }
+                var ancestor = superview
+                while let view = ancestor {
+                    if let split = view as? NSSplitView, split.isVertical, split.arrangedSubviews.count == 2 {
+                        split.setPosition(preferredWidth, ofDividerAt: 0)
+                        restored = true
+                        return
+                    }
+                    ancestor = view.superview
+                }
+            }
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            if restored, newSize.width != preferredWidth,
+               (MainWindowMetrics.sidebarMinimumWidth...MainWindowMetrics.sidebarMaximumWidth).contains(newSize.width) {
+                preferredWidth = newSize.width
+                widthChanged?(newSize.width)
+            }
+        }
+    }
+}
+
 private struct InstrumentWindowConfigurator: NSViewRepresentable {
     let visualEffectLevel: VisualEffectLevel
 
@@ -634,9 +798,9 @@ private struct InstrumentWindowConfigurator: NSViewRepresentable {
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.isOpaque = !visualEffectLevel.usesCanvasMaterial
-            window.backgroundColor = visualEffectLevel.usesCanvasMaterial
-                ? .clear
-                : .windowBackgroundColor
+            // The visual effect view samples behind the sidebar. Back the divider with an
+            // opaque window color so the desktop never shows through as a sharp line.
+            window.backgroundColor = .windowBackgroundColor
             window.styleMask.insert(.fullSizeContentView)
             window.toolbarStyle = .unifiedCompact
             window.contentView?.needsDisplay = true
