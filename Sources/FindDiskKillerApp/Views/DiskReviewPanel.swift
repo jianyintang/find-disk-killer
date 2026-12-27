@@ -657,7 +657,11 @@ struct ReviewChart: View {
         }
         .font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(InstrumentInk.secondary)
         .lineLimit(1).minimumScaleFactor(0.75).frame(height: 169)
-        .focusable().focused($focused)
+        .inspectionFocus($focused)
+        .overlay(alignment: .bottomTrailing) {
+            // Use the empty corner between the axes, away from the newest samples.
+            if focused && span == nil && hover == nil { ChartKeyboardHint() }
+        }
         .onAppear {
             if let span {
                 anchor = span.lowerBound

@@ -18,6 +18,7 @@ struct DiskTraceReportView: View {
     @State private var exportError: String?
     @State private var chartStart: Date?
     @State private var keyboardReset: Task<Void,Never>?
+    @FocusState private var rankingFocused: Bool
     @Environment(\.instrumentReduceMotion) private var reduced
     @Environment(\.visualEffectLevel) private var visualEffectLevel
 
@@ -423,7 +424,7 @@ struct DiskTraceReportView: View {
                 }
             }
             .onHover { value in model.hovered = value }
-            .focusable()
+            .rankingFocus($rankingFocused, hasSelection: model.selected != nil)
             .onKeyPress(.upArrow) { moveSelection(-1);return .handled }
             .onKeyPress(.downArrow) { moveSelection(1);return .handled }
             .onKeyPress(.return) { model.showSelectedEvents();return .handled }

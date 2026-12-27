@@ -178,6 +178,22 @@ struct InstrumentEmptyResult: View {
 }
 
 extension View {
+    // Charts and rankings identify the active interval or row themselves. Keep
+    // key events on the surface without drawing a focus ring around its bounds.
+    func inspectionFocus(_ focus: FocusState<Bool>.Binding) -> some View {
+        focusable().focusEffectDisabled().focused(focus)
+    }
+
+    func rankingFocus(_ focus: FocusState<Bool>.Binding, hasSelection: Bool) -> some View {
+        inspectionFocus(focus)
+            .overlay(alignment: .bottom) {
+                if focus.wrappedValue && !hasSelection {
+                    Capsule().fill(Color.accentColor).frame(width: 24, height: 2).padding(.bottom, 3)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+    }
+
     func glassSurface(
         cornerRadius: CGFloat = InstrumentDesign.Radius.panel,
         padding: CGFloat = InstrumentDesign.Spacing.section

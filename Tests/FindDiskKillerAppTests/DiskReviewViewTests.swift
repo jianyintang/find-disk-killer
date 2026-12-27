@@ -155,6 +155,14 @@ private var reviewTestRoot: URL {
             try mouse(.leftMouseUp, 100)
             try await Task.sleep(for: .milliseconds(50))
             #expect(picked?.count == 1)
+            // Pointer selection must hand off to the keyboard without a page or metric change.
+            let clicked = try #require(picked).lowerBound
+            try key(124, "\u{F703}", [.shift, .function, .numericPad])
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(picked == clicked...(clicked + 1))
+            try key(123, "\u{F702}", [.function, .numericPad])
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(picked == clicked...clicked)
             try mouse(.leftMouseDown, 100)
             try await Task.sleep(for: .milliseconds(18))
             try mouse(.leftMouseDragged, 145)

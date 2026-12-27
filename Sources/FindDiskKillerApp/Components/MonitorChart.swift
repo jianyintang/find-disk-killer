@@ -1418,6 +1418,14 @@ extension View {
     }
 }
 
+struct ChartKeyboardHint: View {
+    var body: some View {
+        Image(systemName: "arrow.left.and.right").font(.caption2.weight(.semibold))
+            .foregroundStyle(Color.accentColor).padding(4).background(.background, in: Capsule())
+            .accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
 private struct SampleInspection: View {
     let proxy: ChartProxy
     let frame: CGRect
@@ -1430,13 +1438,9 @@ private struct SampleInspection: View {
 
     var body: some View {
         Rectangle().fill(.clear).contentShape(Rectangle())
-            .focusable().focusEffectDisabled().focused($focused)
+            .inspectionFocus($focused)
             .overlay(alignment: .bottomTrailing) {
-                if focused && selection == nil {
-                    Image(systemName: "arrow.left.and.right").font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.accentColor).padding(4).background(.background, in: Capsule())
-                        .accessibilityHidden(true).allowsHitTesting(false)
-                }
+                if focused && selection == nil { ChartKeyboardHint() }
             }
             .onContinuousHover { phase in
                 guard !pinned else { return }

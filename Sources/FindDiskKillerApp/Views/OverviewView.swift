@@ -1239,13 +1239,7 @@ struct ProcessTable: View {
                     refreshCachedRows()
                 }
             }
-            .focusable().focusEffectDisabled().focused($tableFocused)
-            .overlay(alignment: .bottom) {
-                if tableFocused && keyboardID == nil {
-                    Capsule().fill(Color.accentColor).frame(width: 24, height: 2).padding(.bottom, 3)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
+            .rankingFocus($tableFocused, hasSelection: keyboardID != nil)
             .onChange(of: focusTableRequest) { _, _ in
                 tableFocused = true
                 if submitted == committed { _ = moveSelection(by: 1, proxy: proxy) }

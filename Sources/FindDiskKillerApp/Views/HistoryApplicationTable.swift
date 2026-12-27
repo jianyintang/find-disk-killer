@@ -122,9 +122,7 @@ struct HistoryApplicationTable: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         }
-        .focusable()
-        .focusEffectDisabled()
-        .focused($tableHasFocus)
+        .rankingFocus($tableHasFocus, hasSelection: selectedApplicationID != nil)
         .onKeyPress(.upArrow) {
             moveSelection(by: -1)
             return .handled
