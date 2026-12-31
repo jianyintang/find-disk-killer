@@ -321,7 +321,7 @@ struct RootView: View {
         case .disks:
             DisksView(store: store, history: history, openMap: {
                 navigation.showStorageMapFromDisk(storageMap)
-            })
+            }, openSettings: { navigation.showSettings(.dataAndPrivacy) })
         case .processes:
             ProcessesView(
                 store: store,

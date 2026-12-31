@@ -807,7 +807,7 @@ private struct ReviewGraph: View {
 
 /// Use the same AppKit tracking surface for first clicks, drags and pointer inspection.
 /// Scrolling and keyboard focus stay with the enclosing SwiftUI chart.
-private struct ReviewPointer: NSViewRepresentable {
+struct ReviewPointer: NSViewRepresentable {
     let hover: (CGFloat?) -> Void
     let select: (CGFloat, CGFloat) -> Void
     func makeNSView(context: Context) -> ReviewPointerView { ReviewPointerView() }

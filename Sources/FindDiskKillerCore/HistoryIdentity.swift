@@ -21,6 +21,10 @@ enum HistoryApplicationIdentity {
 
 extension HistoryIdentityProviding {
     func validate() throws {}
+
+    func capacityIdentity(_ identity: String) -> String {
+        applicationIdentity(bundleIdentifier: nil, fallbackIdentity: "capacity:" + identity)
+    }
 }
 
 protocol HistoryIdentityKeyStoring: Sendable {

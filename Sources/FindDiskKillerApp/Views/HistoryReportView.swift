@@ -1,6 +1,43 @@
 import FindDiskKillerCore
 import SwiftUI
 
+struct HistoryEmptyState: View {
+    let title: String
+    let message: String
+    let openDataSettings: () -> Void
+    @Environment(\.instrumentReduceMotion) private var reduced
+    @State private var showingIllustration = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            InstrumentArtwork("history", width: 174, height: 126)
+                .shadow(color: .black.opacity(0.10), radius: 3, y: 3)
+                .offset(y: showingIllustration || reduced ? 0 : 6)
+                .animation(reduced ? nil : .smooth(duration: 0.32), value: showingIllustration)
+                .onAppear { showingIllustration = true }
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.system(size: 21, weight: .semibold)).foregroundStyle(InstrumentInk.strong)
+                .accessibilityAddTraits(.isHeader).padding(.top, 18)
+            Text(message)
+                .font(.system(size: 13)).lineSpacing(4).foregroundStyle(InstrumentInk.secondary)
+                .frame(maxWidth: 356).padding(.top, 8)
+            Button(action: openDataSettings) {
+                HStack(spacing: 6) {
+                    Text(L10n.text("打开数据设置"))
+                    Image(systemName: "arrow.right").font(.caption.weight(.semibold))
+                }
+            }
+            .buttonStyle(AppActionButtonStyle(kind: .primary))
+            .accessibilityIdentifier("history-data-settings").padding(.top, 22)
+        }
+        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, InstrumentDesign.Spacing.page)
+        .padding(.bottom, 36)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 struct HistoryReportView: View {
     let history: HistoryModel
     let openDataSettings: () -> Void
@@ -8,8 +45,6 @@ struct HistoryReportView: View {
     @State private var trendMetric: HistoryTrendMetric = .disk
     @State private var reloadID = 0
     @State private var exportError: String?
-    @Environment(\.instrumentReduceMotion) private var reduced
-    @State private var showingIllustration = false
 
     init(history: HistoryModel, openDataSettings: @escaping () -> Void = {}) {
         self.history = history
@@ -120,36 +155,12 @@ struct HistoryReportView: View {
     }
 
     private var emptyView: some View {
-        VStack(spacing: 0) {
-            InstrumentArtwork("history", width: 174, height: 126)
-                .shadow(color: .black.opacity(0.10), radius: 3, y: 3)
-                .offset(y: showingIllustration || reduced ? 0 : 6)
-                .animation(reduced ? nil : .smooth(duration: 0.32), value: showingIllustration)
-                .onAppear { showingIllustration = true }
-                .accessibilityHidden(true)
-            Text(history.configuration.isEnabled
-                ? L10n.text("正在积累历史数据")
-                : L10n.text("尚未保存监测历史"))
-                .font(.system(size: 21, weight: .semibold)).foregroundStyle(InstrumentInk.strong)
-                .accessibilityAddTraits(.isHeader).padding(.top, 18)
-            Text(history.configuration.isEnabled
+        HistoryEmptyState(
+            title: history.configuration.isEnabled ? L10n.text("正在积累历史数据") : L10n.text("尚未保存监测历史"),
+            message: history.configuration.isEnabled
                 ? L10n.text("完成第一个分钟汇总后，这里会出现趋势和应用排名。")
-                : L10n.text("开启后可查看趋势和应用排名。每分钟汇总一次，仅保存在这台 Mac 上。"))
-                .font(.system(size: 13)).lineSpacing(4).foregroundStyle(InstrumentInk.secondary)
-                .frame(maxWidth: 356).padding(.top, 8)
-            Button(action: openDataSettings) {
-                HStack(spacing: 6) {
-                    Text(L10n.text("打开数据设置"))
-                    Image(systemName: "arrow.right").font(.caption.weight(.semibold))
-                }
-            }
-            .buttonStyle(AppActionButtonStyle(kind: .primary))
-            .accessibilityIdentifier("history-data-settings").padding(.top, 22)
-        }
-        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, InstrumentDesign.Spacing.page)
-        .padding(.bottom, 36)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                : L10n.text("开启后可查看趋势和应用排名。每分钟汇总一次，仅保存在这台 Mac 上。"),
+            openDataSettings: openDataSettings)
     }
 
     private func reportContent(_ report: HistoryReport) -> some View {

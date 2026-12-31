@@ -632,9 +632,12 @@ public final class MonitorStore {
                 devices: diskHistory.devices
             )
             let pending = historyRecordingTask
+            let generation = historyRecorder.generation
+            let volumes = snapshot.volumes, disks = snapshot.disks, uptime = snapshot.uptime
             historyRecordingTask = Task {
                 await pending?.value
-                await historyRecorder.record(historySample)
+                await historyRecorder.recordMonitoring(historySample, uptime: uptime, volumes: volumes,
+                                                       disks: disks, generation: generation)
             }
         }
     }
@@ -644,7 +647,7 @@ public final class MonitorStore {
         let pending = historyRecordingTask
         historyRecordingTask = Task {
             await pending?.value
-            await historyRecorder.flush()
+            await historyRecorder.stopMonitoring()
         }
     }
 

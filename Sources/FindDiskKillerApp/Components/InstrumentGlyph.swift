@@ -47,7 +47,7 @@ enum InstrumentInk {
 enum InstrumentGlyph: CaseIterable, Sendable {
     case overview, applications, folder, map, drive, portable, history, scope, projects
     case target, dependencies, layers, branch, terminal, archive, document, media
-    case conversations, meter, cleanup, shield, package, chip, backup, model, orbit
+    case conversations, meter, tray, cleanup, shield, package, chip, backup, model, orbit
 
     case preferences, information, search, refine, refresh, share, trash, copy, panel, addFolder
 
@@ -78,6 +78,7 @@ enum InstrumentGlyph: CaseIterable, Sendable {
         case .dependencies, .branch: "branch"
         case .model: "model"
         case .meter: "disc"
+        case .tray: "tray"
         case .layers: "layers"
         case .map: "scan"
         case .drive: "storage"
@@ -308,6 +309,9 @@ enum InstrumentGlyph: CaseIterable, Sendable {
             p.addArc(
                 center: .init(x: 12, y: 12), radius: 5.5, startAngle: .degrees(180), endAngle: .degrees(270),
                 clockwise: false)
+        case .tray:
+            line([(2.5, 13), (6, 4.5), (18, 4.5), (21.5, 13), (21.5, 19.5), (2.5, 19.5)], close: true)
+            line([(2.5, 13), (8, 13), (10, 16), (14, 16), (16, 13), (21.5, 13)])
         case .cleanup:
             line(
                 [(14.2, 2), (16.3, 7.7), (22, 10), (16.3, 12.2), (14.2, 18), (12, 12.2), (6.4, 10), (12, 7.7)],

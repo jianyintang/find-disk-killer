@@ -403,6 +403,10 @@ struct SettingsPage: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
+                    Text(L10n.text("启用后，每 5 分钟在本机记录磁盘名称、总容量和可用空间。"))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
                     LabeledContent(L10n.text("保留时间")) {
                         Picker(
                             L10n.text("保留时间"),

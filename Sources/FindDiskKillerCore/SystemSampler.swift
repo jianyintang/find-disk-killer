@@ -1001,7 +1001,7 @@ enum ProcessNetworkParser {
     }
 }
 
-private func decodeCString<T>(_ value: inout T) -> String {
+func decodeCString<T>(_ value: inout T) -> String {
     withUnsafeBytes(of: &value) { rawBuffer in
         let bytes = rawBuffer.prefix { $0 != 0 }
         return String(decoding: bytes, as: UTF8.self)

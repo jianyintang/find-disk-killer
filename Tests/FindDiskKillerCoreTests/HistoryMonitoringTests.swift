@@ -126,7 +126,7 @@ import Testing
     sqlite3_close(databaseHandle)
 
     let database = try HistoryDatabase(location: .file(url))
-    #expect(try await database.schemaVersionForTesting == 3)
+    #expect(try await database.schemaVersionForTesting == 4)
     let report = try await database.report(
         range: .sevenDays,
         now: Date(timeIntervalSince1970: 1_800_000_060)
@@ -136,7 +136,7 @@ import Testing
     #expect(report.summary.networkObservedSeconds == 60)
 
     let reopened = try HistoryDatabase(location: .file(url))
-    #expect(try await reopened.schemaVersionForTesting == 3)
+    #expect(try await reopened.schemaVersionForTesting == 4)
 }
 
 @Test func failedHistoryMigrationRollsBackSchemaChanges() throws {
@@ -221,7 +221,7 @@ import Testing
     sqlite3_close(databaseHandle)
 
     let database = try HistoryDatabase(location: .file(url))
-    #expect(try await database.schemaVersionForTesting == 3)
+    #expect(try await database.schemaVersionForTesting == 4)
     let report = try await database.report(range: .sevenDays, now: now)
     let application = try #require(report.applications.first)
     #expect(application.name == "ApplicationsStorageExtension")
@@ -242,7 +242,7 @@ import Testing
     var handle: OpaquePointer?
     #expect(sqlite3_open(url.path, &handle) == SQLITE_OK)
     let databaseHandle = try #require(handle)
-    #expect(sqlite3_exec(databaseHandle, "PRAGMA user_version = 4", nil, nil, nil) == SQLITE_OK)
+    #expect(sqlite3_exec(databaseHandle, "PRAGMA user_version = 5", nil, nil, nil) == SQLITE_OK)
     sqlite3_close(databaseHandle)
 
     #expect(throws: (any Error).self) {
@@ -258,7 +258,7 @@ import Testing
     let versionStatement = try #require(statement)
     defer { sqlite3_finalize(versionStatement) }
     #expect(sqlite3_step(versionStatement) == SQLITE_ROW)
-    #expect(sqlite3_column_int(versionStatement, 0) == 4)
+    #expect(sqlite3_column_int(versionStatement, 0) == 5)
 }
 
 @Test func oneSecondSamplesCommitExactlyOncePerMinute() async throws {
@@ -552,7 +552,7 @@ import Testing
         identityProvider: provider
     )
 
-    #expect(try await database.schemaVersionForTesting == 3)
+    #expect(try await database.schemaVersionForTesting == 4)
     let migrated = try #require(await database.dailyApplicationForTesting(
         dayEpoch: day,
         identity: stableIdentity

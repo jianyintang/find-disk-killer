@@ -185,6 +185,11 @@ public actor DiskutilCommandRunner: DiskHealthCommandRunning {
         )
     }
 
+    func runAPFSContainers() async throws -> Data {
+        try await run(executableURL: URL(fileURLWithPath: "/usr/sbin/diskutil"),
+                      arguments: ["apfs", "list", "-plist"], timeout: .milliseconds(1500), maximumOutputBytes: 2_097_152)
+    }
+
     public func runAPFSSnapshots(bsdName: String) async throws -> Data {
         try await run(executableURL: URL(fileURLWithPath: "/usr/sbin/diskutil"),
             arguments: ["apfs", "listSnapshots", "-plist", bsdName],

@@ -1919,7 +1919,7 @@ struct PageSegments<Value: Hashable>: View {
     }
 }
 
-private struct SegmentPressStyle: ButtonStyle {
+struct SegmentPressStyle: ButtonStyle {
     @State private var hovered = false
     @Environment(\.instrumentReduceMotion) private var reduced
 

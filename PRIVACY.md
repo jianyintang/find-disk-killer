@@ -23,9 +23,8 @@ cleared when you quit the app or choose **Clear Live Session Data**.
 Disk highlights are computed locally from existing history. Operation counts by
 direction and average operation sizes stay in memory. While Free space is
 visible, the normal sampling cycle also checks available space and supported
-APFS counters for local writable volumes. Volume samples stay in the bounded
-live buffer for the ten-minute view. No file contents are inspected by these
-metrics. Leaving the view stops this additional sampling.
+APFS counters for local writable volumes. These live samples stay in a bounded
+ten-minute buffer. Leaving the view stops the live checks.
 
 Saving monitoring history is optional and disabled by default. When you enable
 it, FindDiskKiller writes one local SQLite transaction per minute containing
@@ -34,6 +33,20 @@ database does not contain process identifiers, executable or file paths,
 per-second samples, file-trace records, or disk serial numbers. Minute detail
 is kept for no more than 24 hours and is rolled up into 15-minute and hourly
 buckets for longer reports.
+
+The same opt-in setting enables **Disks → Space Trends** while monitoring is
+running, regardless of the visible page. Roughly every five minutes and after
+mount or device changes, the app checks local writable volumes and the APFS
+container inventory. It stores the display name, a locally keyed digest of the
+container or volume identifier, scope, startup status, total and available
+bytes, timestamps and a continuity marker in the same database. Raw UUIDs,
+mount paths and the APFS inventory are excluded. This check reads no file
+contents and performs no directory scans. Samples older than 30 calendar days
+are summarized by hour and continuous segment, keeping first and last values,
+minimum and maximum available space and sample count. Disabling application
+detail leaves these capacity measurements enabled. Disabling monitoring
+history stops new measurements. **Clear Saved History** removes them along
+with the activity records and rotates the local identity key.
 
 You can select a strict retention period of 7 days, 30 days, or one local
 calendar year. Automatic database, WAL, and SHM budgets are 32 MB, 64 MB, and

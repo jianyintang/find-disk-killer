@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="navy" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#627e95"/>
+      <stop offset="1" stop-color="#3b4e61"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#a7ceaf"/>
+      <stop offset="1" stop-color="#508778"/>
+    </linearGradient>
+  </defs>
+  <g stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M4 35L13 13Q14 10 19 10H45Q50 10 51 13L60 35V48H4Z" fill="url(#leaf)" stroke="#366a62"/>
+    <path d="M9 36L17 16Q18 15 20 15H44Q46 15 47 16L55 36V45H9Z" fill="url(#navy)" stroke="#435669"/>
+    <path d="M11 36L18 24Q19 22 22 22H42Q45 22 46 24L53 36V45H11Z" fill="#9cbebd" stroke="#354e56"/>
+    <path d="M4 34H19L23 41H41L45 34H60V49Q60 54 55 54H9Q4 54 4 49Z" fill="url(#leaf)" stroke="#366a62"/>
+    <path d="M7 36H18L22 43H42L46 36H57" fill="none" stroke="#e8f5d9"/>
+    <path d="M18 12H46" fill="none" stroke="#e8f5d9"/>
+  </g>
+</svg>

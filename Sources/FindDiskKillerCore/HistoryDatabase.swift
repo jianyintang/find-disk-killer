@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SQLite3
 
 public enum HistoryDatabaseLocation: Sendable {
@@ -114,6 +115,7 @@ struct HistoryMinuteBucket: Sendable {
     var networkSendBytes: UInt64 = 0
     var applications: [String: MutableApplicationBucket] = [:]
     var devices: [String: MutableDeviceBucket] = [:]
+    var capacity: [CapacityObservation] = []
 
     mutating func add(_ sample: HistorySample) {
         let duration = max(0, min(sample.duration, 60))
@@ -247,6 +249,12 @@ public actor HistoryRecorder {
     private var configuration: HistoryConfiguration
     private var pendingBuckets: [HistoryMinuteBucket] = []
     private var bucket: HistoryMinuteBucket?
+    private var timeline = CapacityTimeline()
+    private var isClearing = false
+    // Capture this at enqueue time, including samples waiting behind a slow
+    // topology lookup. Clearing history must also discard that queued work.
+    private nonisolated let revision = OSAllocatedUnfairLock(initialState: 0)
+    nonisolated var generation: Int { revision.withLock { $0 } }
 
     public init(
         database: HistoryDatabase,
@@ -257,55 +265,84 @@ public actor HistoryRecorder {
     }
 
     public func updateConfiguration(_ configuration: HistoryConfiguration) async {
-        if self.configuration.isEnabled && !configuration.isEnabled {
-            await flush()
-        }
+        let wasEnabled = self.configuration.isEnabled
         self.configuration = configuration
+        if wasEnabled != configuration.isEnabled {
+            revision.withLock { $0 &+= 1 }
+            timeline = CapacityTimeline()
+        }
+        if wasEnabled && !configuration.isEnabled { await flush() }
+    }
+
+    // MonitorStore serializes these calls off the sampling loop. A slow or failed
+    // topology lookup must never block live monitoring or invent a zero reading.
+    func recordMonitoring(_ sample: HistorySample, uptime: TimeInterval, volumes: [VolumeInfo],
+                          disks: [RawDiskCounter], generation token: Int) async {
+        guard !isClearing, configuration.isEnabled, generation == token else { return }
+        var observations: [CapacityObservation] = []
+        if timeline.isDue(at: sample.timestamp, uptime: uptime, volumes: volumes, disks: disks) {
+            let readings = await CapacitySampler.collect(volumes: volumes, disks: disks)
+            guard generation == token, configuration.isEnabled else { return }
+            observations = timeline.observe(readings, at: sample.timestamp)
+        }
+        await record(sample, capacity: observations)
     }
 
     public func record(_ sample: HistorySample) async {
-        guard configuration.isEnabled else { return }
+        await record(sample, capacity: [])
+    }
+
+    func record(_ sample: HistorySample, capacity: [CapacityObservation]) async {
+        guard !isClearing, configuration.isEnabled else { return }
         let minute = Int64(floor(sample.timestamp.timeIntervalSince1970 / 60) * 60)
         if let existing = bucket, existing.startEpoch != minute {
-            let pendingDrained = await drainPendingBuckets()
-            if !pendingDrained {
-                enqueuePending(existing)
-            } else if !(await commit(existing)) {
-                enqueuePending(existing)
-            }
+            let token = generation
             bucket = nil
+            let pendingDrained = await drainPendingBuckets()
+            guard token == generation else { return }
+            let committed = pendingDrained ? await commit(existing) : false
+            guard token == generation else { return }
+            if !committed { enqueuePending(existing) }
         }
         if bucket == nil { bucket = HistoryMinuteBucket(startEpoch: minute) }
         bucket?.add(sample)
+        if !capacity.isEmpty { bucket?.capacity.append(contentsOf: capacity) }
     }
 
     public func flush() async {
-        guard await drainPendingBuckets() else { return }
+        let token = generation
+        guard await drainPendingBuckets(), token == generation else { return }
         guard let bucket else { return }
-        if await commit(bucket) {
-            self.bucket = nil
-        }
+        self.bucket = nil
+        if !(await commit(bucket)), token == generation { enqueuePending(bucket) }
+    }
+
+    func stopMonitoring() async {
+        timeline = CapacityTimeline()
+        await flush()
     }
 
     public func clear() async throws {
-        let wasEnabled = configuration.isEnabled
-        configuration.isEnabled = false
+        guard !isClearing else { return }
+        isClearing = true
+        revision.withLock { $0 &+= 1 }
+        defer {
+            revision.withLock { $0 &+= 1 }
+            isClearing = false
+        }
+        timeline = CapacityTimeline()
         pendingBuckets.removeAll()
         bucket = nil
-        do {
-            try await database.clear()
-            configuration.isEnabled = wasEnabled
-        } catch {
-            configuration.isEnabled = wasEnabled
-            throw error
-        }
+        try await database.clear()
     }
 
     var pendingBucketCountForTesting: Int { pendingBuckets.count }
 
     private func drainPendingBuckets() async -> Bool {
+        let token = generation
         while let pending = pendingBuckets.first {
-            guard await commit(pending) else { return false }
+            guard await commit(pending), token == generation,
+                  pendingBuckets.first?.startEpoch == pending.startEpoch else { return false }
             pendingBuckets.removeFirst()
         }
         return true
@@ -332,7 +369,7 @@ public actor HistoryRecorder {
 }
 
 public actor HistoryDatabase {
-    private static let currentSchemaVersion: Int32 = 3
+    private static let currentSchemaVersion: Int32 = 4
     private var connection: SQLiteConnection?
     private let fileURL: URL?
     private let fileOperations: any HistoryFileOperating
@@ -467,8 +504,8 @@ public actor HistoryDatabase {
                     sql: "ALTER TABLE app_daily ADD COLUMN unavailable_metrics INTEGER NOT NULL DEFAULT 0"
                 )
             }
-            try repairSaturatedApplicationMetrics(on: handle)
             if version < 3 {
+                try repairSaturatedApplicationMetrics(on: handle)
                 try consolidateLegacyDailyApplicationIdentities(
                     on: handle,
                     identityProvider: identityProvider
@@ -667,6 +704,7 @@ public actor HistoryDatabase {
                 try upsertDailyApplications(bucket)
             }
             try insertDevices(bucket)
+            try insertCapacity(bucket.capacity)
             try buildRollups(endingAfter: bucket.startEpoch)
             try applyRetention(nowEpoch: bucket.startEpoch + 60, retention: configuration.retention)
             try execute("COMMIT")
@@ -911,10 +949,11 @@ public actor HistoryDatabase {
                 (resolution_seconds = 60 AND start_epoch < ?) OR
                 (resolution_seconds = 900 AND start_epoch < ?) OR
                 (resolution_seconds = 3600 AND start_epoch < ?)) +
-              (SELECT COUNT(*) FROM app_daily WHERE day_epoch < ?)
+              (SELECT COUNT(*) FROM app_daily WHERE day_epoch < ?) +
+              EXISTS(SELECT 1 FROM capacity_bucket WHERE first_epoch < ? OR (resolution_seconds = 300 AND first_epoch < ?))
             """,
             integers: bucketCutoffs + bucketCutoffs + bucketCutoffs
-                + [localDayEpoch(containing: cutoff)]
+                + [localDayEpoch(containing: cutoff), cutoff, quarterCutoff]
         )
         guard expired > 0 else { return false }
         try execute("BEGIN IMMEDIATE")
@@ -1271,6 +1310,7 @@ public actor HistoryDatabase {
                 values: [.integer(minuteCutoff), .integer(quarterCutoff), .integer(cutoff)]
             )
         }
+        try retainCapacity(cutoff: cutoff, hourlyBefore: quarterCutoff)
         let cutoffDay = localDayEpoch(containing: cutoff)
         try run("DELETE FROM app_daily WHERE day_epoch < ?", values: [.integer(cutoffDay)])
         dailyIdentityCache = dailyIdentityCache.filter { $0.key >= cutoffDay }
@@ -1899,6 +1939,19 @@ public actor HistoryDatabase {
       write_bytes INTEGER NOT NULL,
       PRIMARY KEY (start_epoch, resolution_seconds, device_id)
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS capacity_pool (
+      id INTEGER PRIMARY KEY, identity TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+      scope INTEGER NOT NULL, startup INTEGER NOT NULL, last_epoch INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS capacity_bucket (
+      pool_id INTEGER NOT NULL REFERENCES capacity_pool(id), segment INTEGER NOT NULL,
+      resolution_seconds INTEGER NOT NULL, total INTEGER NOT NULL,
+      first_epoch INTEGER NOT NULL, last_epoch INTEGER NOT NULL,
+      first_free INTEGER NOT NULL, last_free INTEGER NOT NULL,
+      min_free INTEGER NOT NULL, max_free INTEGER NOT NULL, samples INTEGER NOT NULL,
+      PRIMARY KEY(pool_id, first_epoch)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS capacity_resolution_time ON capacity_bucket(resolution_seconds,first_epoch);
     CREATE INDEX IF NOT EXISTS system_bucket_resolution_time
       ON system_bucket(resolution_seconds, start_epoch);
     CREATE INDEX IF NOT EXISTS app_daily_time ON app_daily(day_epoch);
@@ -1919,9 +1972,27 @@ extension HistoryDatabase {
     /// An older installation may have repaired only the system summary. Use a
     /// finer breakdown only when it accounts for the entire parent, in both directions.
     public func diskReview(range: DiskReviewRange, now: Date = Date()) throws -> DiskReview {
-        let lower = Int64(range.start(endingAt: now).timeIntervalSince1970)
+        try diskReview(from: range.start(endingAt: now), to: now, step: Int64(range.step))
+    }
+
+    /// Older activity may only exist at coarser precision. Return the actual
+    /// enclosing intervals so the caller can disclose their exact time bounds.
+    public func capacityActivity(from start: Date, to end: Date, now: Date = Date()) throws -> CapacityActivity {
+        let step: Int64 = start >= now.addingTimeInterval(-86_400) ? 60 :
+            (start >= HistoryRetention.thirtyDays.cutoffDate(now: now) ? 900 : 3600)
+        let lower = Int64(start.timeIntervalSince1970) / step * step
+        let upper = max(lower + step, (Int64(end.timeIntervalSince1970) + step - 1) / step * step)
+        let report = try diskReview(from: Date(timeIntervalSince1970: Double(lower)),
+                                    to: min(now, Date(timeIntervalSince1970: Double(upper))), step: step)
+        let rows = report.totals
+        return try CapacityActivity(start: rows.first?.start, end: rows.last?.end,
+                                    comparison: report.compare(rows[...], historical: true),
+                                    writers: concurrentWriters(in: rows))
+    }
+
+    private func diskReview(from start: Date, to now: Date, step: Int64) throws -> DiskReview {
+        let lower = Int64(start.timeIntervalSince1970)
         let upper = Int64(now.timeIntervalSince1970)
-        let step = Int64(range.step)
         var layers: [Int64: [Int64: ReviewBucket]] = [:]
         var occupied = Set<Int64>()
         var devices: [String: ReviewDevice] = [:]
@@ -2025,5 +2096,101 @@ extension HistoryDatabase {
         }
         guard status == SQLITE_DONE else { throw databaseError("SQLite activity query failed") }
         return ConcurrentWriter.leaders(totals)
+    }
+}
+
+extension HistoryDatabase {
+    private func insertCapacity(_ observations: [CapacityObservation]) throws {
+        for observation in observations where observation.reading.valid {
+            let reading = observation.reading
+            let identity = identityProvider.capacityIdentity(reading.identity)
+            try run("""
+                INSERT INTO capacity_pool(identity,name,scope,startup,last_epoch) VALUES(?,?,?,?,?)
+                ON CONFLICT(identity) DO UPDATE SET name=excluded.name, startup=excluded.startup, last_epoch=excluded.last_epoch
+                WHERE excluded.last_epoch >= last_epoch
+                """, values: [.text(identity), .text(reading.name), .integer(Int64(reading.scope.rawValue)),
+                              .integer(reading.startup ? 1 : 0), .integer(observation.epoch)])
+            let available = SQLiteValue.integer(reading.available)
+            try run("""
+                INSERT INTO capacity_bucket(pool_id,segment,resolution_seconds,total,first_epoch,last_epoch,
+                                            first_free,last_free,min_free,max_free,samples)
+                SELECT id,?,300,?,?,?,?,?,?,?,1 FROM capacity_pool WHERE identity=?
+                ON CONFLICT(pool_id,first_epoch) DO NOTHING
+                """, values: [.integer(observation.segment), .integer(reading.total),
+                              .integer(observation.epoch), .integer(observation.epoch),
+                              available, available, available, available, .text(identity)])
+        }
+    }
+
+    /// Only age out the fine rows after folding their endpoints and extrema in
+    /// this same transaction. Separate sessions in the same hour stay separate.
+    private func retainCapacity(cutoff: Int64, hourlyBefore: Int64) throws {
+        for resolution: Int64 in [300, 3600] {
+            try run("DELETE FROM capacity_bucket WHERE resolution_seconds=? AND first_epoch<?",
+                    values: [.integer(resolution), .integer(cutoff)])
+        }
+        try run("DELETE FROM capacity_pool WHERE last_epoch<?", values: [.integer(cutoff)])
+        guard hourlyBefore > cutoff, try rowCount(
+            "SELECT EXISTS(SELECT 1 FROM capacity_bucket WHERE resolution_seconds=300 AND first_epoch<?)",
+            integers: [hourlyBefore]) > 0 else { return }
+        try run("""
+            WITH hours AS MATERIALIZED (
+                SELECT pool_id,segment,total,MIN(first_epoch) AS first,MAX(first_epoch) AS last,
+                       MIN(min_free) AS low,MAX(max_free) AS high,SUM(samples) AS count
+                FROM capacity_bucket WHERE resolution_seconds=300 AND first_epoch<?
+                GROUP BY pool_id,segment,total,first_epoch/3600,date(first_epoch,'unixepoch','localtime')
+            )
+            UPDATE capacity_bucket AS b SET resolution_seconds=3600,
+                last_epoch=z.last_epoch,last_free=z.last_free,min_free=h.low,max_free=h.high,samples=h.count
+            FROM hours h JOIN capacity_bucket z ON z.pool_id=h.pool_id AND z.first_epoch=h.last
+            WHERE b.pool_id=h.pool_id AND b.first_epoch=h.first
+            """, values: [.integer(hourlyBefore)])
+        try run("DELETE FROM capacity_bucket WHERE resolution_seconds=300 AND first_epoch<?", values: [.integer(hourlyBefore)])
+    }
+
+    public func capacityReport(poolID: String?, range: CapacityRange, now: Date = Date()) throws -> CapacityReport {
+        let end = Int64(now.timeIntervalSince1970)
+        let start = Int64(range.start(endingAt: now).timeIntervalSince1970)
+        let menu = try prepare("""
+            SELECT identity,name,scope,startup,last_epoch FROM capacity_pool
+            ORDER BY startup DESC,last_epoch DESC,scope,name,identity
+            """)
+        defer { sqlite3_finalize(menu) }
+        var pools: [CapacityPool] = []
+        var status = sqlite3_step(menu)
+        while status == SQLITE_ROW {
+            try Task.checkCancellation()
+            if let scope = CapacityScope(rawValue: Int(sqlite3_column_int(menu, 2))) {
+                pools.append(.init(id: columnText(menu, 0), name: columnText(menu, 1), scope: scope,
+                                   startup: sqlite3_column_int(menu, 3) != 0,
+                                   lastSeen: Date(timeIntervalSince1970: sqlite3_column_double(menu, 4))))
+            }
+            status = sqlite3_step(menu)
+        }
+        guard status == SQLITE_DONE else { throw databaseError("SQLite capacity catalog failed") }
+        let selected = pools.first { $0.id == poolID } ?? pools.first
+        var rows: [CapacityBucket] = []
+        if let selected {
+            let query = try prepare("""
+                SELECT segment,total,first_epoch,last_epoch,first_free,last_free,min_free,max_free,samples
+                FROM capacity_bucket WHERE pool_id=(SELECT id FROM capacity_pool WHERE identity=?)
+                  AND first_epoch>=? AND last_epoch<=? ORDER BY first_epoch
+                """)
+            defer { sqlite3_finalize(query) }
+            bind([.text(selected.id), .integer(start), .integer(end)], to: query)
+            status = sqlite3_step(query)
+            while status == SQLITE_ROW {
+                try Task.checkCancellation()
+                let row = CapacityBucket(segment: sqlite3_column_int64(query, 0), total: sqlite3_column_int64(query, 1),
+                    first: sqlite3_column_int64(query, 2), last: sqlite3_column_int64(query, 3),
+                    firstFree: sqlite3_column_int64(query, 4), lastFree: sqlite3_column_int64(query, 5),
+                    minimum: sqlite3_column_int64(query, 6), maximum: sqlite3_column_int64(query, 7),
+                    samples: Int(sqlite3_column_int64(query, 8)))
+                if row.valid { rows.append(row) }
+                status = sqlite3_step(query)
+            }
+            guard status == SQLITE_DONE else { throw databaseError("SQLite capacity trend failed") }
+        }
+        return CapacityReport(pools: pools, selected: selected, range: range, now: now, rows: rows)
     }
 }

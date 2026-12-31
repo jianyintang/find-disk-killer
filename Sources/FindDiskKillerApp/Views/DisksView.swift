@@ -36,8 +36,10 @@ struct DisksView: View {
     let history: HistoryModel
     var preparing = false
     var openMap: (() -> Void)?
+    var openSettings: (() -> Void)?
+    @State var capacity = CapacitySession()
     @State private var showHardwareDetails = true
-    @State private var selectedMode: DiskPageMode = .activity
+    @State var selectedMode: DiskPageMode = .activity
     @State private var selectedHealthDisk: String?
     @Environment(DiskTraceCoordinator.self) private var diskTrace
     @Environment(\.openWindow) private var openWindow
@@ -47,7 +49,7 @@ struct DisksView: View {
             InstrumentPageHeader("磁盘") {
                 HStack(spacing: InstrumentDesign.Spacing.related) {
                     PageSegments(title: "磁盘视图", selection: $selectedMode, values: DiskPageMode.allCases) { $0.title }
-                        .frame(width: 260)
+                        .frame(minWidth: 280, idealWidth: 360, maxWidth: 388)
 
                     if selectedMode == .health {
                         Button(action: refreshHealth) {
@@ -64,10 +66,15 @@ struct DisksView: View {
             switch selectedMode {
             case .activity:
                 activityContent
+            case .capacity:
+                CapacityView(history: history, collecting: store.isCollecting, openMap: openMap,
+                             openSettings: openSettings, session: capacity)
             case .health:
                 healthContent
             }
         }
+        .onChange(of: history.clearRevision) { _, _ in capacity.clear() }
+        .onChange(of: history.configuration) { _, _ in capacity.selection = nil }
         .task(id: healthDevices) {
             guard !preparing else { return }
             if selectedHealthDisk == nil {
@@ -318,12 +325,14 @@ struct DisksView: View {
 
 enum DiskPageMode: String, CaseIterable, Identifiable {
     case activity
+    case capacity
     case health
 
     var id: String { rawValue }
     var title: String {
         switch self {
         case .activity: L10n.text("实时活动")
+        case .capacity: L10n.text("空间趋势")
         case .health: L10n.text("磁盘健康")
         }
     }
